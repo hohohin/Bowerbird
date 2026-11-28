@@ -1,7 +1,7 @@
-import { restoreImageOptimization } from '../src/lib/h3PromptOptimization.ts';
+import { prepareH3ImageOptimizationSource, restoreImageOptimization } from '../src/lib/h3PromptOptimization.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { newWorkflowNode, generationInputNode, compileGenerationPrompt, compileAgentPrompt, workflowOrder, workflowInputValues, selectWorkflowVideoProvider } from '../src/lib/canvasWorkflow.ts';
+import { newWorkflowNode, generationInputNode, compileGenerationPrompt, compileAgentPrompt, h3ImageOptimizationPreview, renderGenerationDraft, workflowOrder, workflowInputValues, selectWorkflowVideoProvider } from '../src/lib/canvasWorkflow.ts';
 import { planAutomaticConnection } from '../src/lib/workflowAutoConnect.ts';
 
 const node = (id, kind = 'generation', rest = {}) => ({ ...newWorkflowNode(kind, 0, 0, 'codex'), id, ...rest });
@@ -20,23 +20,61 @@ test('a dimension wire resolves its saved text and source image for generation a
     assert.deepEqual(values.image[0].assetIds, ['photo']);
   }
 });
-test('H3 optimizer omissions preserve the dimension and image through generation compilation', () => {
+test('H3 image optimization normalizes valid aliases and preserves unresolved user wording', () => {
+  const draft = '@[shape] @[lighting] @图片1 @图2 @image3 @图片4 @image0 @图片A 图A';
+  const source = prepareH3ImageOptimizationSource(draft, 3, { shape: '@图片3 @图片2', lighting: '柔光' });
+  assert.equal(source, '<Picture 3> <Picture 2> 柔光 <Picture 1> <Picture 2> <Picture 3> @图片4 @image0 @图片A 图A');
+  assert.throws(() => prepareH3ImageOptimizationSource('@[missing-chip]', 1), /尚未解析的引用/);
+  assert.throws(() => prepareH3ImageOptimizationSource('{{REF_1}}', 1), /尚未解析的引用/);
+});
+
+test('H3 picture tags may be introduced or repeated, and must preserve every explicit source image', () => {
+  for (const [source, result, count, expected] of [
+    ['<Picture 1> 提供形状。', ' <picture\t 1> 提供形状，目标沿用 <PICTURE  1> 的轮廓。 ', 1, '<Picture 1> 提供形状，目标沿用 <Picture 1> 的轮廓。'],
+    ['参考 @图片A。', '<Picture 1> 提供形状，<Picture 2> 提供色彩。', 2, '<Picture 1> 提供形状，<Picture 2> 提供色彩。'],
+    ['画杯子。', ' 一只透明玻璃杯。 ', 0, '一只透明玻璃杯。'],
+  ]) {
+    assert.deepEqual(restoreImageOptimization(source, result, count), { text: expected, keptOriginal: false });
+  }
+  for (const [source, result, count] of [
+    ['画杯子。', ' \n ', 2], ['画杯子。', '<Picture 3>', 2], ['画杯子。', '<Picture 0>', 2],
+    ['画杯子。', '<Picture 1>', 0], ['参考 <Picture 1> 和 <Picture 2>', '参考 <Picture 2>', 2],
+    ...['{{REF_1}}', '@[fake]', '<Video 1>', '<audio\t1>'].map(tag => ['参考 <Picture 1>', `<Picture 1> ${tag}`, 2]),
+  ]) {
+    assert.deepEqual(restoreImageOptimization(source, result, count, '@[original]'), { text: '@[original]', keptOriginal: true });
+  }
+});
+
+test('generation compilation supplies the H3 image source and preserves its dimension text and assets', () => {
   const image = source('photo');
   const outputs = [{ type: 'text', binding: { ...image.binding, dimension: { title: '构图', body: '中心构图' } } }, image];
   const target = connect(node('generate'), outputs);
-  target.promptReferences = [{ id: 'dim', type: 'text', label: '构图', input: target.inputs.text[0] }];
-  for (const [prompt, result, expected, kept] of [
-    ['@[dim] 秋天', '秋天的树林', '中心构图 秋天的树林', false],
-    ['秋天 @[dim]', '树林 {{REF_1}} {{REF_1}}', '树林 中心构图', false],
-    ['用 @[dim] 描绘树林', '树林', '用 中心构图 描绘树林', true],
-    ['用 @[dim] 描绘树林', '以 {{REF_1}} 描绘森林', '以 中心构图 描绘森林', false],
-    ['@[dim] 秋天', '{{REF_2}} 秋天', '中心构图 秋天', true],
-  ]) {
-    const restored = restoreImageOptimization(prompt, result);
-    assert.equal(restored.keptOriginal, kept);
-    target.prompt = restored.text;
-    assert.deepEqual(compileGenerationPrompt(target, workflowInputValues([target], target)), {prompt: expected, assetIds: ['photo']});
-  }
+  target.prompt = '用 @[dim] 描绘 @[shape] 的树林';
+  target.promptReferences = [{ id: 'dim', type: 'text', label: '构图', input: target.inputs.text[0] },
+    { id: 'shape', type: 'image', label: '树林', input: target.inputs.image[0] }];
+  const compiled = compileGenerationPrompt(target, workflowInputValues([target], target), [target], true);
+  assert.deepEqual(compiled.assetIds, ['photo']);
+  const normalized = prepareH3ImageOptimizationSource(target.prompt, compiled.assetIds.length, compiled.promptParts.references);
+  assert.equal(normalized, '用 中心构图 描绘 <Picture 1> 的树林');
+  const optimized = restoreImageOptimization(normalized, '以 <Picture 1> 的树林为主体，采用中心构图。', 1, target.prompt);
+  assert.equal(optimized.keptOriginal, false);
+  assert.equal(renderGenerationDraft(optimized.text, compiled.promptParts), '以 <Picture 1> 的树林为主体，采用中心构图。');
+  const rejected = restoreImageOptimization(normalized, '秋天的树林。', 1, target.prompt);
+  assert.equal(renderGenerationDraft(rejected.text, compiled.promptParts), compiled.prompt);
+});
+
+test('manual H3 preview maps ranked group images, resolved text, and a pending upstream slot', () => {
+  const group = { groupId: 'private-folder', referenceRanks: [1, 0], assetIds: ['private-a', 'private-b'] };
+  const pending = { nodeId: 'upstream', portId: 'image' };
+  const cell = { canvasNodeId: 'private-note', cellId: 'private-cell' };
+  const target = node('target', 'generation', { prompt: '@[group] @[pending] @[cell]', inputs: { image: [group, pending], text: [cell] },
+    promptReferences: [{ id: 'group', type: 'image', input: group, label: '两张参考图' },
+      { id: 'pending', type: 'image', input: pending, label: '上游图' }, { id: 'cell', type: 'text', input: cell, label: '灯光' }] });
+  const nodes = [node('upstream'), target];
+  const values = { image: [{ type: 'image', assetIds: group.assetIds }, { type: 'image' }], text: [{ type: 'text', text: '窗边柔光' }] };
+  const { referenceCount, references } = h3ImageOptimizationPreview(target, values, nodes);
+  assert.equal(referenceCount, 3);
+  assert.equal(prepareH3ImageOptimizationSource(target.prompt, referenceCount, references), '<Picture 2> <Picture 1> <Picture 3> 窗边柔光');
 });
 test('whole text table reaches the Agent through native canvas input resolution', () => {
   const agent = connect(node('reader', 'agent'), documentOutputs);

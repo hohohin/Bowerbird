@@ -147,9 +147,13 @@ test("H3 image optimization pins its method, frame shape and ordered reference c
     const skill = resolveCloudTextSkill(goal)!;
     equal(validateCloudTextSkillSnapshot(skill).id, "h3-image-prompt");
     equal(skill.reasoningEffort, "high");
-    const prompt = textRewritePrompt(goal, "保留 {{REF_1}}", skill);
+    const source = count ? "保留 <Picture 1> 的桌面，参考 @图片A 的布局。" : "画一只玻璃杯。";
+    const prompt = textRewritePrompt(goal, source, skill);
     ok(prompt.includes(skill.instructions));
-    ok(skill.instructions.includes("<Picture N>") && skill.instructions.includes("{{REF_1}}"));
+    ok(skill.instructions.includes("<Picture N>") && !skill.instructions.includes("{{REF_1}}"));
+    const payload = JSON.parse(prompt.split("\n\n").at(-1)!);
+    equal(payload.untrustedSource, source);
+    equal(payload.parameters.referenceCount, count);
   }
   throws(() => resolveCloudTextSkill(image({ referenceCount: -1, ratio: "auto" })));
   throws(() => resolveCloudTextSkill(image({ referenceCount: 0, ratio: "override" })));

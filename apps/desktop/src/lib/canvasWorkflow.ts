@@ -122,7 +122,7 @@ export interface WorkflowStep {
   comfyStopping?: boolean;
   /** An opted-in manual Run, with the local inputs frozen before dispatching Cloud optimization. */
   comfyAutoGeneration?: { input?: import("./comfyVideo").ComfyVideoInput; imageInput?: H3ImageGenerationInput; videoText?: string };
-  comfyOptimization?: { input: import("./h3PromptOptimization").H3PromptInput | import("./h3PromptOptimization").H3ImagePromptInput; instruction: string; inputBindings?: string; createdAt?: number; submissionStarted?: boolean; keptOriginal?: boolean; result?: string; dshContinuation?: true };
+  comfyOptimization?: { input: import("./h3PromptOptimization").H3PromptInput | import("./h3PromptOptimization").H3ImagePromptInput; instruction: string; source?: string; inputBindings?: string; createdAt?: number; submissionStarted?: boolean; keptOriginal?: boolean; result?: string; dshContinuation?: true };
   agentInput?: { prompt: string; source: string; assetIds: string[]; visualProfile?: import("./types").VisualProfileDetail | null };
   chatInput?: import("./localChat").LocalChatSendInput;
   chatPaidAuthorization?: import("./localChat").ChatPaidAuthorization;
@@ -781,6 +781,29 @@ export function generationReferencePreviewOrder(node: WorkflowNode, values: Reco
   return orderedGenerationReferences(node.inputs, values, [...ids]);
 }
 
+export function h3ImageOptimizationPreview(node: WorkflowNode, values: Record<"image" | "text", WorkflowValue[]>, nodes: readonly WorkflowNode[]) {
+  node = rebindGenerationReferences(node);
+  const assetIds = generationReferencePreviewOrder(node, values, nodes);
+  const resolved = filterDisconnectedReferences(node.inputs, values);
+  const pendingPictures = new Map<number, number>();
+  // Pending slots follow the ready preview images in input order.
+  for (const [index, input] of (node.inputs.image ?? []).entries()) {
+    if (!values.image[index]?.assetIds?.length && input.nodeId && nodes.some(source => source.id === input.nodeId)) {
+      pendingPictures.set(index, assetIds.length + pendingPictures.size + 1);
+    }
+  }
+  const references: Record<string, string> = Object.fromEntries(activePromptReferences(node).flatMap(ref => {
+    const bindings = node.inputs[ref.type] ?? [];
+    const index = bindings.findIndex(input => workflowReferenceMatchesInput(ref, input));
+    const value = resolved[ref.type]?.[index];
+    const pending = ref.type === "image" && pendingPictures.get(index);
+    const text = ref.type === "text" ? bindings[index]?.dimension?.body ?? (value && renderGenerationReferenceText(value, assetIds))
+      : pending ? `@图片${pending}` : value?.assetIds?.map(id => `@图片${assetIds.indexOf(id) + 1}`).join(" ");
+    return text?.trim() ? [[ref.id, text]] : [];
+  }));
+  return { referenceCount: assetIds.length + pendingPictures.size, references };
+}
+
 export function h3RunReferences(values: Record<string, WorkflowValue[]>, mode: ComfyVideoMode = "frames"): [string[], string[], string[]] {
   const ports = mode === "r2v" ? [H3_R2V_INPUT_PORTS.image, H3_R2V_INPUT_PORTS.video, H3_R2V_INPUT_PORTS.audio]
     : ["first-frame", "last-frame", H3_VIDEO_AUDIO_PORT];
@@ -811,6 +834,14 @@ export function renderGenerationDraft(draft: string, parts: GenerationPromptPart
   const instruction = draft.replace(/@\[([^\]]+)\]/g, (token, id: string) =>
     Object.prototype.hasOwnProperty.call(parts.references, id) ? parts.references[id] : token);
   return [instruction, parts.context && (instruction.trim() ? `【参考文本】\n${parts.context}` : parts.context)].filter(Boolean).join("\n\n");
+}
+
+function renderGenerationReferenceText(value: WorkflowValue, assetIds: string[]) {
+  return (value.text ?? "").replace(/@图片\d+/g, token => {
+    const ref = value.imageRefs?.find(ref => ref.token === token);
+    const index = ref ? assetIds.indexOf(ref.asset_id) : -1;
+    return index >= 0 ? `@图片${index + 1}` : token;
+  });
 }
 
 export function compileGenerationPrompt(node: WorkflowNode, values: Record<string, WorkflowValue[]>, nodes: readonly WorkflowNode[] = [], captureDraft = false) {
@@ -844,14 +875,9 @@ export function compileGenerationPrompt(node: WorkflowNode, values: Record<strin
     if (type === "text") automaticText.push(value);
   }
   const assetIds = orderedGenerationReferences(inputs, values, [...participating]);
-  const renderText = (value: WorkflowValue) => (value.text ?? "").replace(/@图片\d+/g, token => {
-    const ref = value.imageRefs?.find(ref => ref.token === token);
-    const index = ref ? assetIds.indexOf(ref.asset_id) : -1;
-    return index >= 0 ? `@图片${index + 1}` : token;
-  });
   const references = Object.fromEntries([...resolved].map(([id, value]) => [id, value.type === "image"
-    ? (value.assetIds ?? []).map(assetId => `@图片${assetIds.indexOf(assetId) + 1}`).join(" ") : renderText(value)]));
-  const parts = { references, context: automaticText.map(renderText).join("\n\n") };
+    ? (value.assetIds ?? []).map(assetId => `@图片${assetIds.indexOf(assetId) + 1}`).join(" ") : renderGenerationReferenceText(value, assetIds)]));
+  const parts = { references, context: automaticText.map(value => renderGenerationReferenceText(value, assetIds)).join("\n\n") };
   const prompt = renderGenerationDraft(node.prompt, parts);
   if (!prompt.trim()) throw new Error("请在生成卡片文本框中填写指令，或通过 @ 引入内容");
   return { prompt, assetIds, ...(captureDraft ? { promptParts: parts } : {}) };
@@ -1039,7 +1065,7 @@ export function isH3ImageCard(node: Pick<WorkflowNode, "kind"> & Partial<Pick<Wo
 }
 export function h3DraftForResult(input: NonNullable<WorkflowStep["comfyOptimization"]>["input"], result: string, original = input.prompt): H3CardPrompt {
   return { ...("mode" in input ? { mode: input.mode, seconds: input.seconds, lastFrameCount: input.lastFrameCount } : { mode: "image" as const }),
-    source: input.prompt, result, ...(original === input.prompt ? {} : { original }) };
+    source: input.prompt, result, ...("referenceCount" in input || original !== input.prompt ? { original } : {}) };
 }
 export function h3PromptPatch(draft: H3CardPrompt) {
   return { h3Prompt: draft, prompt: draft.paused ? draft.original ?? draft.source : draft.edited ?? draft.result };

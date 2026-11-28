@@ -393,7 +393,8 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
     }}
     busy={optimizing}
     retryDisabled={busy && !(run?.status === "waiting" && !!optimization && !step?.comfyAutoGeneration)}
-    onOptimize={() => handle(controller.optimizeComfyPrompt(node.id, r2vCounts ?? referenceIds.length))} onRetry={() => handle(controller.retryComfyPrompt(node.id))}
+    onOptimize={() => handle(controller.optimizeComfyPrompt(node.id, localImage ? referencePreviewValues(currentNode(), true) : r2vCounts))}
+    onRetry={() => handle(controller.retryComfyPrompt(node.id))}
     restoreDisabled={busy} onRestore={async (runId, source) => {
       try {
         await controller.restoreComfyPrompt(node.id, runId, source);

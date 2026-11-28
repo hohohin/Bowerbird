@@ -7,7 +7,7 @@ import { H3_R2V_INPUT_PORTS, H3_VIDEO_AUDIO_PORT, workflowInputValues, type Canv
 import type { compileAgentPrompt, compileGenerationPrompt } from "./canvasWorkflow";
 import { canUseComfyVideo, comfyEnvironment, comfyEnvironmentReady, comfyVideo, comfyVideoElapsed, comfyVideoMode,
   DEFAULT_COMFY_VIDEO, H3_IMAGE_ENDPOINT, h3R2VInputError, type ComfyVideoInput, type ComfyVideoStatus, type ComfyVideoMode } from "./comfyVideo";
-import { h3OptimizationInstruction } from "./h3PromptOptimization";
+import { h3OptimizationInstruction, prepareH3ImageOptimizationSource } from "./h3PromptOptimization";
 import type { Asset, CanvasNode, ProjectCanvasSnapshot } from "./types";
 import { voiceApi, voiceJobDetail, voiceScope } from "./voice";
 import { defaultVoiceSample, voiceCardClip, voiceCardPreviewKey, type VoiceCardRequest } from "./voiceCard";
@@ -466,8 +466,9 @@ export async function executeGenerationCard(host: WorkflowCardExecution, input: 
         if (!comfyEnvironmentReady(environment)) throw new WorkflowNodeError(environment.message || "本地 H3 图片环境尚未就绪。", node);
         const imageInput = { assetIds, referenceNodeIds, ratio, visualProfileId, promptParts: generated?.promptParts };
         const input = { prompt: node.prompt, referenceCount: orderedAssets.length, ratio: ratio?.trim() || "auto" };
+        const source = prepareH3ImageOptimizationSource(input.prompt.trim() ? input.prompt : prompt, input.referenceCount, imageInput.promptParts?.references);
         await host.step(runId, id, { generationRunInput, comfyAutoGeneration: { imageInput },
-          comfyOptimization: { input, instruction: h3OptimizationInstruction(input), createdAt: Date.now(),
+          comfyOptimization: { input, instruction: h3OptimizationInstruction(input), source, createdAt: Date.now(),
             inputBindings: JSON.stringify([node.inputs, node.promptReferences]) } });
         if (!halted()) await host.runComfyAutoImage(runId, node, halted, imageInput, start);
       } else {

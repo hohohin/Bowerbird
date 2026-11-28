@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 import { chromium } from '../../html-renderer/node_modules/playwright/index.mjs';
 
-await mkdir('.tmp/h3-optimization', { recursive: true });
-const server = await createServer({ configFile: false, resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } }, optimizeDeps: { entries: ['scripts/fixtures/canvas-reference/preview.html'] }, cacheDir: '.tmp/h3-optimization/vite', server: { host: '127.0.0.1', port: 1699, strictPort: true, hmr: false, watch: null } });
+const outputDir = resolve('.tmp/h3-optimization');
+await mkdir(outputDir, { recursive: true });
+process.chdir(fileURLToPath(new URL('../', import.meta.url)));
+const server = await createServer({ configFile: false, resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
+  optimizeDeps: { entries: ['scripts/fixtures/canvas-reference/preview.html'] }, cacheDir: resolve(outputDir, 'vite'),
+  server: { host: '127.0.0.1', port: 1699, strictPort: true, hmr: false, watch: null } });
 await server.listen();
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
@@ -299,27 +304,29 @@ try {
         text: [{ autoConnect: 'lighting', dimension: { id: 'lighting', title: '光线', body: '窗光从左侧照入。' } }] },
       promptReferences: [{ id: 'glass-shape', type: 'image', label: '杯子轮廓', assetId: canvasRef.assetId, input: canvasRef }] };
     const imageSource = '画一只玻璃杯，参考 @图片1 的轮廓。\n\n【参考文本】\n窗光从左侧照入。';
-    const optimizedImage = imageSource.replace('一只玻璃杯', '一只透明玻璃杯');
+    const cloudImageSource = image.prompt.replace('@[glass-shape]', '<Picture 1>');
+    const optimizedImage = '<Picture 1> 提供杯子轮廓。目标是一只透明玻璃杯，沿用 <Picture 1> 的轮廓。';
+    const imageContext = '\n\n【参考文本】\n窗光从左侧照入。';
     const cloudImageResult = (runId, prompt) => ({ runId, status: resultMode, snapshot: { run: { safe_message: '模拟优化失败' }, events: [
       { type: 'text.result', display_payload: { schemaVersion: 1, text: prompt } }] } });
     const getImageResult = async runId => {
       if (resultMode === 'offline') throw Error('网络连接失败，请继续查询原任务');
-      return cloudImageResult(runId, starts.at(-1).textRewrite.source.replace('一只玻璃杯', '一只透明玻璃杯'));
+      return cloudImageResult(runId, optimizedImage);
     };
     const imageCalls = [];
     const { startGeneration } = window.store.getState(), getAssets = api.getAssetsByIds;
     window.store.setState({ startGeneration: async (...args) => { imageCalls.push(args); return { accepted: true, jobId: args[12].jobId }; } });
     api.getAssetsByIds = async ids => (await getAssets(ids)).reverse();
     api.cloudAgentGet = getImageResult;
-    async function imageController(autoOptimize) {
+    async function imageController(autoOptimize, imageCard = image) {
       setAutoOptimize(autoOptimize);
       const card = await controller(sourceImage);
-      await card.edit([sourceImage, { ...image, ...(!autoOptimize ? { comfyAutoOptimize: true } : {}) }]);
+      await card.edit([sourceImage, { ...imageCard, ...(!autoOptimize ? { comfyAutoOptimize: true } : {}) }]);
       return card;
     }
-    function checkImageSubmit(expectedPrompt, message) {
+    function checkImageSubmit(expectedPrompt, message, expectedRaw = imageSource) {
       const [prompt, assets, ratio, provider, rawPrompt, , , , , context, onStarted, , identity] = imageCalls.at(-1);
-      check(prompt === expectedPrompt && rawPrompt === imageSource && ratio === '4:3' && provider === 'minimax-h3-image'
+      check(prompt === expectedPrompt && rawPrompt === expectedRaw && ratio === '4:3' && provider === 'minimax-h3-image'
         && assets.map(asset => asset.id).join() === 'existing,synthetic-upstream-image' && context.referenceNodeIds.join() === 'old,'
         && context.referenceNodeIds[1] === null && onStarted && identity.jobId && identity.turnKey, message);
     }
@@ -352,9 +359,9 @@ try {
       const brief = starts.at(-1);
       const skill = JSON.parse(brief.intentPrompt.split('\n')[1]);
       check(skill.id === 'h3-image-prompt' && skill.parameters.referenceCount === 2 && skill.parameters.ratio === '4:3'
-        && brief.textRewrite.source === image.prompt.replace('@[glass-shape]', '{{REF_1}}') && brief.references.length === 0
-        && !JSON.stringify(brief).includes('synthetic-upstream-image') && !JSON.stringify(brief).includes('/synthetic.png'),
-        'only the editable text with reference placeholders and image constraints leaves the device');
+        && brief.textRewrite.source === cloudImageSource && pendingImage.comfyOptimization.source === cloudImageSource && brief.references.length === 0
+        && !/existing|synthetic-upstream-image|synthetic\.png|127\.0\.0\.1|glass-shape|\{\{REF_/.test(JSON.stringify(brief)),
+        'only the normalized editable text and image constraints leave the device');
 
       const key = `workflow-${pausedImage.projectId}`;
       const saved = JSON.parse(sessionStorage.getItem(key));
@@ -369,18 +376,55 @@ try {
       await reopenedImage.continue();
       check(reopenedImage.document.run.status === 'done' && reopenedImage.document.run.steps[image.id].agentRunId === pendingImage.agentRunId
         && starts.length === imageCloudBefore + 1 && imageCalls.length === 3, 'reopen queries the same optimization and submits the local image exactly once');
-      checkImageSubmit(optimizedImage, 'recovered H3 image preserves reference order, origins, and raw prompt for the generation session');
+      checkImageSubmit(optimizedImage + imageContext, 'recovered H3 image submits repeated picture tags along with the reference text and compiled original');
       const reopenedCard = reopenedImage.document.nodes.find(node => node.id === image.id);
-      check(reopenedCard.prompt === image.prompt.replace('一只玻璃杯', '一只透明玻璃杯'),
-        'recovery fills the editor without flattening upstream text or image references');
-      check(reopenedCard.promptReferences.some(ref => ref.id === 'glass-shape'), 'the editable image reference remains connected');
+      check(reopenedCard.prompt === optimizedImage && reopenedCard.h3Prompt.result === optimizedImage && reopenedCard.h3Prompt.original === image.prompt,
+        'recovery applies the tagged prompt and preserves the original chip in the editable draft');
+      check(reopenedCard.promptReferences.some(ref => ref.id === 'glass-shape') && reopenedCard.inputs.image.length === 2,
+        'the editable image reference remains connected');
       const reopenedStep = reopenedImage.document.run.steps[image.id].comfyOptimization;
-      check(reopenedStep.input.prompt === image.prompt && reopenedStep.result === reopenedCard.prompt, 'auto optimization records both editable drafts');
+      check(reopenedStep.input.prompt === image.prompt && reopenedStep.result === reopenedCard.prompt && reopenedStep.source === cloudImageSource,
+        'auto optimization records the raw draft, normalized Cloud source, and optimized result');
 
-      const invalidImage = await imageController(true);
+      for (const original of ['画一只玻璃杯。', '参考 @图片A 的轮廓画一只玻璃杯。']) {
+        const connectedImage = await imageController(true, { ...image, prompt: original, promptReferences: [] });
+        const before = imageCalls.length;
+        await connectedImage.start(image.id, true);
+        check(connectedImage.document.run.status === 'done' && starts.at(-1).textRewrite.source === original && imageCalls.length === before + 1,
+          'valid picture tags can be introduced for connected references without explicit tags');
+        checkImageSubmit(optimizedImage + imageContext, 'new picture tags reach local generation', original + imageContext);
+      }
+
+      const legacyImage = await imageController(true, { ...image, prompt: cloudImageSource, promptReferences: [] });
+      resultMode = 'offline';
+      await legacyImage.start(image.id, true);
+      const legacyKey = `workflow-${legacyImage.projectId}`;
+      const legacySave = JSON.parse(sessionStorage.getItem(legacyKey));
+      for (const run of [legacySave.document.run, ...legacySave.document.runs]) delete run.steps[image.id].comfyOptimization.source;
+      sessionStorage.setItem(legacyKey, JSON.stringify(legacySave));
+      const legacyBefore = [starts.length, imageCalls.length];
+      resultMode = 'succeeded';
       api.cloudAgentGet = async runId => cloudImageResult(runId, '一只透明玻璃杯。');
-      await invalidImage.start(image.id, true);
-      check(invalidImage.document.run.status === 'failed' && imageCalls.length === 3, 'losing an inline reference prevents image submission');
+      const legacyReopened = new CanvasWorkflowController(legacyImage.projectId);
+      await legacyReopened.load();
+      await legacyReopened.continue();
+      check(legacyReopened.document.run.status === 'failed' && legacyReopened.document.run.steps[image.id].comfyOptimization.keptOriginal
+        && starts.length === legacyBefore[0] && imageCalls.length === legacyBefore[1],
+        'a waiting run without a saved source validates against its original draft and never resubmits');
+
+      const beforeInvalid = imageCalls.length;
+      for (const [result, reason] of [
+        ['一只透明玻璃杯。', '未保留完整的素材引用'], ['<Picture 1> 与 <Picture 3> 合成。', '未保留完整的素材引用'],
+        ['<Picture 1> {{REF_1}}', '未保留完整的素材引用'], ['<Picture 1> @[fake]', '未保留完整的素材引用'],
+        [cloudImageSource, '相同的提示词'],
+      ]) {
+        const invalidImage = await imageController(true);
+        api.cloudAgentGet = async runId => cloudImageResult(runId, result);
+        await invalidImage.start(image.id, true);
+        check(invalidImage.document.run.status === 'failed' && invalidImage.document.run.steps[image.id].error.includes(reason)
+          && invalidImage.document.nodes.find(node => node.id === image.id).prompt === image.prompt && imageCalls.length === beforeInvalid,
+        `rejected image rewrite preserves the raw draft and blocks local generation: ${result}`);
+      }
 
       const stoppedImage = await imageController(true);
       const receipt = Promise.withResolvers(), submitted = Promise.withResolvers();
@@ -393,7 +437,7 @@ try {
         receipt.resolve({ runId: 'late-image-cloud' });
         await stopImage;
       } finally { receipt.resolve({ runId: 'late-image-cloud' }); await startingImage; }
-      check(stoppedImage.document.run.status === 'stopped' && cancels.includes('late-image-cloud') && imageCalls.length === 3,
+      check(stoppedImage.document.run.status === 'stopped' && cancels.includes('late-image-cloud') && imageCalls.length === beforeInvalid,
         'stopping an H3 image run cancels a late Cloud receipt without submitting local generation');
 
       api.cloudAgentStart = start;
@@ -402,7 +446,7 @@ try {
       for (let attempt = 0; backgroundImage.document.run.status === 'running' && attempt < 100; attempt++) {
         await new Promise(resolve => setTimeout(resolve, 10));
       }
-      check(backgroundImage.document.run.status === 'done' && starts.length === beforeBackground && imageCalls.length === 4,
+      check(backgroundImage.document.run.status === 'done' && starts.length === beforeBackground && imageCalls.length === beforeInvalid + 1,
         'a single image card started in the background bypasses paid optimization');
     } finally {
       missingImageMode = undefined;
@@ -431,7 +475,7 @@ try {
     setAutoOptimize(false);
     const ui = canvasWorkflowController('p'); await ui.load(); await ui.edit([{ ...node, x: 800 }]);
   });
-  const card = page.locator('[data-workflow-card="h3"]');
+  const card = page.locator('[data-workflow-card="h3"], [data-workflow-card="h3-concurrent"]');
   const baseFields = '\nintegrated_multimodal_description: [Shot 1] 她回头。\noverall_soundscape: 雨声。\nnon_diegetic_music: N/A';
   const emptyFrameResult = 'For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.' + baseFields;
   const tailOnlyResult = 'How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot 1) aligns with the 8.00-second mark of the target video.' + baseFields;
@@ -577,7 +621,7 @@ try {
       const color = getComputedStyle(document.querySelector('[aria-label="卡片指令"]')).color;
       const channel = Number(color.match(/\d+/)?.[0]); return theme === 'light' ? channel < 100 : channel > 150;
     }, theme);
-    await page.screenshot({ path: `.tmp/h3-optimization/${theme}.png` });
+    await page.screenshot({ path: resolve(outputDir, `${theme}.png`) });
   }
   assert.match(await preview.innerText(), /单一连续镜头/);
   await card.getByLabel('卡片指令', { exact: true }).fill('用户修改后的提示词');
@@ -612,7 +656,10 @@ try {
     });
   }
   async function reopenVideoCard() {
-    const jobId = await page.evaluate(() => JSON.parse(sessionStorage.getItem('workflow-p')).document.run.steps.h3.jobId);
+    const jobId = await page.evaluate(() => {
+      const run = JSON.parse(sessionStorage.getItem('workflow-p')).document.run;
+      return run.steps[run.startId].jobId;
+    });
     await card.waitFor({ state: 'hidden' });
     await page.locator(`[data-canvas-node-id="workflow-comfy:${jobId}"]`).hover();
     await card.getByRole('button', { name: '固定在画板上', exact: true }).click();
@@ -793,7 +840,7 @@ try {
     const { DEFAULT_COMFY_VIDEO, comfyVideoOptionsForMode } = await import('/src/lib/comfyVideo.ts');
     const controller = canvasWorkflowController('p');
     await controller.edit([...controller.document.nodes, {
-      ...newWorkflowNode('comfy-video', 430, 60, 'codex'), id: 'h3',
+      ...newWorkflowNode('comfy-video', 430, 60, 'codex'), id: 'h3-concurrent',
       comfyVideo: comfyVideoOptionsForMode(DEFAULT_COMFY_VIDEO, 'text'), prompt: '玻璃杯特写。'
     }]);
   });
@@ -935,7 +982,7 @@ try {
   assert.equal(await card.getByRole('textbox', { name: '优化后提示词全文', exact: true }).inputValue(), sixFields.replaceAll('\r\n', '\n').replace('等一下。','好，$$1。'));
   await card.getByRole('button', { name: '结构化', exact: true }).click();
   await card.getByLabel('对白快捷编辑', { exact: true }).fill('我们走吧。');
-  await card.screenshot({ path: '.tmp/h3-optimization/structured.png' });
+  await card.screenshot({ path: resolve(outputDir, 'structured.png') });
   await card.getByRole('button', { name: '收起', exact: true }).click();
   await page.evaluate(() => document.documentElement.dataset.theme = 'dark');
   const parameterCenters = await card.locator('.comfy-video-options').evaluate(row => Array.from(row.children, item => {
@@ -947,13 +994,62 @@ try {
     await videoParameters.locator(icon).waitFor();
   }
   assert.ok(Math.max(...parameterCenters) - Math.min(...parameterCenters) < 3, `R2V parameter centers: ${parameterCenters}`);
-  await card.screenshot({ path: '.tmp/h3-optimization/card-dark.png' });
+  await card.screenshot({ path: resolve(outputDir, 'card-dark.png') });
   await preview.click();
   await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('workflow-p')).document.nodes.find(n => n.id === 'h3')?.h3Prompt?.expanded);
+  const testCloud = await page.evaluate(() => {
+    const { cloudAuth, cloudEntitlement } = window.store.getState();
+    return { cloudAuth, cloudEntitlement };
+  });
   await page.reload();
   await card.getByLabel('对白快捷编辑', { exact: true }).waitFor();
   assert.equal(await card.getByLabel('对白快捷编辑', { exact: true }).inputValue(), '我们走吧。');
   assert.equal(await draft.inputValue(), '雨中回头，说「等一下」。');
+  const manualImageDraft = '用 @[manual-light] 描绘 @[manual-glass] 的杯形。';
+  const manualImageSource = '用 左侧窗光 描绘 <Picture 1> 的杯形。';
+  const manualImageResult = '<Picture 1> 提供杯形，目标玻璃杯由左侧窗光照亮。';
+  await page.evaluate(async ({ prompt, result, testCloud }) => {
+    const { canvasWorkflowController } = await import('/src/lib/canvasWorkflowRuntime.ts');
+    const { newWorkflowNode } = await import('/src/lib/canvasWorkflow.ts');
+    const { api } = await import('/src/lib/api.ts');
+    const image = { assetId: 'existing', assetNodeId: 'old' };
+    const text = { dimension: { id: 'private-dimension', title: '光线', body: '左侧窗光' } };
+    await canvasWorkflowController('p').edit([{ ...newWorkflowNode('generation', 800, 60, 'minimax-h3-image'), id: 'manual-image-h3',
+      prompt, inputs: { image: [image], text: [text] }, promptReferences: [
+        { id: 'manual-glass', type: 'image', label: '杯形', input: image }, { id: 'manual-light', type: 'text', label: '光线', input: text },
+      ] }]);
+    window.store.setState({ ...testCloud, openCloudAgentRun: () => {} });
+    window.optimizeStarts = [];
+    api.cloudAgentStart = async input => { window.optimizeStarts.push(input); return { runId: `manual-cloud-${window.optimizeStarts.length}` }; };
+    api.cloudAgentGet = async runId => ({ runId, status: 'succeeded', snapshot: { run: {}, events: [
+      { type: 'text.result', display_payload: { schemaVersion: 1, text: result } }] } });
+  }, { prompt: manualImageDraft, result: manualImageResult, testCloud });
+  const manualImageCard = page.locator('[data-workflow-card="manual-image-h3"]');
+  await manualImageCard.getByRole('button', { name: '优化提示词', exact: true }).click();
+  await page.waitForFunction(() => ['done', 'failed'].includes(JSON.parse(sessionStorage.getItem('workflow-p')).document.run?.steps['manual-image-h3']?.status));
+  const manualImage = await page.evaluate(() => {
+    const doc = JSON.parse(sessionStorage.getItem('workflow-p')).document;
+    return { brief: window.optimizeStarts.at(-1), step: doc.run.steps['manual-image-h3'], card: doc.nodes.find(node => node.id === 'manual-image-h3') };
+  });
+  assert.equal(manualImage.step.status, 'done', manualImage.step.error);
+  assert.equal(manualImage.card.prompt, manualImageResult);
+  assert.equal(manualImage.brief.textRewrite.source, manualImageSource);
+  assert.equal(JSON.parse(manualImage.brief.intentPrompt.split('\n')[1]).parameters.referenceCount, 1);
+  assert.deepEqual(manualImage.brief.references, []);
+  assert.doesNotMatch(JSON.stringify(manualImage.brief), /existing|private-dimension|manual-glass|manual-light|synthetic\.png|127\.0\.0\.1/);
+  assert.equal(manualImage.step.comfyOptimization.source, manualImageSource);
+  assert.equal(manualImage.step.comfyOptimization.input.prompt, manualImageDraft);
+  assert.equal(manualImage.card.h3Prompt.original, manualImageDraft);
+  assert.deepEqual(manualImage.card.promptReferences.map(ref => ref.id), ['manual-glass', 'manual-light']);
+  await manualImageCard.getByRole('button', { name: '查看提示词优化历史', exact: true }).click();
+  const manualHistory = page.getByRole('dialog', { name: '提示词优化历史', exact: true });
+  await manualHistory.getByRole('button', { name: '重试优化提示词', exact: true }).click();
+  await page.waitForFunction(() => window.optimizeStarts.length === 2 && JSON.parse(sessionStorage.getItem('workflow-p')).document.run?.status === 'done');
+  assert.equal(await page.evaluate(() => window.optimizeStarts.at(-1).textRewrite.source), manualImageSource);
+  await manualImageCard.getByRole('button', { name: '查看提示词优化历史', exact: true }).click();
+  await manualHistory.getByRole('button', { name: '恢复第 1 次用户原文', exact: true }).click();
+  await page.waitForFunction(prompt => JSON.parse(sessionStorage.getItem('workflow-p')).document.nodes
+    .find(node => node.id === 'manual-image-h3')?.prompt === prompt, manualImageDraft);
   assert.deepEqual(errors, []);
   console.log('H3 explicit and opted-in optimization: manual editing, chained generation, stop, account, failure and original-job recovery passed');
 } catch (error) { console.error(error, errors); throw error; }

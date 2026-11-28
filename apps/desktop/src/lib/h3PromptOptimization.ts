@@ -36,42 +36,31 @@ export interface H3ImagePromptInput {
   prompt: string; ratio: string; referenceCount: number;
 }
 
-const cardToken = /@\[[^\]]+\]/g;
-const generationToken = /@\[[^\]]+\]|@(?:图片|图|image)[1-9][0-9]*|<Picture [1-9][0-9]*>/g;
+const cardToken = /@\[([^\]]*)\]/g;
+const pictureTag = /<Picture\s+(\d+)>/gi;
+const retiredImageMarker = /\{\{REF_\d+\}\}/i;
 
-export function imageOptimizationText(prompt: string, composed = false): string {
-  const pattern = composed ? generationToken : cardToken;
-  const tokens = [...new Set(prompt.match(pattern) ?? [])];
-  if (tokens.length && /\{\{REF_\d+\}\}/.test(prompt)) throw new Error("提示词包含与引用标记冲突的文本");
-  return prompt.replace(pattern, token => `{{REF_${tokens.indexOf(token) + 1}}}`);
+export function prepareH3ImageOptimizationSource(prompt: string, referenceCount: number, references: Record<string, string> = {}): string {
+  const source = prompt.replace(cardToken, (token, id: string) => Object.prototype.hasOwnProperty.call(references, id) ? references[id] : token);
+  if (source.match(cardToken) || retiredImageMarker.test(source)) throw new Error("提示词中有尚未解析的引用，请检查素材或文本连接后再优化");
+  return source.replace(/@(?:图片|图|image)([1-9][0-9]*)/gi, (token, digits: string) => {
+    const index = Number(digits);
+    return index <= referenceCount ? `<Picture ${index}>` : token;
+  });
 }
 
-export function restoreImageOptimization(prompt: string, result: string, composed = false) {
-  const pattern = composed ? generationToken : cardToken;
-  const tokens = [...new Set(prompt.match(pattern) ?? [])];
-  const original = { text: prompt, keptOriginal: true };
-  // Only the local reference map may introduce these references.
-  if (result.match(pattern)) return original;
-  const markers = /\{\{REF_\d+\}\}/g;
-  if (composed && !tokens.length && result.match(markers)) return original;
-  if (!tokens.length) return { text: result.trim(), keptOriginal: false };
-  const encoded = imageOptimizationText(prompt, composed);
-  const known = new Map(tokens.map((token, index) => [`{{REF_${index + 1}}}`, token]));
-  if ((result.match(markers) ?? []).some(marker => !known.has(marker))) return original;
-  let restored = result.trim();
-  if ([...known.keys()].some(marker => restored.split(marker).length !== encoded.split(marker).length)) {
-    // Boundary chips have a deterministic position even if the rewriter loses them.
-    // Inline chips carry sentence-level meaning and must stay in the original wording.
-    const prefix = encoded.match(/^(?:\s*\{\{REF_\d+\}\}\s*)+/)?.[0] ?? "";
-    const rest = encoded.slice(prefix.length);
-    const suffix = rest.match(/(?:\s*\{\{REF_\d+\}\}\s*)+$/)?.[0] ?? "";
-    const middle = rest.slice(0, rest.length - suffix.length);
-    if (middle.match(markers)) return original;
-    const prose = restored.replace(markers, "").trim();
-    if (!prose) return original;
-    restored = [prefix.trim(), prose, suffix.trim()].filter(Boolean).join(" ");
+export function restoreImageOptimization(sourcePrompt: string, result: string, referenceCount: number, originalDraft = sourcePrompt) {
+  const original = { text: originalDraft, keptOriginal: true };
+  if (!result.trim() || result.match(cardToken) || retiredImageMarker.test(result) || /<(?:Video|Audio)\s+\d+>/i.test(result)) return original;
+
+  const found = new Set<number>();
+  for (const [, digits] of result.matchAll(pictureTag)) {
+    const index = Number(digits);
+    if (index < 1 || index > referenceCount) return original;
+    found.add(index);
   }
-  return { text: restored.replace(markers, marker => known.get(marker)!), keptOriginal: false };
+  if ([...sourcePrompt.matchAll(pictureTag)].some(([, digits]) => !found.has(Number(digits)))) return original;
+  return { text: result.trim().replace(pictureTag, (_, digits: string) => `<Picture ${Number(digits)}>`), keptOriginal: false };
 }
 
 /** Send only generation constraints, never local endpoints, paths or asset identifiers. */

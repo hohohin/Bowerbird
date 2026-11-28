@@ -7,7 +7,7 @@ import { canvasNodePayload } from "./canvasNodePayload";
 import { sameWorkflowValue } from "./workflowExternalChanges";
 import { cloudChatEndedMessage, cloudChatPaymentRejection, cloudTextRunError } from "./userError";
 import { activeTriggerSchedule, advanceTriggerSchedule, triggerScheduleOccurrence, workflowTriggerMode } from "./workflowTriggerSchedule";
-import { normalizeWorkflowLocalVideo, workflowNodeRequiresPro, workflowTitle, workflowCardWidth, workflowCompletionTriggers, h3CardDraft, h3DraftForResult, h3OriginalPrompt, h3PromptPatch, isH3ImageCard } from "./canvasWorkflow";
+import { normalizeWorkflowLocalVideo, workflowNodeRequiresPro, workflowTitle, workflowCardWidth, workflowCompletionTriggers, h3CardDraft, h3DraftForResult, h3ImageOptimizationPreview, h3OriginalPrompt, h3PromptPatch, isH3ImageCard } from "./canvasWorkflow";
 import { isWorkflowProDenied } from "./workflowEntitlement";
 import { runWorkflowComfyVideo,
   type WorkflowCardExecution, type WorkflowCardStart as CardStart, type WorkflowImageSessionInput } from "./canvasWorkflowCardExecutors";
@@ -30,7 +30,7 @@ import { emit } from "@tauri-apps/api/event";
 import { getWorkflowHost, type WorkflowHostAdapter } from "./workflowHost";
 import { canStartAnotherAgentRun, canUseAgentRun } from "./entitlement";
 import { readCanvasNote, emptyCanvasCell, canvasGridWeights, canvasTextMinSize } from "./canvasNotes";
-import { canvasInputValue, reconcileCanvasWorkflowReferences, resolveGenerationCells, latestWorkflowSessionImage, completedCanvasSessions, submittedTurnState, workflowGenerationActivity, workflowGenerationOrigins } from "./canvasSessionOutputs";
+import { canvasInputValue, reconcileCanvasWorkflowReferences, resolveGenerationCells, latestWorkflowSessionImage, completedCanvasSessions, submittedTurnState, workflowBindingAssetIds, workflowGenerationActivity, workflowGenerationOrigins } from "./canvasSessionOutputs";
 import { canvasConversationCards } from "./canvasConversationCards";
 import { canvasContentInput, contentInputAxisIndex } from "./canvasContentInput";
 import { agentResultValue } from "./workflowAgentResult";
@@ -47,7 +47,7 @@ import { readDismissedNotices, dismissNotices } from "./dismissedNotices";
 import { ConfirmedDshTurnFailure, WorkflowNodeError, workflowDiagnostic, type WorkflowDiagnostic } from "./workflowDiagnostics";
 import { canUseComfyVideo, comfyEnvironment, comfyEnvironmentReady, comfyVideo, comfyVideoMode, DEFAULT_COMFY_VIDEO, h3R2VInputError, type ComfyVideoInput } from "./comfyVideo";
 import { H3_IMAGE, isCloudProvider } from "./genProviders";
-import { imageOptimizationText, restoreImageOptimization, restoreH3VideoAudioReference, restoreH3R2VReferences, h3R2VPromptReferences, cleanH3OptimizedPrompt, h3OptimizationInstruction, type H3R2VPromptReferences } from "./h3PromptOptimization";
+import { prepareH3ImageOptimizationSource, restoreImageOptimization, restoreH3VideoAudioReference, restoreH3R2VReferences, h3R2VPromptReferences, cleanH3OptimizedPrompt, h3OptimizationInstruction, type H3R2VPromptReferences } from "./h3PromptOptimization";
 import { renderGenerationDraft, generationInputNode, emptyWorkflow, newWorkflowNode, invalidateWorkflow, workflowExecutionNodes, workflowExecutionInputs, workflowDependencies, workflowWriteNodes, workflowAccessConflict, workflowNodeRun, workflowRuns, workflowRunActive, workflowInputProducers, workflowOrder, workflowPhaseReachable, H3_VIDEO_AUDIO_PORT, H3_R2V_INPUT_PORTS, type CanvasWorkflow, type H3ImageGenerationInput, type WorkflowInput, type WorkflowRun, type WorkflowNode, type WorkflowStep, type WorkflowValue } from "./canvasWorkflow";
 
 export { filterAutomaticMediaValues } from "./canvasWorkflowMediaInputs";
@@ -2143,42 +2143,54 @@ export class CanvasWorkflowController {
         return this.continue(previous.id);
       }
     }
-    return this.optimizeComfyPrompt(nodeId, undefined, snapshot.input);
+    return this.optimizeComfyPrompt(nodeId, undefined, snapshot);
   }
 
   /** Explicit paid text action. It never invalidates outputs or executes connected cards. */
-  async optimizeComfyPrompt(nodeId: string, references?: number | H3R2VPromptReferences, retryInput?: NonNullable<WorkflowStep["comfyOptimization"]>["input"]) {
+  async optimizeComfyPrompt(nodeId: string, references?: Record<"image" | "text", WorkflowValue[]> | H3R2VPromptReferences,
+    retry?: Pick<NonNullable<WorkflowStep["comfyOptimization"]>, "input" | "source">) {
     if (!this.ready) throw new Error("工作流尚未载入");
     if (this.startingCards.has(nodeId)) return;
     const node = this.document.nodes.find(node => node.id === nodeId);
-    const image = node?.kind === "generation" && node.provider === H3_IMAGE && node.generation?.media !== "video";
+    const image = !!node && isH3ImageCard(node);
     if (!node || (!image && node.kind !== "comfy-video")) throw new Error("请选择本地 H3 生成卡片");
     if (this.encapsulating || this.isLocked(nodeId)) throw new Error("卡片正在使用，请等待当前任务结束");
+    const retryInput = retry?.input;
     if (retryInput && image !== ("referenceCount" in retryInput)) throw new Error("卡片类型已改变，请使用当前提示词重新优化。");
-    const prompt = retryInput?.prompt ?? h3OriginalPrompt(node).trim(), options = node.comfyVideo ?? DEFAULT_COMFY_VIDEO, mode = comfyVideoMode(options);
+    const original = h3OriginalPrompt(node);
+    const prompt = retryInput?.prompt ?? (image ? original : original.trim()), options = node.comfyVideo ?? DEFAULT_COMFY_VIDEO, mode = comfyVideoMode(options);
     if (retryInput && "mode" in retryInput && retryInput.mode !== mode) throw new Error("H3 工作流已切换，请使用当前提示词重新优化。");
-    if (!prompt || prompt.length > 16000) throw new Error("请在卡片中填写 1–16000 字提示词后再优化");
-    const r2vCounts = mode === "r2v" ? typeof references === "object" ? references : {
+    if (!prompt.trim() || prompt.length > 16000) throw new Error("请在卡片中填写 1–16000 字提示词后再优化");
+    const r2vCounts = mode === "r2v" ? references && "referenceImageCount" in references ? references : {
       referenceImageCount: node.inputs[H3_R2V_INPUT_PORTS.image]?.length ?? 0,
       referenceVideoCount: node.inputs[H3_R2V_INPUT_PORTS.video]?.length ?? 0,
       referenceAudioCount: node.inputs[H3_R2V_INPUT_PORTS.audio]?.length ?? 0,
     } : undefined;
     const inputError = r2vCounts && h3R2VInputError(r2vCounts.referenceImageCount, r2vCounts.referenceVideoCount, r2vCounts.referenceAudioCount, false);
     if (!retryInput && inputError) throw new WorkflowNodeError(inputError, node);
-    const input = retryInput ?? (image ? { prompt, referenceCount: (typeof references === "number" ? references : node.inputs.image?.length) ?? 0, ratio: node.ratio ?? "auto" } : { prompt, mode, seconds: options.seconds, ratio: options.ratio,
-      firstFrameCount: (mode === "frames" || mode === "reference") && node.inputs["first-frame"]?.length ? 1 : 0,
-      lastFrameCount: mode === "frames" && node.inputs["last-frame"]?.length ? 1 : 0,
-      ...(r2vCounts ?? { audioReference: node.inputs[H3_VIDEO_AUDIO_PORT]?.length === 1 || undefined }) });
     const runId = crypto.randomUUID(), threadId = crypto.randomUUID(), accountId = this.host.getState().cloudAuth?.user_id ?? null;
     this.reservations.set(runId, { access: [nodeId], writes: [nodeId] });
     const start = this.beginStart(nodeId, "optimize");
     try {
       await waitForCardStart(Promise.all([api.canvasWorkflowAuthorize(), this.waitForWrites()]), start);
       if (!start.current()) return;
+      let source = retry?.source;
+      let input = retryInput;
+      if (image && source === undefined) {
+        const preview = references && "image" in references ? references : await this.h3ImagePreviewValues(node, start);
+        if (!start.current()) return;
+        const resolved = h3ImageOptimizationPreview({ ...node, prompt }, preview, this.document.nodes);
+        source = prepareH3ImageOptimizationSource(prompt, resolved.referenceCount, resolved.references);
+        input = { prompt, referenceCount: resolved.referenceCount, ratio: retryInput?.ratio ?? node.ratio ?? "auto" };
+      }
+      input ??= { prompt, mode, seconds: options.seconds, ratio: options.ratio,
+        firstFrameCount: (mode === "frames" || mode === "reference") && node.inputs["first-frame"]?.length ? 1 : 0,
+        lastFrameCount: mode === "frames" && node.inputs["last-frame"]?.length ? 1 : 0,
+        ...(r2vCounts ?? { audioReference: node.inputs[H3_VIDEO_AUDIO_PORT]?.length === 1 || undefined }) };
       await waitForCardStart(api.projectThreadCreate({ id: threadId, projectId: this.projectId, title: "H3 提示词优化", origin: "direct" }), start);
       if (!start.current()) return;
       await this.saveRun({ id: runId, startId: nodeId, threadId, order: [nodeId], lockedNodeIds: [nodeId], writeNodeIds: [nodeId], accountId, status: "running",
-        steps: { [nodeId]: { status: "pending", comfyOptimization: { input, instruction: h3OptimizationInstruction(input), inputBindings: JSON.stringify([Object.fromEntries(Object.entries(node.inputs).filter(([port]) => port !== "signal" && port !== "completion")), node.promptReferences]), createdAt: Date.now() } } } });
+        steps: { [nodeId]: { status: "pending", comfyOptimization: { input, instruction: h3OptimizationInstruction(input), source, inputBindings: JSON.stringify([Object.fromEntries(Object.entries(node.inputs).filter(([port]) => port !== "signal" && port !== "completion")), node.promptReferences]), createdAt: Date.now() } } } });
       if (!start.current()) { await this.stopBeforeDispatch(runId); return; }
       this.reservations.delete(runId);
       await this.continue(runId, start);
@@ -2187,6 +2199,19 @@ export class CanvasWorkflowController {
       throw error;
     } finally { this.reservations.delete(runId); start.release(); }
     return runId;
+  }
+
+  private async h3ImagePreviewValues(node: WorkflowNode, start: CardStart): Promise<Record<"image" | "text", WorkflowValue[]>> {
+    const images = node.inputs.image ?? [], texts = node.inputs.text ?? [];
+    const canvas = [...images, ...texts].some(input => input.canvasNodeId || input.nodeId)
+      ? (await waitForCardStart(api.projectCanvasGet(this.projectId), start))?.nodes ?? [] : [];
+    const preview = (input: WorkflowInput, type: "image" | "text"): WorkflowValue => {
+      const source = this.document.nodes.find(node => node.id === input.nodeId);
+      const card = canvas.find(node => node.id === input.canvasNodeId && node.hiddenAt == null);
+      const value = type === "text" ? card ? canvasInputValue(card, input.cellId ?? "", canvas) : source?.outputs[input.portId ?? ""] : undefined;
+      return { ...value, type, assetIds: workflowBindingAssetIds(input, source, card, canvas) };
+    };
+    return { image: images.map(input => preview(input, "image")), text: texts.map(input => preview(input, "text")) };
   }
 
   private async resolveComfyPromptOptimization(runId: string, node: WorkflowNode, halted: () => boolean, start?: CardStart) {
@@ -2202,7 +2227,8 @@ export class CanvasWorkflowController {
     assertAccount();
     let snapshot = originalStep.comfyOptimization;
     if (!snapshot) throw new Error("缺少本次优化输入，请重新点击优化提示词");
-    if (!snapshot.result) {
+    let source = snapshot.source ?? snapshot.input.prompt;
+    if (snapshot.result === undefined) {
       let terminalFailure = false;
       try {
         let agentRunId = originalStep.agentRunId;
@@ -2212,8 +2238,11 @@ export class CanvasWorkflowController {
           if (!account.cloudEntitlement?.is_test_account || !canUseAgentRun(account.cloudEntitlement, "bowerbird-unified-agent")) throw new Error("当前账号尚未开放 Cloud DSH，请使用已获授权的测试账号");
           const active = Object.values(account.cloudAgentRuns).filter(run => !["succeeded", "failed", "cancelled"].includes(run.status)).length;
           if (!canStartAnotherAgentRun(account.cloudEntitlement, active, "bowerbird-unified-agent")) throw new Error("Agent 并发已满，请等待当前任务结束");
-          const source = "referenceCount" in snapshot.input ? imageOptimizationText(snapshot.input.prompt, composedImage) : snapshot.input.prompt;
-          if (composedImage && source.length > 16000) throw new Error("包含引用标记的提示词超出自动优化的长度限制，请删减后重试");
+          if ("referenceCount" in snapshot.input) {
+            source = snapshot.source ?? prepareH3ImageOptimizationSource(source, snapshot.input.referenceCount, originalStep.comfyAutoGeneration?.imageInput?.promptParts?.references);
+            if (!source.trim() || source.length > 16000) throw new Error("展开引用后的提示词需在 1–16000 字内，请调整后重试");
+            snapshot = { ...snapshot, source };
+          }
           snapshot = { ...snapshot, instruction: h3OptimizationInstruction(snapshot.input), submissionStarted: true };
           await this.step(runId, id, { status: "running", comfyOptimization: snapshot, error: undefined, detail: "提交 H3 提示词优化" });
           if (halted()) return;
@@ -2238,7 +2267,7 @@ export class CanvasWorkflowController {
             terminalFailure = true;
             const payload = current.snapshot.events.find(event => event.type === "text.result")?.display_payload;
             if (payload?.schemaVersion !== 1 || typeof payload.text !== "string" || !payload.text.trim() || payload.text.length > 16000) throw new Error("Cloud DSH 未返回有效的优化提示词，请检查任务结果");
-            const restored = "referenceCount" in snapshot.input ? restoreImageOptimization(snapshot.input.prompt, payload.text, composedImage) : null;
+            const restored = "referenceCount" in snapshot.input ? restoreImageOptimization(source, payload.text, snapshot.input.referenceCount, snapshot.input.prompt) : null;
             const cleaned = restored?.text ?? cleanH3OptimizedPrompt(payload.text);
             const autoInput = originalStep.comfyAutoGeneration?.input;
             const hasAudio = autoInput ? !!autoInput.audioAssetId : !!node.inputs[H3_VIDEO_AUDIO_PORT]?.length;
@@ -2246,7 +2275,7 @@ export class CanvasWorkflowController {
               ? restoreH3R2VReferences(snapshot.input.prompt, cleaned, snapshot.input)
               : hasAudio && "mode" in snapshot.input && snapshot.input.mode === "reference"
                 ? restoreH3VideoAudioReference(snapshot.input.prompt, cleaned) : cleaned;
-            if (!prompt) throw new Error("Cloud DSH 未返回有效的优化提示词，请检查任务结果");
+            if (!prompt && !restored?.keptOriginal) throw new Error("Cloud DSH 未返回有效的优化提示词，请检查任务结果");
             snapshot = { ...snapshot, result: prompt, keptOriginal: restored?.keptOriginal ?? (prompt !== cleaned ? true : undefined),
               ...(payload.dshContinuation === true ? { dshContinuation: true } : {}) };
             // Save the result before applying it so recovery never repeats the paid request.
@@ -2263,9 +2292,9 @@ export class CanvasWorkflowController {
         return;
       }
     }
-    if (halted() || !snapshot.result) return;
+    if (halted() || snapshot.result === undefined) return;
     assertAccount();
-    if ("referenceCount" in snapshot.input && snapshot.result.trim() === snapshot.input.prompt.trim()) {
+    if ("referenceCount" in snapshot.input && (snapshot.keptOriginal || snapshot.result.trim() === source.trim() || snapshot.result.trim() === snapshot.input.prompt.trim())) {
       const reason = snapshot.keptOriginal ? "优化结果未保留完整的素材引用，已保留原提示词。" : "本次优化返回了相同的提示词，已保留原文。";
       throw new Error(reason + (composedImage ? "可重新运行，或关闭自动优化后使用原提示词生成。" : "可点击重试优化。"));
     }
