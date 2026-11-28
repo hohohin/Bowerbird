@@ -1062,12 +1062,23 @@ export function h3DraftStale(node: WorkflowNode, draft: H3CardPrompt) {
 }
 
 export const WORKFLOW_CARD_WIDTH = 320;
-export function workflowCardWidth(node: Pick<WorkflowNode, "kind"> & Partial<Pick<WorkflowNode, "provider" | "generation" | "h3Prompt" | "prompt">>) {
+export const WORKFLOW_TRIGGER_GEOMETRY = {
+  manual: { width: 132, portOffset: 58 },
+  daily: { width: 216, portOffset: 48 },
+  once: { width: 236, portOffset: 48 },
+  completion: { width: 168, portOffset: 38 },
+};
+type WorkflowCardGeometry = Pick<WorkflowNode, "kind"> & Partial<Pick<WorkflowNode, "provider" | "generation" | "h3Prompt" | "prompt" | "triggerMode">>;
+export function workflowCardWidth(node: WorkflowNode | WorkflowCardGeometry) {
   if (node.kind === "comfy-video" || isH3ImageCard(node)) return node.h3Prompt?.expanded && h3PromptPatch(node.h3Prompt).prompt === node.prompt ? 448 : 390;
-  return node.kind === "trigger" ? 196 : node.kind === "voice" ? WORKFLOW_CARD_WIDTH * 1.3 : WORKFLOW_CARD_WIDTH;
+  if (node.kind === "trigger") {
+    const mode = "inputs" in node ? workflowTriggerMode(node) : node.triggerMode ?? "manual";
+    return WORKFLOW_TRIGGER_GEOMETRY[mode].width;
+  }
+  return node.kind === "voice" ? WORKFLOW_CARD_WIDTH * 1.3 : WORKFLOW_CARD_WIDTH;
 }
 export function workflowPortY(node: WorkflowNode, side: "input" | "output", portId: string): number {
-  if (node.kind === "trigger") return node.y + 46;
+  if (node.kind === "trigger") return node.y + WORKFLOW_TRIGGER_GEOMETRY[workflowTriggerMode(node)].portOffset;
   const ports = side === "input" ? workflowInputs(node) : workflowOutputs(node);
   // Keep the ports aligned with the compact frame row above the prompt.
   const frameRowOffset = node.kind === "comfy-video" && comfyVideoMode(node.comfyVideo) !== "text" ? 64 : 0;

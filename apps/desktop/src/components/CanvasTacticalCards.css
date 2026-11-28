@@ -28,7 +28,7 @@
     linear-gradient(var(--screen-edge),var(--screen-edge)) calc(100% - 18px) 100%/48px 1px;
   background-repeat:no-repeat;
 }
-.canvas-tactical :is(.workflow-card,.canvas-note.is-content-card)::before {
+.canvas-tactical :is(.workflow-card:where(:not(.is-trigger)),.canvas-note.is-content-card)::before {
   content:"";position:absolute;inset:-2px;z-index:2;pointer-events:none;opacity:0;
   background:linear-gradient(var(--holo-pixel),var(--holo-pixel)) 0 0/3px 3px,
     linear-gradient(var(--holo-pixel),var(--holo-pixel)) 100% 100%/3px 3px,
@@ -40,8 +40,8 @@
   background-image:linear-gradient(var(--holo-pixel),var(--holo-pixel)),linear-gradient(var(--holo-pixel),var(--holo-pixel)),linear-gradient(var(--holo-pixel),var(--holo-pixel)),linear-gradient(var(--holo-pixel),var(--holo-pixel));
   background-position:0 0,100% 100%,0 100%,calc(100% - 14px) 0;background-size:3px 3px;
 }
-.canvas-tactical :is(.workflow-card,.canvas-note.is-content-card):is(:hover,.is-selected,:focus-within)::before { opacity:.85; }
-.canvas-tactical :is(.workflow-card,.canvas-note.is-content-card):hover::before { animation:canvas-tactical-contact 160ms steps(1,end); }
+.canvas-tactical :is(.workflow-card:where(:not(.is-trigger)),.canvas-note.is-content-card):is(:hover,.is-selected,:focus-within)::before { opacity:.85; }
+.canvas-tactical :is(.workflow-card:where(:not(.is-trigger)),.canvas-note.is-content-card):hover::before { animation:canvas-tactical-contact 160ms steps(1,end); }
 .canvas-tactical .workflow-card>header {
   position:relative;gap:8px;height:43px;padding-right:46px;border:0;border-radius:0;
   background:transparent;color:var(--cs-ink);animation:none;
@@ -74,14 +74,14 @@
 .canvas-tactical .workflow-card:hover .canvas-tactical-card-close::before { animation:canvas-tactical-contact 160ms steps(1,end); }
 .canvas-tactical .workflow-card button.canvas-tactical-card-close:is(:hover,:focus-visible):not(:disabled) { background:var(--cs-selected);color:var(--cs-selected-ink);animation:canvas-tactical-contact 160ms steps(1,end); }
 .canvas-tactical .workflow-generation-parameters { background:transparent;padding-bottom:2px; }
-.canvas-tactical .workflow-card :is(:is(select, .tactical-select-trigger),textarea,.ProseMirror,.model-select-trigger,button[title="选择画面比例"],.workflow-profile-name,.workflow-trigger-count input,.workflow-loop-start>button) {
+.canvas-tactical .workflow-card :is(:is(select, .tactical-select-trigger),textarea,.ProseMirror,.model-select-trigger,button[title="选择画面比例"],.workflow-profile-name,.workflow-loop-start>button) {
   border-radius:0;border-color:transparent;background:transparent;color:var(--cs-ink);box-shadow:none;
 }
-.canvas-tactical .workflow-card :is(textarea,.ProseMirror,.workflow-profile-name,.workflow-trigger-count input) { background:var(--screen-field); }
+.canvas-tactical .workflow-card :is(textarea,.ProseMirror,.workflow-profile-name) { background:var(--screen-field); }
 .canvas-tactical .workflow-card :is(:is(select, .tactical-select-trigger),.model-select-trigger,button[title="选择画面比例"]) { font-size:11px; }
 .canvas-tactical .workflow-card :is(:is(select, .tactical-select-trigger),button[title="选择画面比例"],.workflow-loop-start>button):hover { background:var(--holo-hover); }
 .canvas-tactical .workflow-card :is(textarea,.ProseMirror):focus { border-color:transparent;outline:1px dashed var(--holo-ink);outline-offset:2px;box-shadow:none; }
-.canvas-tactical .workflow-card :is(:is(select, .tactical-select-trigger),.model-select-trigger,button[title="选择画面比例"],.workflow-profile-name,.workflow-trigger-count input,.workflow-loop-start>button):focus-visible { outline:1px dashed var(--holo-ink);outline-offset:2px; }
+.canvas-tactical .workflow-card :is(:is(select, .tactical-select-trigger),.model-select-trigger,button[title="选择画面比例"],.workflow-profile-name,.workflow-loop-start>button):focus-visible { outline:1px dashed var(--holo-ink);outline-offset:2px; }
 .canvas-tactical .workflow-prompt-editor .ProseMirror { line-height:1.85; }
 .canvas-tactical .workflow-preview { position:relative;padding:5px;max-height:110px;border:1px solid transparent;background:transparent; }
 .canvas-tactical .workflow-preview img { border-radius:0;background:transparent; }
@@ -135,7 +135,7 @@
 .canvas-tactical-model-menu .model-select-local[aria-pressed="true"] { background:color-mix(in srgb,var(--model-source-color) 18%,var(--bb-surface)); }
 .canvas-tactical-model-menu :is(.model-select-option,.model-select-local)[aria-pressed="true"] { color:var(--model-source-color);font-weight:600; }
 @media(prefers-reduced-motion:reduce) {
-  .canvas-tactical :is(.workflow-card,.canvas-note.is-content-card):hover::before,
+  .canvas-tactical :is(.workflow-card:where(:not(.is-trigger)),.canvas-note.is-content-card):hover::before,
   .canvas-tactical .workflow-card:is(:hover,:focus-within) .canvas-tactical-module-code,
   .canvas-tactical .workflow-card>header>button:hover,
   .canvas-tactical .workflow-card:hover .canvas-tactical-card-close::before,

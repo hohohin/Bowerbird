@@ -1,0 +1,466 @@
+.canvas-tactical .canvas-plane .workflow-card.is-trigger {
+  --trigger-top: calc(var(--trigger-body-center) - var(--trigger-height) / 2);
+  --trigger-height: 64px;
+  --trigger-signal: #c79545;
+  --trigger-signal-ink: #d5a762;
+  --trigger-border: var(--hud-edge);
+  --trigger-metal: linear-gradient(155deg, var(--hud-front), var(--hud-back));
+  --trigger-stripe-light: #bfc3c4;
+  --trigger-stripe-dark: #2e3031;
+  --trigger-mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+html[data-theme] .canvas-tactical .canvas-plane .workflow-card.is-trigger {
+  border: 0;
+  outline: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--bb-ink);
+}
+html[data-theme="light"] .canvas-tactical .canvas-plane .workflow-card.is-trigger {
+  --trigger-signal: #a47322;
+  --trigger-signal-ink: #845814;
+  --trigger-stripe-light: #f4f3f0;
+  --trigger-stripe-dark: #535657;
+}
+.canvas-tactical .canvas-plane .workflow-card.is-trigger[data-trigger-mode="manual"] {
+  --trigger-height: 72px;
+  --slate-name-top: -50px;
+}
+.canvas-tactical .canvas-plane .workflow-card.is-trigger[data-trigger-mode="completion"] { --trigger-height: 44px; }
+.canvas-tactical .canvas-plane .workflow-card.is-trigger:is(.is-selected, .canvas-card-running) { --trigger-border: var(--bb-blue); }
+.canvas-tactical .canvas-plane .workflow-card.is-trigger.canvas-card-error { --trigger-border: var(--bb-danger); }
+.canvas-tactical .canvas-plane .workflow-card.is-trigger.is-key-target { --trigger-border: var(--trigger-signal); }
+.workflow-card.is-trigger:is(.canvas-card-running, .canvas-card-error)::after { content: none; }
+
+html[data-theme] .canvas-tactical .workflow-card.is-trigger > header {
+  position: absolute;
+  z-index: 2;
+  inset: 0 18px auto;
+  height: 16px;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  touch-action: none;
+}
+html[data-theme] .canvas-tactical .workflow-card.is-trigger > header strong {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  font-size: 10px;
+  line-height: 1;
+  color: transparent;
+  background: transparent;
+  user-select: none;
+}
+html[data-theme] .canvas-tactical .workflow-card.is-trigger > .slate-rail {
+  inset: calc(var(--trigger-top) + 1px) 1px auto;
+  height: 12px;
+  justify-content: flex-end;
+  padding-right: 5px;
+  background: repeating-linear-gradient(-48deg, var(--trigger-stripe-dark) 0 10px, var(--trigger-stripe-light) 10px 18px);
+}
+html[data-theme] .canvas-tactical .workflow-card.is-trigger > .slate-rail strong {
+  padding-inline: 5px;
+  font-size: 9px;
+}
+html[data-theme] .canvas-tactical .workflow-card.is-trigger > header > button:is([aria-label="复制卡片"], .canvas-tactical-card-close) {
+  position: absolute;
+  z-index: 1;
+  top: -6px;
+  right: -19px;
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  padding: 0;
+  border: 1px solid var(--hud-edge);
+  border-radius: 4px;
+  background: var(--hud-front);
+  color: var(--bb-muted);
+  clip-path: none;
+  opacity: 0;
+  animation: none;
+}
+html[data-theme] .canvas-tactical .workflow-card.is-trigger > header > button[aria-label="复制卡片"] { right: 2px; }
+html[data-theme] .canvas-tactical .workflow-card.is-trigger > .slate-rail > button:is([aria-label="复制卡片"], .canvas-tactical-card-close) {
+  top: calc(var(--slate-name-top) - var(--trigger-top) - 1px);
+  right: -2px;
+}
+html[data-theme] .canvas-tactical .workflow-card.is-trigger > .slate-rail > button[aria-label="复制卡片"] { right: 19px; }
+html[data-theme] .canvas-tactical .workflow-card.is-trigger:is(:hover, :focus-within) > header > button:is([aria-label="复制卡片"], .canvas-tactical-card-close) { opacity: 1; }
+html[data-theme] .canvas-tactical .workflow-card.is-trigger:is(:hover, :focus-within) > header > button:disabled { opacity: .4; }
+html[data-theme] .canvas-tactical .workflow-card.is-trigger > header > button:is(:hover, :focus-visible):not(:disabled) {
+  border-color: var(--bb-blue);
+  color: var(--bb-blue);
+}
+html[data-theme] .canvas-tactical .workflow-card.is-trigger .canvas-tactical-card-close::before { content: none; }
+
+.workflow-card.is-trigger > .workflow-card-body { padding: var(--trigger-top) 0 0; }
+.workflow-card.is-trigger :is(.workflow-trigger-slate, .workflow-trigger-watch, .workflow-trigger-fuse) {
+  box-sizing: border-box;
+  height: var(--trigger-height);
+  border: 1px solid var(--trigger-border);
+  background: var(--trigger-metal);
+  box-shadow: inset 0 1px var(--hud-rim), var(--hud-shadow);
+}
+.workflow-card.is-trigger :is(button, input):focus-visible {
+  outline: 1px dashed var(--bb-blue);
+  outline-offset: 2px;
+}
+
+/* Smart slate */
+.workflow-trigger-slate { position: relative; border-radius: 3px 3px 7px 7px; }
+.workflow-trigger-slate .slate-stick {
+  position: absolute;
+  z-index: 3;
+  inset: -13px 0 auto;
+  height: 13px;
+  padding: 0;
+  border: 1px solid var(--hud-edge);
+  border-radius: 3px 3px 1px 1px;
+  background: repeating-linear-gradient(48deg, var(--trigger-stripe-dark) 0 10px, var(--trigger-stripe-light) 10px 18px);
+  transform: rotate(-13deg);
+  transform-origin: 6px 100%;
+  transition: transform 170ms ease-out;
+}
+.workflow-card.is-trigger:hover .slate-stick { transform: rotate(-18deg); }
+.workflow-card.is-trigger.canvas-card-running .slate-stick,
+.workflow-card.is-trigger .workflow-trigger-slate.is-clapping .slate-stick,
+.workflow-card.is-trigger .slate-stick:active {
+  transform: rotate(0);
+  transition-duration: 75ms;
+}
+.workflow-trigger-slate .slate-stick:disabled { opacity: 1; }
+.slate-hinge {
+  position: absolute;
+  z-index: 4;
+  top: -6px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--trigger-stripe-dark);
+  border-radius: 50%;
+  background: radial-gradient(circle at 38% 35%, var(--trigger-stripe-light), var(--trigger-stripe-dark));
+  pointer-events: none;
+}
+.slate-hinge::after {
+  content: "";
+  position: absolute;
+  inset: 4px 2px auto;
+  height: 1px;
+  background: var(--trigger-stripe-dark);
+  transform: rotate(-30deg);
+}
+.slate-seam-flash {
+  position: absolute;
+  z-index: 4;
+  inset: -1px 2px auto;
+  height: 2px;
+  pointer-events: none;
+  opacity: 0;
+  background: var(--bb-blue);
+  box-shadow: 0 0 7px var(--bb-blue);
+}
+.workflow-card.is-trigger.canvas-card-running .slate-seam-flash,
+.workflow-trigger-slate.is-clapping .slate-seam-flash { animation: trigger-slate-flash 230ms 55ms ease-out; }
+@keyframes trigger-slate-flash { from { opacity: 1; } to { opacity: 0; } }
+
+.workflow-card.is-trigger .slate-face {
+  display: grid;
+  grid-template-rows: 1fr 26px;
+  gap: 0;
+  width: 100%;
+  height: calc(100% - 12px);
+  margin-top: 12px;
+  padding: 0;
+  border: 0;
+  border-radius: 0 0 6px 6px;
+  color: inherit;
+}
+.slate-readout { display: grid; grid-template-columns: 1fr 1fr; width: 100%; align-self: stretch; }
+.slate-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--bb-muted);
+  font: 9px var(--trigger-mono);
+}
+.slate-cell + .slate-cell { border-inline-start: 1px solid var(--hud-edge); }
+.slate-cell b { color: var(--bb-ink); font-size: 15px; font-weight: 600; }
+.slate-action {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-top: 1px solid var(--hud-edge);
+  border-radius: 0 0 6px 6px;
+  color: var(--bb-blue);
+  background: var(--cs-hover);
+  font: 600 11px var(--trigger-mono);
+  letter-spacing: .08em;
+}
+.slate-face:is(:hover, :focus-visible) .slate-action,
+.canvas-card-running .slate-action { background: var(--bb-popover-hover); }
+
+/* Timer shell and in-place number wheels */
+.workflow-trigger-watch {
+  display: grid;
+  grid-template-columns: 31px minmax(0, 1fr) 23px;
+  align-items: center;
+  gap: 9px;
+  padding: 0 12px;
+  border-radius: 32px;
+}
+.trigger-watch-icon {
+  display: grid;
+  place-items: center;
+  width: 31px;
+  height: 31px;
+  border: 1px solid var(--hud-edge);
+  border-radius: 50%;
+  background: var(--hud-back);
+  color: var(--bb-muted);
+}
+[data-schedule-status="armed"] .trigger-watch-icon { color: var(--bb-blue); }
+.workflow-trigger-schedule:is([data-invalid], [data-schedule-status="failed"], [data-schedule-status="missed"]) .trigger-watch-icon,
+[data-schedule-status="failed"] .workflow-schedule-status { color: var(--bb-danger); }
+.trigger-schedule-semantic {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.trigger-watch-time, .trigger-watch-date {
+  display: flex;
+  align-items: center;
+  font-family: var(--trigger-mono);
+  font-variant-numeric: tabular-nums;
+}
+.trigger-watch-time { font-size: 20px; line-height: 24px; }
+[data-schedule-status="off"] .trigger-watch-time { color: var(--bb-muted); }
+.trigger-watch-date { font-size: 11px; line-height: 17px; }
+.trigger-watch-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--bb-muted);
+  white-space: nowrap;
+}
+.workflow-schedule-status { display: inline-flex; align-items: center; gap: 4px; }
+.workflow-schedule-status::before { content: ""; width: 4px; height: 4px; background: currentColor; }
+[data-schedule-status="armed"] .workflow-schedule-status::before { background: var(--bb-blue); }
+.workflow-card.is-trigger .trigger-watch-switch {
+  position: relative;
+  width: 21px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--hud-edge);
+  border-radius: 8px;
+  background: var(--hud-back);
+  box-shadow: inset 0 2px 3px #0003;
+}
+.trigger-watch-switch > span {
+  width: 11px;
+  height: 10px;
+  transform: translateY(7px);
+  border: 1px solid var(--hud-edge);
+  border-radius: 3px;
+  background: repeating-linear-gradient(0deg, transparent 0 2px, var(--hud-rim) 2px 3px), var(--bb-muted);
+  transition: transform 120ms ease-out;
+}
+.trigger-watch-switch[aria-checked="true"] > span { transform: translateY(-7px); background-color: var(--bb-blue); }
+.trigger-watch-switch::before {
+  content: "";
+  position: absolute;
+  top: 5px;
+  width: 6px;
+  height: 2px;
+  background: var(--bb-muted);
+}
+.trigger-watch-switch[aria-checked="true"]::before { top: auto; bottom: 5px; background: var(--bb-blue); }
+.workflow-schedule-error {
+  margin: 4px 0 0;
+  padding: 4px 8px;
+  color: var(--bb-danger);
+  background: var(--hud-front);
+  font-size: 11px;
+}
+
+.workflow-card.is-trigger:has(.drag-wheel-layer) { --workflow-card-z: calc(var(--canvas-workflow-foreground-z, 9000) + 3); }
+.drag-wheel-drum { position: relative; display: inline-flex; justify-content: center; }
+.workflow-card.is-trigger .drag-wheel-field {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.workflow-card.is-trigger .drag-wheel-field:not(:disabled):is(:hover, :focus-visible) { color: var(--bb-blue); }
+.drag-wheel-drum[data-open] { z-index: 5; }
+.drag-wheel-drum[data-open] > .drag-wheel-field { color: transparent !important; }
+.drag-wheel-layer {
+  position: absolute;
+  z-index: 1;
+  box-sizing: content-box;
+  inset: 50% auto auto 50%;
+  width: calc(100% + 4px);
+  height: 100px;
+  transform: translate(-50%, -50%);
+  border: 1px solid var(--hud-edge);
+  border-radius: 7px;
+  background: var(--trigger-metal);
+  box-shadow: inset 0 1px var(--hud-rim), var(--hud-shadow);
+  pointer-events: none;
+}
+.drag-wheel-layer::before {
+  content: "";
+  position: absolute;
+  inset: 40px 0 auto;
+  height: 20px;
+  background: linear-gradient(var(--bb-blue), var(--bb-blue)) left center / 3px 1px no-repeat,
+              linear-gradient(var(--bb-blue), var(--bb-blue)) right center / 3px 1px no-repeat,
+              var(--bb-popover-hover);
+  border-block: 1px solid var(--hud-edge);
+}
+.drag-wheel-window {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  height: 100%;
+  mask-image: linear-gradient(to bottom, transparent 0%, black 24%, black 76%, transparent 100%);
+}
+.drag-wheel-strip { display: flex; flex-direction: column; }
+.workflow-card.is-trigger .drag-wheel-option {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  flex: 0 0 20px;
+  width: 100%;
+  min-block-size: 0;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  line-height: 1;
+  color: var(--bb-ink);
+}
+.workflow-card.is-trigger button.drag-wheel-option { pointer-events: auto; }
+.workflow-card.is-trigger button.drag-wheel-option:hover,
+.workflow-card.is-trigger .drag-wheel-option.is-current { color: var(--bb-blue); }
+.workflow-card.is-trigger button.drag-wheel-option:hover { background: var(--bb-popover-hover); }
+
+/* Inline completion fuse */
+.workflow-card.is-trigger .workflow-trigger-fuse {
+  --trigger-border: var(--trigger-signal);
+  display: grid;
+  grid-template-columns: 25px 1fr 25px;
+  align-items: center;
+  padding: 0 10px;
+  border-radius: 22px;
+}
+.workflow-card.is-trigger:is(.is-selected, .canvas-card-running) .workflow-trigger-fuse { --trigger-border: var(--bb-blue); }
+.workflow-card.is-trigger.canvas-card-error .workflow-trigger-fuse { --trigger-border: var(--bb-danger); }
+.workflow-card.is-trigger .workflow-trigger-fuse.is-depleted { border-style: dashed; }
+.workflow-trigger-fuse > button {
+  width: 25px;
+  height: 25px;
+  padding: 0;
+  border: 1px solid var(--hud-edge);
+  border-radius: 50%;
+  background: var(--hud-back);
+  color: var(--bb-muted);
+}
+.workflow-trigger-fuse > button:not(:disabled):hover { border-color: var(--bb-blue); color: var(--bb-blue); }
+.trigger-fuse-readout { display: grid; justify-items: center; line-height: 1; }
+.trigger-fuse-value { display: flex; align-items: baseline; color: var(--bb-muted); font: 15px var(--trigger-mono); }
+.trigger-fuse-value input {
+  width: 4.5ch;
+  min-width: 1.2ch;
+  max-width: 4.5ch;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--bb-ink);
+  text-align: center;
+  font: 600 16px var(--trigger-mono);
+  appearance: textfield;
+}
+@supports (field-sizing: content) {
+  .trigger-fuse-value input { width: auto; field-sizing: content; }
+}
+.trigger-fuse-value input::-webkit-inner-spin-button,
+.trigger-fuse-value input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.trigger-fuse-caption { color: var(--trigger-signal-ink); font-size: 10px; }
+.is-depleted .trigger-fuse-caption { color: var(--bb-muted); }
+
+.workflow-card.is-trigger > .workflow-port {
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--trigger-signal);
+}
+.workflow-card.is-trigger > .workflow-port.is-input { left: -12px; }
+.workflow-card.is-trigger > .workflow-port.is-output { right: -12px; }
+.workflow-card.is-trigger > .workflow-port i {
+  box-sizing: border-box;
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--hud-front);
+  border-radius: 0;
+  background: currentColor;
+  box-shadow: 0 0 0 1px currentColor;
+  transform: rotate(45deg);
+}
+.workflow-card.is-trigger > .workflow-port span { display: none; }
+.workflow-card.is-trigger > .workflow-port:is(:hover, :focus-visible),
+.workflow-card.is-trigger.canvas-card-running > .workflow-port { color: var(--bb-blue); }
+
+.workflow-trigger-mode { display: flex; justify-content: center; margin-top: 3px; }
+html[data-theme] .canvas-tactical .workflow-card.is-trigger .workflow-trigger-mode .tactical-select-trigger {
+  width: auto;
+  min-width: 0;
+  min-height: 20px;
+  height: 20px;
+  padding: 0 7px;
+  gap: 4px;
+  border: 1px solid var(--hud-edge);
+  border-radius: 11px;
+  background: var(--hud-back);
+  color: var(--bb-muted);
+  font-size: 10px;
+}
+html[data-theme] .canvas-tactical .workflow-card.is-trigger .workflow-trigger-mode .tactical-select-trigger:hover { color: var(--bb-ink); }
+.workflow-card.is-trigger .workflow-bindings { justify-content: center; margin: 4px 0 0; }
+.workflow-card.is-trigger .workflow-bindings button { max-width: 100%; overflow: hidden; }
+.workflow-card.is-trigger .workflow-bindings button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.workflow-card.is-trigger .workflow-bindings button svg { flex: none; }
+html[data-theme] .canvas-tactical .workflow-card.is-trigger footer {
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 3px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+html[data-theme] .canvas-tactical .workflow-card.is-trigger footer button { min-height: 22px; padding: 2px 5px; background: var(--hud-back); }
+.workflow-card.is-trigger :is(.workflow-error, .workflow-waiting) { margin: 4px 0 0; padding: 5px 7px; background: var(--hud-front); overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: reduce) {
+  .workflow-card.is-trigger .slate-stick,
+  .workflow-card.is-trigger .trigger-watch-switch > span { transition: none; }
+  .workflow-card.is-trigger .slate-seam-flash { display: none; }
+}

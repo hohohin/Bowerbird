@@ -234,31 +234,115 @@ try {
     await page.getByRole('option', { name, exact: true }).click();
   };
   const schedule = trigger.locator('.workflow-trigger-schedule');
+  const outputWire = page.locator('path[data-workflow-signal-link="child"]');
+  const port = side => trigger.locator(`.workflow-port.is-${side} i`);
+  const point = async locator => {
+    const box = await locator.boundingBox();
+    assert.ok(box);
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  const assertWire = async (wire, side) => {
+    const aligned = await wire.evaluate((path, side) => {
+      const point = path.getPointAtLength(side === 'input' ? path.getTotalLength() : 0).matrixTransform(path.getScreenCTM());
+      const button = document.querySelector(`[data-workflow-card="timer"] .workflow-port.is-${side}`);
+      const rect = button.querySelector('i').getBoundingClientRect();
+      const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+      return { distance: Math.hypot(point.x - x, point.y - y), clickable: button.contains(document.elementFromPoint(x, y)), endpoint: { x: point.x, y: point.y }, icon: { x, y } };
+    }, side);
+    assert.ok(aligned.distance < 2, `wire and ${side} socket share a screen center: ${JSON.stringify(aligned)}`);
+    assert.ok(aligned.clickable, `${side} socket center is clickable`);
+  };
+  const screenshot = async (name, extra = trigger) => {
+    await trigger.evaluate(card => {
+      const close = card.querySelector('.canvas-tactical-card-close');
+      const title = getComputedStyle(card.querySelector('header strong'));
+      if (getComputedStyle(close, '::before').content !== 'none') throw new Error('trigger close button still draws a tactical corner');
+      if ([title.color, title.backgroundColor].some(color => color !== 'rgba(0, 0, 0, 0)')) throw new Error('drag header still paints a secondary title');
+    });
+    const boxes = await Promise.all([trigger.boundingBox(), extra.boundingBox(), trigger.locator('.canvas-card-name').boundingBox()]);
+    const x = Math.floor(Math.min(...boxes.map(box => box.x)) - 12), y = Math.floor(Math.min(...boxes.map(box => box.y)) - 12);
+    await page.screenshot({ path: `.tmp/workflow-schedule/${name}.png`, animations: 'disabled', clip: {
+      x, y, width: Math.ceil(Math.max(...boxes.map(box => box.x + box.width)) - x + 12),
+      height: Math.ceil(Math.max(...boxes.map(box => box.y + box.height)) - y + 12),
+    } });
+  };
   assert.equal(await modes.innerText(), '手动点击');
   assert.equal(await schedule.count(), 0);
   assert.equal(await trigger.getByLabel('剩余触发次数').count(), 0);
   assert.equal(await trigger.locator('.workflow-port.is-input').count(), 0);
+  assert.equal(await trigger.locator('.canvas-tactical-card-shell').count(), 0);
   const compact = await trigger.boundingBox();
+  const slate = trigger.locator('.workflow-trigger-slate');
+  const stick = slate.locator('.slate-stick');
+  const hoverSlate = async () => {
+    await trigger.locator('header strong').hover();
+    await page.waitForFunction(() => new DOMMatrix(getComputedStyle(document.querySelector('.slate-stick')).transform).b < -0.30);
+    const [raised, title, copy, close] = await Promise.all([
+      stick.boundingBox(), trigger.locator('.canvas-card-name').boundingBox(),
+      trigger.getByRole('button', { name: '复制卡片', exact: true }).boundingBox(),
+      trigger.getByRole('button', { name: '删除卡片', exact: true }).boundingBox(),
+    ]);
+    for (const button of [copy, close]) {
+      assert.ok(Math.abs(button.y - title.y) < 1 && title.x + title.width < button.x, 'actions align with the name strip and clear its right edge');
+      assert.ok(raised.y - (button.y + button.height) > 2, 'the raised stick clears both action buttons');
+    }
+  };
+  assert.equal(await slate.locator('.slate-readout').innerText().then(text => text.replace(/\s/g, '')), 'TAKE00LINK01');
+  await assertWire(outputWire, 'output');
+  const initialPort = await point(port('output'));
+  const initialBody = await slate.boundingBox();
+  const initialStick = await stick.boundingBox();
   assert.ok(compact.width < 180 && compact.height < 110, 'manual control gate stays compact at the fixture 90% zoom');
+  await hoverSlate();
+  assert.ok((await stick.boundingBox()).y < initialStick.y, 'hover lifts the stick');
+  assert.deepEqual(await point(port('output')), initialPort);
+  assert.deepEqual(await slate.boundingBox(), initialBody);
+  await assertWire(outputWire, 'output');
   await modes.press('Enter');
   await page.getByRole('listbox', { name: '触发方式' }).screenshot({ path: '.tmp/workflow-schedule/mode-menu.png' });
   await modes.press('Escape');
   assert.equal(await modes.getAttribute('aria-expanded'), 'false');
   assert.ok(await modes.evaluate(element => element === document.activeElement), 'closing the mode menu keeps keyboard focus');
-  await trigger.screenshot({ path: '.tmp/workflow-schedule/manual.png' });
-  await trigger.getByRole('button', { name: '触发下游', exact: true }).click();
+  await screenshot('manual-dark', stick);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.ok(await stick.evaluate(element => parseFloat(getComputedStyle(element).transitionDuration) < 0.001));
+  assert.equal(await slate.locator('.slate-seam-flash').evaluate(element => getComputedStyle(element).display), 'none');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === 'comfy_video' && args.action === 'start') {
+        await new Promise(resolve => { window.releaseSlate = resolve; });
+        window.__TAURI_INTERNALS__.invoke = invoke;
+      }
+      return invoke(command, args);
+    };
+  });
+  const action = trigger.getByRole('button', { name: '触发下游', exact: true });
+  assert.match(await action.innerText(), /ACTION/);
+  await action.click();
+  await page.waitForFunction(() => typeof window.releaseSlate === 'function');
+  const cut = trigger.getByRole('button', { name: '停止工作流', exact: true });
+  assert.match(await cut.innerText(), /CUT/);
+  assert.ok(await modes.isDisabled(), 'the trigger mode is locked while its run is active');
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.slate-stick')).transform === 'matrix(1, 0, 0, 1, 0, 0)');
+  assert.deepEqual(await slate.boundingBox(), initialBody);
+  await assertWire(outputWire, 'output');
+  await page.evaluate(() => window.releaseSlate());
   await page.waitForFunction(() => window.scheduleController.document.run?.status === 'done');
+  assert.equal(await slate.locator('.slate-readout').innerText().then(text => text.replace(/\s/g, '')), 'TAKE01LINK01');
   await selectMode('上游完成');
   await trigger.getByLabel('剩余触发次数').waitFor();
   assert.equal(await trigger.getByRole('button', { name: '触发下游', exact: true }).count(), 0);
   assert.equal(await schedule.count(), 0);
-  await trigger.screenshot({ path: '.tmp/workflow-schedule/completion.png' });
+  await screenshot('completion-dark');
   const ports = await trigger.evaluate(card => {
     const rect = card.getBoundingClientRect();
     return ['input', 'output'].map(side => {
       const button = card.querySelector(`.workflow-port.is-${side}`), icon = button.querySelector('i').getBoundingClientRect();
       const x = icon.x + icon.width / 2, y = icon.y + icon.height / 2;
-      return { offset: Math.abs(x - (side === 'input' ? rect.left : rect.right)), verticalOffset: Math.abs(y - rect.top - 46 * rect.width / 196), clickable: button.contains(document.elementFromPoint(x, y)) };
+      const fuse = card.querySelector('.workflow-trigger-fuse').getBoundingClientRect();
+      return { offset: Math.abs(x - (side === 'input' ? rect.left : rect.right)), verticalOffset: Math.abs(y - fuse.top - fuse.height / 2), clickable: button.contains(document.elementFromPoint(x, y)) };
     });
   });
   assert.ok(ports.every(port => port.offset < 2 && port.verticalOffset < 2 && port.clickable), 'compact control gate preserves clickable sockets at both wire anchors');
@@ -274,6 +358,13 @@ try {
     } finally { window.__TAURI_INTERNALS__.invoke = invoke; }
   });
   assert.deepEqual(completionCalls, { calls: 2, count: 0 }, 'upstream success triggers downstream once in completion mode');
+  await trigger.locator('.workflow-trigger-fuse.is-depleted').waitFor();
+  await assertWire(page.locator('path[data-workflow-target="timer"]'), 'input');
+  await assertWire(outputWire, 'output');
+  await trigger.getByRole('button', { name: '增加触发次数' }).click();
+  assert.equal(await trigger.getByRole('spinbutton').inputValue(), '1');
+  await trigger.getByRole('button', { name: '减少触发次数' }).click();
+  await trigger.locator('.workflow-trigger-fuse.is-depleted').waitFor();
   await selectMode('手动点击');
   const manualCalls = await page.evaluate(async () => {
     const c = window.scheduleController, invoke = window.__TAURI_INTERNALS__.invoke;
@@ -286,45 +377,161 @@ try {
     } finally { window.__TAURI_INTERNALS__.invoke = invoke; }
   });
   assert.deepEqual(manualCalls, { calls: 1, count: 1, retained: 1 }, 'manual mode retains completion wiring without consuming it');
-  await selectMode('一次定时');
-  await schedule.getByRole('button', { name: '设置', exact: true }).click();
-  await schedule.getByLabel('定时执行时间').fill('2020-01-01T12:00');
-  await schedule.getByRole('button', { name: '确定', exact: true }).click();
-  await schedule.getByRole('alert').filter({ hasText: '请选择未来的日期和时间' }).waitFor();
-  await schedule.getByLabel('定时执行时间').fill('2029-01-02T12:34');
-  await trigger.screenshot({ path: '.tmp/workflow-schedule/time-editor.png' });
-  await schedule.getByRole('button', { name: '确定', exact: true }).click();
+  const getAppointment = () => page.evaluate(() => window.scheduleController.document.nodes.find(node => node.id === 'timer').triggerSchedule);
+  const wheel = label => schedule.getByRole('button', { name: label, exact: true });
+  const layer = schedule.locator('.drag-wheel-layer');
+  const drag = async (field, delta, release = true) => {
+    const { x, y } = await point(field);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + delta, { steps: 8 });
+    if (release) await page.mouse.up();
+  };
+  await page.clock.setFixedTime(new Date(2030, 0, 2, 12, 10));
+  await selectMode('每天定时');
+  assert.equal(await schedule.locator('input[type="time"], input[type="datetime-local"]').count(), 0);
+  assert.equal(await wheel('小时').innerText(), '13');
+  assert.equal(await wheel('分钟').innerText(), '10');
+  await assertWire(outputWire, 'output');
+
+  const dailyFrame = await trigger.locator('.workflow-trigger-watch').boundingBox();
+  const dailyPort = await point(port('output'));
+  const hour = await point(wheel('小时'));
+  await page.mouse.move(hour.x, hour.y);
+  await page.mouse.down();
+  await layer.waitFor();
+  assert.deepEqual(await layer.locator('.drag-wheel-option').allTextContents(), ['11', '12', '13', '14', '15']);
+  assert.match(await layer.locator('.drag-wheel-window').evaluate(el => getComputedStyle(el).maskImage), /linear-gradient/);
+  assert.ok(Math.abs((await point(layer)).y - hour.y) < 1, 'five rows remain centered on the original field');
+  const wheelGeometry = await layer.evaluate(element => {
+    const { top, bottom } = element.querySelector('.drag-wheel-window').getBoundingClientRect();
+    return { top, bottom, rows: [...element.querySelectorAll('.drag-wheel-option')].map(row => row.getBoundingClientRect().toJSON()) };
+  });
+  assert.ok(wheelGeometry.rows.every(row => row.top >= wheelGeometry.top - 0.5 && row.bottom <= wheelGeometry.bottom + 0.5
+    && Math.abs(row.height * 5 - (wheelGeometry.bottom - wheelGeometry.top)) < 1), `five equal rows fit the mask: ${JSON.stringify(wheelGeometry)}`);
+  assert.ok(Math.abs((await point(layer.locator('.is-current'))).y - hour.y) < 1, 'current row aligns with the original field');
+  await page.mouse.move(hour.x, hour.y - 43, { steps: 8 });
+  assert.deepEqual(await layer.locator('.drag-wheel-option').allTextContents(), ['13', '14', '15', '16', '17']);
+  assert.notEqual(await layer.locator('.drag-wheel-strip').evaluate(el => getComputedStyle(el).transform), 'matrix(1, 0, 0, 1, 0, 0)', 'a partial row follows the pointer');
+  assert.equal(await getAppointment(), undefined, 'preview does not persist during drag');
+  assert.deepEqual(await trigger.locator('.workflow-trigger-watch').boundingBox(), dailyFrame);
+  assert.deepEqual(await point(port('output')), dailyPort);
+  await page.mouse.up();
+  await layer.waitFor({ state: 'detached' });
   await schedule.getByText('待触发', { exact: true }).waitFor();
-  assert.equal(await page.evaluate(() => window.scheduleController.document.nodes[0].triggerSchedule.at), new Date('2029-01-02T12:34').getTime());
-  await trigger.screenshot({ path: '.tmp/workflow-schedule/once.png' });
-  await selectMode('每天定时');
-  await page.waitForFunction(() => !window.scheduleController.document.nodes[0].triggerSchedule);
-  await schedule.getByRole('button', { name: '设置', exact: true }).click();
-  await schedule.getByLabel('定时执行时间').fill('21:00');
-  await schedule.getByRole('button', { name: '确定', exact: true }).click();
-  await schedule.locator('time[aria-label="每天 21:00"]').waitFor();
-  assert.equal(await page.evaluate(() => window.scheduleController.document.nodes[0].triggerSchedule.dailyAt), '21:00');
+  assert.equal((await getAppointment()).dailyAt, '15:10');
+  assert.equal((await getAppointment()).at, new Date(2030, 0, 2, 15, 10).getTime());
+
+  await wheel('小时').click();
+  await layer.waitFor();
+  await wheel('小时').press('ArrowDown');
+  assert.equal(await layer.locator('.is-current').innerText(), '14');
+  await wheel('小时').press('Escape');
+  await layer.waitFor({ state: 'detached' });
+  assert.equal((await getAppointment()).dailyAt, '15:10');
+  assert.ok(await wheel('小时').evaluate(el => el === document.activeElement));
+  await wheel('小时').press('2');
+  await wheel('小时').press('1');
+  await wheel('小时').press('Enter');
+  await schedule.locator('time[aria-label="每天 21:10"]').waitFor();
+  await wheel('分钟').click();
+  await layer.getByRole('button', { name: '分钟 12', exact: true }).click();
+  assert.equal((await getAppointment()).dailyAt, '21:12');
+
+  const previousDaily = await getAppointment();
+  await drag(wheel('小时'), -30, false);
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await page.mouse.up();
+  await layer.waitFor({ state: 'detached' });
+  assert.deepEqual(await getAppointment(), previousDaily);
+  await wheel('分钟').evaluate(el => el.addEventListener('pointerdown', event => { el.dataset.pressedPointer = event.pointerId; }, { once: true }));
+  await drag(wheel('分钟'), 45, false);
+  await wheel('分钟').evaluate(el => el.dispatchEvent(new PointerEvent('pointercancel', { pointerId: Number(el.dataset.pressedPointer), bubbles: true })));
+  await page.mouse.up();
+  await layer.waitFor({ state: 'detached' });
+  assert.deepEqual(await getAppointment(), previousDaily);
+  await wheel('分钟').hover();
+  await page.mouse.wheel(0, 60);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.deepEqual(await getAppointment(), previousDaily, 'scrolling over the time leaves the schedule unchanged');
+
+  await schedule.getByRole('switch', { name: '取消定时' }).click();
+  await schedule.getByText('已关闭', { exact: true }).waitFor();
+  assert.equal(await getAppointment(), undefined);
+  await schedule.getByRole('switch', { name: '开启定时' }).click();
+  await schedule.getByText('待触发', { exact: true }).waitFor();
+  assert.equal((await getAppointment()).dailyAt, '21:12');
+  const zoomTo = async zoom => {
+    const current = await trigger.evaluate(card => card.getBoundingClientRect().width / card.offsetWidth);
+    await wheel('小时').hover();
+    await page.keyboard.down('Control');
+    try { await page.mouse.wheel(0, Math.log(current / zoom) / 0.0015); }
+    finally { await page.keyboard.up('Control'); }
+    await page.waitForFunction(target => {
+      const card = document.querySelector('[data-workflow-card="timer"]');
+      return Math.abs(card.getBoundingClientRect().width / card.offsetWidth - target) < 0.01;
+    }, zoom);
+  };
+  await zoomTo(0.5);
+  await drag(wheel('分钟'), -20);
+  assert.equal((await getAppointment()).dailyAt, '21:13');
+  await assertWire(outputWire, 'output');
+  await zoomTo(2);
+  await drag(wheel('分钟'), -20);
+  assert.equal((await getAppointment()).dailyAt, '21:14');
+  await assertWire(outputWire, 'output');
+  await zoomTo(0.9);
+
   await selectMode('一次定时');
-  await page.waitForFunction(() => !window.scheduleController.document.nodes[0].triggerSchedule);
-  await schedule.getByRole('button', { name: '设置', exact: true }).click();
-  await schedule.getByLabel('定时执行时间').fill('2029-01-02T12:34');
-  await schedule.getByRole('button', { name: '确定', exact: true }).click();
-  assert.equal(await page.evaluate(() => window.scheduleController.document.nodes[0].triggerSchedule.dailyAt), undefined);
+  assert.equal(await getAppointment(), undefined);
+  await assertWire(outputWire, 'output');
+  await schedule.getByRole('switch', { name: '开启定时' }).click();
+  await schedule.getByText('待触发', { exact: true }).waitFor();
+  const previousOnce = await getAppointment();
+  assert.equal(previousOnce.at, new Date(2030, 0, 2, 13, 10).getTime());
+  assert.equal(previousOnce.dailyAt, undefined);
+  await drag(wheel('小时'), 40);
+  await schedule.getByRole('alert').filter({ hasText: '请选择未来的日期和时间' }).waitFor();
+  assert.deepEqual(await getAppointment(), previousOnce, 'past edits leave the previous valid appointment intact');
+  assert.equal(await wheel('小时').innerText(), '13');
+  await page.evaluate(async () => {
+    const c = window.scheduleController;
+    await c.edit(c.document.nodes.map(node => node.id === 'timer' ? {
+      ...node, triggerSchedule: { ...node.triggerSchedule, at: new Date(2032, 0, 31, 13, 10).getTime() },
+    } : node));
+  });
+  await drag(wheel('月'), -20);
+  await schedule.getByRole('alert').waitFor({ state: 'detached' });
+  assert.equal((await getAppointment()).at, new Date(2032, 1, 29, 13, 10).getTime(), 'January 31 clamps to leap-day in February');
+  await drag(wheel('日'), -20);
+  assert.equal((await getAppointment()).at, new Date(2032, 1, 1, 13, 10).getTime(), 'day drum wraps within the selected month');
+  await screenshot('once-dark');
   await selectMode('每天定时');
-  await schedule.getByRole('button', { name: '设置', exact: true }).click();
-  await schedule.getByLabel('定时执行时间').fill('21:00');
-  await schedule.getByRole('button', { name: '确定', exact: true }).click();
-  await schedule.screenshot({ path: '.tmp/workflow-schedule/dark.png' });
-  await page.locator('.workflow-card.is-trigger').screenshot({ path: '.tmp/workflow-schedule/card-dark.png' });
+  assert.equal(await getAppointment(), undefined);
+  await schedule.getByRole('switch', { name: '开启定时' }).click();
+  await schedule.getByText('待触发', { exact: true }).waitFor();
+  await screenshot('card-dark');
+  await wheel('小时').click();
+  await screenshot('wheel-dark', layer);
+  await wheel('小时').press('Escape');
   await page.evaluate(() => document.documentElement.dataset.theme = 'light');
-  await schedule.screenshot({ path: '.tmp/workflow-schedule/light.png' });
-  await page.locator('.workflow-card.is-trigger').screenshot({ path: '.tmp/workflow-schedule/card-light.png' });
+  await screenshot('card-light');
+  await wheel('小时').click();
+  await screenshot('wheel-light', layer);
+  await wheel('小时').press('Escape');
+  await trigger.locator('header strong').hover();
   await trigger.getByRole('button', { name: '复制卡片', exact: true }).click();
   assert.equal(await page.evaluate(() => window.scheduleController.document.nodes.filter(node => node.kind === 'trigger' && node.triggerSchedule).length), 1);
-  const original = page.locator('.workflow-trigger-schedule').filter({ has: page.getByText('待触发', { exact: true }) });
-  await original.getByRole('button', { name: '取消定时', exact: true }).click();
+  await schedule.getByRole('switch', { name: '取消定时' }).click();
   await page.waitForFunction(() => !window.scheduleController.document.nodes[0].triggerSchedule);
-  assert.equal(await page.evaluate(() => window.scheduleController.document.nodes[0].triggerSchedule), undefined);
   assert.equal(await modes.innerText(), '每天定时');
-  console.log('PASS four trigger modes: manual run, completion-only event consumption, inactive wiring, mode switch cancellation, daily/once scheduling, atomic checkpoint, missed days, locks, deletion, reload, failure, undo, copy and actual card UI');
+  await selectMode('手动点击');
+  await hoverSlate();
+  await slate.hover();
+  await screenshot('manual-light', stick);
+  await selectMode('上游完成');
+  await screenshot('completion-light');
+  await selectMode('一次定时');
+  await screenshot('once-light');
+  console.log('PASS four trigger modes, slate take/link and stable wiring, five-row drag and keyboard controls, local calendar validation, switches, copy, both themes and scheduler recovery');
 } finally { await browser.close(); await server.close(); }

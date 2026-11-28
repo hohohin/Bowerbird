@@ -96,7 +96,7 @@ html[data-theme] .canvas-tactical .canvas-tactical-card-shell::after {
 html[data-theme] .canvas-tactical :is(.workflow-card,.canvas-note.is-content-card):is(:hover,:focus-within,.is-selected)>.canvas-tactical-card-shell {
   box-shadow:var(--hud-shadow-active);
 }
-html[data-theme] .canvas-tactical :is(.workflow-card,.canvas-note.is-content-card)::before {
+html[data-theme] .canvas-tactical :is(.workflow-card:where(:not(.is-trigger)),.canvas-note.is-content-card)::before {
   background:linear-gradient(var(--screen-edge),var(--screen-edge)) 0 0/3px 3px no-repeat,
     linear-gradient(var(--screen-edge),var(--screen-edge)) 100% 100%/3px 3px no-repeat,
     linear-gradient(var(--screen-edge),var(--screen-edge)) 0 100%/3px 3px no-repeat;
@@ -134,7 +134,7 @@ html[data-theme] .canvas-tactical .workflow-card button.canvas-tactical-card-clo
 }
 html[data-theme] .canvas-tactical .workflow-card .canvas-tactical-card-close::before { left:0;top:0;background:var(--screen-edge);box-shadow:none; }
 html[data-theme] .canvas-tactical .workflow-card .canvas-tactical-card-close svg { align-self:center;justify-self:center;margin:0; }
-html[data-theme] .canvas-tactical .workflow-card :is(textarea,.ProseMirror,.workflow-profile-name,.workflow-trigger-count input) { background:transparent; }
+html[data-theme] .canvas-tactical .workflow-card :is(textarea,.ProseMirror,.workflow-profile-name) { background:transparent; }
 html[data-theme] .canvas-tactical .workflow-preview::after { content:none; }
 html[data-theme] .canvas-tactical .workflow-card footer {
   background:linear-gradient(var(--screen-line),var(--screen-line)) 15px 0/calc(100% - 30px) 1px no-repeat;
@@ -400,7 +400,7 @@ html[data-theme] .composer-glass.is-collapsed :is(.composer-collapse,.composer-p
 
 /* Visible focus stays local and continuous; status-specific error and warning colors remain native. */
 html[data-theme] .canvas-tactical .workflow-card :is(textarea,.ProseMirror):focus,
-html[data-theme] .canvas-tactical .workflow-card :is(.tactical-select-trigger,.model-select-trigger,button[title="选择画面比例"],.workflow-profile-name,.workflow-trigger-count input,.workflow-loop-start>button):focus-visible,
+html[data-theme] .canvas-tactical .workflow-card :is(.tactical-select-trigger,.model-select-trigger,button[title="选择画面比例"],.workflow-profile-name,.workflow-loop-start>button):focus-visible,
 html[data-theme] .canvas-tactical .canvas-bubble-tail:focus-visible,
 html[data-theme] .composer-glass :is(button,.tactical-select-trigger,input):focus-visible,
 html[data-theme] :is(.session-dock,[data-generation-composer="inline"]) .generation-input:focus-within,

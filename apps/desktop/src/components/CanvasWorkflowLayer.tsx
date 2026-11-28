@@ -44,7 +44,7 @@ import { h3CardDraft, h3DraftForResult, h3DraftStale, h3OriginalPrompt, h3Prompt
 import { H3_R2V_INPUT_LIMITS, H3_R2V_INPUT_PORTS, H3_VIDEO_AUDIO_PORT, workflowBindingKey, generationReferencePreviewOrder, lastGenerationRunInput, disconnectGenerationReference, reorderGenerationReferences, isWorkflowGenerationResult, workflowOrder } from "../lib/canvasWorkflow";
 import {
   assertWorkflowAcyclic, invalidateWorkflow, newWorkflowNode, normalizeWorkflowInputSlots, workflowNodeRun, workflowRuns, workflowInputProducers, workflowConnectionError, workflowCompletionTarget, workflowInputs, workflowOutputs,
-  workflowPortY, workflowTitle, workflowCardWidth, type WorkflowInput, type WorkflowLoopItem, type WorkflowNode, type WorkflowPort
+  workflowPortY, workflowTitle, workflowCardWidth, WORKFLOW_TRIGGER_GEOMETRY, type WorkflowInput, type WorkflowLoopItem, type WorkflowNode, type WorkflowPort
 } from "../lib/canvasWorkflow";
 import type { Asset, CanvasNode, VisualProfileSummary } from "../lib/types";
 import { H3_IMAGE } from "../lib/genProviders";
@@ -824,8 +824,8 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
     const from = cardPoint(sourceId, "output") ?? anchor;
     const to = cardPoint(targetId, "input");
     if (!to) return;
-    const width = workflowCardWidth({ kind: "trigger" }), height = 112;
-    const point = { x: (from.x + to.x - width) / 2, y: (from.y + to.y - height) / 2, width, height };
+    const { width, portOffset } = WORKFLOW_TRIGGER_GEOMETRY.completion;
+    const point = { x: (from.x + to.x - width) / 2, y: (from.y + to.y) / 2 - portOffset, width, height: 112 };
     const obstacles = [
       ...visibleGraphNodes.filter(node => node.hiddenAt == null).map(node => ({ ...node, height: sessionHeights?.get(node.id) ?? node.height })),
       ...renderedNodes.filter(node => !node.textSource && !node.textTarget && !collapsedAnchor(node.id)).map(node => {

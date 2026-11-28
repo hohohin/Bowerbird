@@ -21,8 +21,8 @@ import { WorkflowGenerationReferences, WorkflowMediaThumbnail } from "./Workflow
 import { WorkflowLoopActions, WorkflowLoopCard } from "./WorkflowLoopCard";
 import { WorkflowPlannerCard } from "./WorkflowPlannerCard";
 import { WorkflowPromptEditor } from "./WorkflowPromptEditor";
-import { WorkflowTriggerSchedule } from "./WorkflowTriggerSchedule";
-import { CardComfyEnvironment, TRIGGER_MODES, WindingKey, WORKFLOW_CARD_PRESENTATION } from "./WorkflowLayerPresentation";
+import { WorkflowTriggerCard } from "./WorkflowTriggerCard";
+import { CardComfyEnvironment, WindingKey, WORKFLOW_CARD_PRESENTATION, disconnectKey } from "./WorkflowLayerPresentation";
 import { api } from "../lib/api";
 import { isAudioPath } from "../lib/audioMedia";
 import { cloneCanvasClipboard } from "../lib/canvasClipboard";
@@ -33,7 +33,7 @@ import {
   generationInputNode, generationReferencePreviewOrder, h3CardDraft, h3DraftStale, h3OriginalPrompt, h3PromptPatch,
   h3RunReferences, invalidateWorkflow, isH3ImageCard, isWorkflowGenerationResult, lastGenerationRunInput, selectWorkflowVideoProvider,
   workflowCardWidth, workflowCompletionOutput, workflowDisconnectId, workflowFrameLabel, workflowInputs, workflowInputValues, workflowNodeRun,
-  workflowOutputs, workflowRuns, workflowVideoAudioLabel, type CanvasWorkflow, type WorkflowInput, type WorkflowLoopItem,
+  workflowOutputs, workflowRuns, workflowVideoAudioLabel, WORKFLOW_TRIGGER_GEOMETRY, type CanvasWorkflow, type WorkflowInput, type WorkflowLoopItem,
   type WorkflowNode, type WorkflowPort, type WorkflowRun, type WorkflowValue,
 } from "../lib/canvasWorkflow";
 import type { CanvasWorkflowController } from "../lib/canvasWorkflowRuntime";
@@ -311,6 +311,8 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
     return videoOptions;
   }, [node, document.nodes, sourceImages, graphById, graphNodes, nodeById, assetById]);
   const currentNode = () => controller.document.nodes.find(card => card.id === node.id) ?? node;
+  const completionSnapshot = (card: WorkflowNode) => [...new Set([...(card.completionSeen ?? []),
+    ...completedCanvasSessions(card.inputs.completion ?? [], graphNodes, useStore.getState().genJobs)])];
   const h3 = localVideo || localImage;
   const draft = h3 && h3CardDraft(node) || undefined;
   const original = draft?.original ?? draft?.source ?? node.prompt;
@@ -335,9 +337,14 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
     {[...new Map(labelledInputs.flatMap(([, inputs]) => inputs).filter(input => input.autoConnect).map(input => [workflowDisconnectId(input)!, input])).entries()].map(([id, input]) =>
       <button key={id} disabled={busy && input.portId !== "signal" && node.kind !== "trigger"} title="断开连接" onClick={() => disconnectAutomatic(id)}>{sourceLabel(input).label}{input.videoFrame && ` · ${workflowFrameLabel(input.videoFrame)}`}{input.videoAudio && ` · ${workflowVideoAudioLabel()}`}<X size={11} /></button>)}
     {labelledInputs.map(([port, bindings]) => [port, bindings.filter(input => !input.autoConnect)] as const).filter(([, bindings]) => bindings.length).map(([port, bindings]) =>
-      <button key={port} disabled={busy && port !== "completion" && port !== "signal"} title="断开此输入" onClick={event => chooseDisconnect({ nodeId: node.id, port }, { x: event.clientX, y: event.clientY }, true)}>{node.kind === "loop" && bindings.length === 1 ? sourceLabel(bindings[0]).label : node.kind === "voice" && port === "image" ? "参考录音" : port === "completion" ? "完成触发" : port === "signal" ? "触发器" : port === "text" ? "文本" : port === "visual-profile" ? "视觉规范" : port === "first-frame" ? node.comfyVideo?.mode === "reference" ? "参考图" : "首帧" : port === "last-frame" ? "尾帧" : portMediaLabel(bindings)}{(node.kind !== "loop" || bindings.length > 1) && ` · ${bindings.length} 个来源`} <X size={11} /></button>)}
+      node.kind === "trigger" && port === "completion" ? bindings.map(input => {
+        const wireKey = disconnectKey(node, port, input);
+        return <button key={wireKey} title="断开此输入" onClick={event => chooseDisconnect({ nodeId: node.id, port, wireKey }, { x: event.clientX, y: event.clientY }, true)}>
+          <span>{sourceLabel(input).label}</span><X size={11} aria-hidden="true" />
+        </button>;
+      }) : <button key={port} disabled={busy && port !== "completion" && port !== "signal"} title="断开此输入" onClick={event => chooseDisconnect({ nodeId: node.id, port }, { x: event.clientX, y: event.clientY }, true)}>{node.kind === "loop" && bindings.length === 1 ? sourceLabel(bindings[0]).label : node.kind === "voice" && port === "image" ? "参考录音" : port === "completion" ? "完成触发" : port === "signal" ? "触发器" : port === "text" ? "文本" : port === "visual-profile" ? "视觉规范" : port === "first-frame" ? node.comfyVideo?.mode === "reference" ? "参考图" : "首帧" : port === "last-frame" ? "尾帧" : portMediaLabel(bindings)}{(node.kind !== "loop" || bindings.length > 1) && ` · ${bindings.length} 个来源`} <X size={11} /></button>)}
   </div>;
-  const presentation = WORKFLOW_CARD_PRESENTATION[videoCard ? "comfy-video" : node.kind], CardIcon = node.kind === "trigger" ? TRIGGER_MODES.find(mode => mode.id === triggerMode)!.icon : presentation.icon;
+  const presentation = WORKFLOW_CARD_PRESENTATION[videoCard ? "comfy-video" : node.kind], CardIcon = presentation.icon;
   const optimization = step?.comfyOptimization;
   const optimizing = starting === "optimize" || workflowExecuting && step?.status !== "done"
     && (step?.comfyAutoGeneration ? !optimization?.result : !!optimization);
@@ -402,7 +409,11 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
       (field || card?.querySelector<HTMLElement>('[aria-label="卡片指令"]'))?.focus({ preventScroll: true });
     }}
     onContinue={runId => handle(openOptimizationChat(node.id, runId))} />;
-  const running = !!starting || imageRunning || chatBusy || workflowExecuting;
+  const running = !!starting || imageRunning || chatBusy || workflowExecuting || node.kind === "trigger" && activeWorkflow?.status === "running";
+  const manualStop = node.kind === "trigger" && triggerMode === "manual"
+    ? starting ? () => controller.cancelStarting(node.id) : activeWorkflow ? () => handle(controller.stop(activeWorkflow.id)) : undefined
+    : undefined;
+  const triggerFailure = node.kind === "trigger" && !failure && step?.status === "failed" && !!step.error;
   const footerStatus = statusText ?? (imageRunning ? <GenerationJobProgress jobId={imageActivity.jobId} />
     : workflowExecuting && (!step || step.status === "pending") ? "准备运行"
       : agentChat ? localChatStatusLabel(agentChat.status, agentChat.turnCount)
@@ -425,8 +436,10 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
     ratio={node.generation?.ratio ?? "16:9"} onRatioChange={ratio => patch(node.id, { generation: { ...node.generation, ratio } })} />;
   return <article key={node.id} data-canvas-node={peek ? undefined : ""} data-workflow-card={node.id} data-workflow-peek={peek ? "" : undefined}
     data-workflow-peek-anchor={peek?.anchorId} data-workflow-pinned={pinned ? "" : undefined}
-    data-h3-card={h3 || undefined} ref={peek ? undefined : workflowCardRef(node.id)} aria-busy={running} className={`workflow-card ${running ? "canvas-card-running" : imageFailure || failure && !failure.dismissed ? "canvas-card-error" : ""} is-${node.kind} ${localVideo ? "is-generation" : ""} ${selected ? "is-selected" : ""} ${armed ? "is-key-target" : ""}`}
-    style={{ left: displayed.x, top: displayed.y, width: workflowCardWidth(node), minHeight: height }}
+    data-h3-card={h3 || undefined} data-trigger-mode={node.kind === "trigger" ? triggerMode : undefined}
+    ref={peek ? undefined : workflowCardRef(node.id)} aria-busy={running} className={`workflow-card ${running ? "canvas-card-running" : imageFailure || failure && !failure.dismissed || triggerFailure ? "canvas-card-error" : ""} is-${node.kind} ${localVideo ? "is-generation" : ""} ${selected ? "is-selected" : ""} ${armed ? "is-key-target" : ""}`}
+    style={{ left: displayed.x, top: displayed.y, width: workflowCardWidth(node), minHeight: height,
+      ...(node.kind === "trigger" ? { "--trigger-body-center": `${WORKFLOW_TRIGGER_GEOMETRY[triggerMode].portOffset}px` } : {}) }}
     onPointerEnter={peek ? () => onPeekInteraction?.("enter") : undefined}
     onPointerLeave={peek ? () => onPeekInteraction?.("leave") : undefined}
     onBlurCapture={peek ? () => onPeekInteraction?.("blur") : undefined}
@@ -484,26 +497,27 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
       if (node.kind === "instruction" && node.action !== "describe" && ids.length !== 1) { notifyError(null, "此指令只接收一张图片"); return; }
       patch(node.id, { inputs: { ...node.inputs, image: ids.map(assetId => ({ assetId })) } });
     }}>
-    <div className="canvas-tactical-card-shell" aria-hidden="true" />
+    {node.kind !== "trigger" && <div className="canvas-tactical-card-shell" aria-hidden="true" />}
     {peek && <span className="workflow-peek-bridge" aria-hidden="true" />}
-    {nameEditor(node.id, { left: 0, top: -28, maxWidth: workflowCardWidth(node) - 60 }, busy)}
+    {nameEditor(node.id, { left: 0, top: node.kind === "trigger" && triggerMode === "manual" ? "var(--slate-name-top)" : -28,
+      maxWidth: workflowCardWidth(node) - (node.kind === "trigger" ? 46 : 60) }, busy)}
     {node.inputs.signal?.length ? gearButton(node) : node.trigger && keyButton(node, showKeyProgress)}
-    <header data-local-chat-id={conversationId} data-chat-status={agentChat?.status}
+    <header className={node.kind === "trigger" && triggerMode === "manual" ? "slate-rail" : undefined} data-local-chat-id={conversationId} data-chat-status={agentChat?.status}
       onMouseEnter={event => { if (node.kind === "trigger" && !event.buttons) showProgress(node.id, event.currentTarget, true); }}
       onMouseLeave={() => { if (node.kind === "trigger") setKeyHover(null); }}
       onPointerDown={event => {
         if (creating || peek || (event.target as HTMLElement).closest("button")) return;
         onDragStart(event, node);
       }} onPointerMove={onDragMove} onPointerUp={event => onDragEnd(event)} onPointerCancel={event => onDragEnd(event, true)}>
-      <span className="canvas-tactical-module-icon" aria-hidden="true"><CardIcon size={15} strokeWidth={1.5} /></span>
-      {node.kind !== "agent" && <span className="canvas-tactical-module-code" data-module-code={presentation.code} aria-hidden="true" />}
+      {node.kind !== "trigger" && <span className="canvas-tactical-module-icon" aria-hidden="true"><CardIcon size={15} strokeWidth={1.5} /></span>}
+      {node.kind !== "agent" && node.kind !== "trigger" && <span className="canvas-tactical-module-code" data-module-code={presentation.code} aria-hidden="true" />}
       {node.kind === "agent" ? <strong role="button" tabIndex={0} aria-label="查看 Agent 详情" title="单击查看详情，拖动移动卡片"
         onClick={event => { if (event.detail === 0) { event.stopPropagation(); onOpenAgent(node.id, conversationId); } }}
         onKeyDown={event => {
           if (event.key !== "Enter" && event.key !== " ") return;
           event.preventDefault(); event.stopPropagation();
           onOpenAgent(node.id, conversationId);
-        }}>{presentation.title}</strong> : <strong title="拖动卡片">{presentation.title}</strong>}
+        }}>{presentation.title}</strong> : <strong title="拖动卡片">{node.kind === "trigger" ? "触发卡" : presentation.title}</strong>}
       {agentChat && ((agentChat.provider === "dsh-local" && ["running", "failed", "interrupted"].includes(agentChat.status))
         || (agentChat.provider === "codex-local" && agentChat.status === "running"))
         && !(run?.status === "stopped" && step?.chatConversationId === agentChat.id)
@@ -623,28 +637,20 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
         value={node.prompt} readCurrentValue={readCurrentPrompt}
         onValueChange={prompt => patch(node.id, { prompt })} />}
       {references.length > 0 && <WorkflowGenerationReferences assets={references} disabled={busy || panReady} onMove={(from, to) => moveReference(node.id, from, to)} onDisconnect={assetId => disconnectReference(node.id, assetId)} />}
-      {node.kind === "voice" || node.kind === "loop" || localVideo ? null : selectedImages.length > 0 ? <div className="workflow-preview">{selectedImages.map(asset => <WorkflowMediaThumbnail key={asset.id} asset={asset} />)}</div>
-        : !hasAgentMessages && !references.length && node.kind !== "planner" && !(node.kind === "agent" && node.skill === "hyperframes") && <p className="workflow-hint">{node.kind === "agent" ? "输入任务要求，或连接上游内容" : node.kind === "trigger" ? <>上游成功完成后，扣 1 次并触发下游；为 0 时停止自动触发。</> : <><ImagePlus size={14} />{node.kind === "visual-profile" ? "图片可选 · 规范只影响连接的下游" : "拖入图片，或连接上游卡片"}</>}</p>}
-      {node.kind === "trigger" && <div className="workflow-trigger-mode" onPointerDown={event => event.stopPropagation()}>
-        <svg className="workflow-trigger-circuit" width="40" height="24" viewBox="0 0 40 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-          <path d="M0 15h9m21 0h10M13 13l13-9" /><circle cx="11" cy="15" r="2" /><circle cx="28" cy="15" r="2" />
-          <path className="workflow-trigger-contact" d="M13 15h13" />
-        </svg>
-        <TacticalSelect aria-label="触发方式" value={triggerMode} disabled={busy} onValueChange={value => {
-          const id = value as NonNullable<WorkflowNode["triggerMode"]>;
-          if (triggerMode === id) return;
-          patch(node.id, { triggerMode: id, triggerSchedule: undefined,
-            ...(id === "completion" ? { completionSeen: [...new Set([...(node.completionSeen ?? []), ...completedCanvasSessions(node.inputs.completion ?? [], graphNodes, useStore.getState().genJobs)])] } : {}) }, false);
-        }}>{TRIGGER_MODES.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</TacticalSelect>
-      </div>}
-      {node.kind === "trigger" && (triggerMode === "daily" || triggerMode === "once") && <WorkflowTriggerSchedule key={triggerMode} mode={triggerMode} schedule={node.triggerSchedule} disabled={busy}
-        onChange={triggerSchedule => patch(node.id, { triggerMode, triggerSchedule }, false)} />}
-      {node.kind === "trigger" && triggerMode === "completion" && <label className="workflow-trigger-count" title="上游成功完成后扣 1 次；为 0 时停止完成触发。">剩余
-        <input aria-label="剩余触发次数" type="number" min={0} max={9999} step={1} value={node.triggerCount ?? 0} disabled={busy}
-          onChange={event => { const value = event.currentTarget.valueAsNumber; if (Number.isInteger(value) && value >= 0 && value <= 9999) patch(node.id, { triggerCount: value,
-            ...(value > (node.triggerCount ?? 0) ? { completionSeen: [...new Set([...(node.completionSeen ?? []), ...completedCanvasSessions(node.inputs.completion ?? [], graphNodes, useStore.getState().genJobs)])] } : {}) }, false); }} />
-        <span>次</span>
-      </label>}
+      {node.kind === "voice" || node.kind === "loop" || node.kind === "trigger" || localVideo ? null : selectedImages.length > 0 ? <div className="workflow-preview">{selectedImages.map(asset => <WorkflowMediaThumbnail key={asset.id} asset={asset} />)}</div>
+        : !hasAgentMessages && !references.length && node.kind !== "planner" && !(node.kind === "agent" && node.skill === "hyperframes") && <p className="workflow-hint">{node.kind === "agent" ? "输入任务要求，或连接上游内容" : <><ImagePlus size={14} />{node.kind === "visual-profile" ? "图片可选 · 规范只影响连接的下游" : "拖入图片，或连接上游卡片"}</>}</p>}
+      {node.kind === "trigger" && <WorkflowTriggerCard node={node} document={document} mode={triggerMode} bindings={bindings}
+        disabled={busy || running} startDisabled={creating || !!providerIssue} stopDisabled={stopping || !!step?.comfyStopping} onStop={manualStop}
+        onStart={() => handle(controller.start(node.id))}
+        onModeChange={mode => patch(node.id, { triggerMode: mode, triggerSchedule: undefined,
+          ...(mode === "completion" ? { completionSeen: completionSnapshot(currentNode()) } : {}) }, false)}
+        onScheduleChange={triggerSchedule => patch(node.id, { triggerMode, triggerSchedule }, false)}
+        onCountChange={value => {
+          if (!Number.isInteger(value) || value < 0 || value > 9999) return;
+          const current = currentNode();
+          patch(node.id, { triggerCount: value,
+            ...(value > (current.triggerCount ?? 0) ? { completionSeen: completionSnapshot(current) } : {}) }, false);
+        }} />}
       {node.kind === "visual-profile" && <>
         {!node.profileId && <p className="workflow-hint">提炼 2 积分 · 图片分析另用账号额度 · 保存后继续</p>}
         {node.outputs["visual-profile"] && <p className="workflow-profile-summary">v{node.outputs["visual-profile"].version} · {node.outputs["visual-profile"].summary}</p>}
@@ -661,12 +667,15 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
           <tbody>{contentTableRows(node.outputs[port.id].table!).map((row, r) => <tr key={r}>{row.map((text, c) => <td key={c}>{text}</td>)}</tr>)}</tbody>
         </table></div> : <p>{node.outputs[port.id].text}</p>}
       </details>)}
-      {node.kind !== "loop" && !videoCard && bindings}
+      {node.kind !== "loop" && node.kind !== "trigger" && !videoCard && bindings}
       {failure && !failure.dismissed && <p className="workflow-error" role="alert">
         {userErrorMessage(failure.diagnostic?.message ?? step?.error, "这一步未完成，请查看问题并重试。")}
         {failure.diagnostic && <button onClick={() => controller.showIssue(failure.diagnostic!)}>查看问题</button>}
         {h3 && <button onClick={() => handle(copyComfyDiagnostic(failure.diagnostic ? workflowDiagnosticReport(failure.diagnostic) : step?.error ?? "生成失败").then(() => notifySuccess("错误信息已复制")))}>复制错误信息</button>}
         <button onClick={() => controller.dismissCardFailure(failure.key)}>关闭提示</button>
+      </p>}
+      {triggerFailure && <p className="workflow-error" role="alert">{userErrorMessage(step?.error, "这一步未完成，请查看问题并重试。")}
+        {step?.diagnostic && <button onClick={() => controller.showIssue(step.diagnostic!)}>查看问题</button>}
       </p>}
       {imageFailure && <p className="workflow-error" role="alert">
         {userErrorMessage(imageActivity.error, "生成未完成，请查看详情并重试。")}
@@ -691,7 +700,7 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
         onStart={() => handle(controller.start(node.id))} onStop={() => handle(controller.stop(run?.id))}
         onContinue={() => handle(controller.continue(run?.id))} onRestart={() => run && handle(controller.restartLoop(run.id))}
         onRetry={() => run && handle(retryLoop(run.id))} />}
-      {node.kind !== "loop" && node.kind !== "planner" && (node.kind !== "voice" || busy || activeWorkflow) && (node.kind !== "trigger" || triggerMode === "manual" || queuedTrigger || triggerExecuting || run?.status === "failed")
+      {node.kind !== "loop" && node.kind !== "planner" && (node.kind !== "voice" || busy || activeWorkflow) && (node.kind !== "trigger" || activeWorkflow || starting || run?.status === "failed")
         && (!hasAgentMessages || (!busy && agentChat?.status !== "idle") || retryDelivery || continueWorkflow) && <footer className={hasAgentMessages ? "workflow-agent-run-footer" : undefined}>
         {h3Status ? <span className="workflow-h3-status" role="status">
           <span className="workflow-h3-status-copy">
@@ -701,10 +710,10 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
           </span>
           {h3Progress && <ComfyGenerationProgress progress={h3Progress} />}
         </span> : (running || statusText || !hasAgentMessages || agentChat?.status !== "idle") && <span role={running || statusText ? "status" : undefined}>{footerStatus}</span>}
-        {starting && node.kind !== "agent" ? <button title="取消启动" onClick={() => controller.cancelStarting(node.id)}><Square size={13} />停止</button> : imageRunning && imageActivity.jobId && !workflowExecuting ? <button type="button" aria-label="停止生成" onClick={() => useStore.getState().cancelGeneration(imageActivity.jobId)}><Square size={13} />停止</button> : activeWorkflow ? <>
+        {starting && node.kind !== "agent" && !manualStop ? <button title="取消启动" onClick={() => controller.cancelStarting(node.id)}><Square size={13} />停止</button> : imageRunning && imageActivity.jobId && !workflowExecuting ? <button type="button" aria-label="停止生成" onClick={() => useStore.getState().cancelGeneration(imageActivity.jobId)}><Square size={13} />停止</button> : activeWorkflow ? <>
           {retryDelivery && <button onClick={() => handle(controller.continue(activeWorkflow.id))}>重试写入内容卡</button>}
           {continueWorkflow && <button aria-label="继续工作流" onClick={() => handle(controller.continue(activeWorkflow.id))}><Play size={13} />继续</button>}
-          {node.kind !== "agent" && <button disabled={stopping || !!step?.comfyStopping} aria-label="停止工作流" title={node.kind === "comfy-video" ? "取消排队或中断本次生成" : "停止工作流"} onClick={() => handle(controller.stop(activeWorkflow.id))}><Square size={12} /></button>}
+          {node.kind !== "agent" && !manualStop && <button disabled={stopping || !!step?.comfyStopping} aria-label="停止工作流" title={node.kind === "comfy-video" ? "取消排队或中断本次生成" : "停止工作流"} onClick={() => handle(controller.stop(activeWorkflow.id))}><Square size={12} /></button>}
         </> : node.kind !== "agent" && node.kind !== "trigger" && <>
           {(localVideo || localImage) && <label className="workflow-video-auto-optimize" title="运行前通过 Cloud DSH 优化一次提示词，可能消耗 Bowerbird 积分。" onPointerDown={event => event.stopPropagation()}>
             <input type="checkbox" aria-label="自动优化提示词" checked={h3AutoOptimize} disabled={busy || savingH3Preference} onChange={event => {
@@ -718,7 +727,6 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
           <button className={h3 ? "h3-run-action" : undefined} disabled={busy || !!providerIssue} aria-label={videoCard || generationAction === "重试" ? generationAction : "运行此卡片"} title={localVideo ? "本机算力·不扣额度" : undefined}
             onClick={() => runCard(node.id, true)}><Play size={13} aria-hidden="true" />{generationCard ? generationAction : "运行此卡片"}</button>
         </>}
-        {node.kind === "trigger" && triggerMode === "manual" && <button disabled={creating || !!providerIssue} aria-label="触发下游" onClick={() => handle(controller.start(node.id))}><Play size={13} />触发下游</button>}
         {node.kind === "agent" && !hasAgentMessages && <button type="button" aria-label={stopAgent ? "停止回复" : "运行此卡片"}
           disabled={stopAgent ? stopping || agentChat?.status === "stopping" : busy || !!providerIssue}
           onClick={() => handle(stopAgent ? Promise.resolve(stopAgent()) : handleAgentCard(node, conversationId, "run"))}>
