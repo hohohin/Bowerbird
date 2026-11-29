@@ -33,7 +33,7 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 
 | 范围 | 当前状态与证据 |
 |---|---|
-| Windows | 公开版 **26.11.2901**，产品源码 `7926a60ea`，SQLite **0065**。11 月 29 日公网验证通过，Tauri 更新签名有效，按授权跳过 Authenticode。[发布与回滚](dev-doc/DESKTOP-UPDATES.md#windows-26112901-已公开发布2026-11-29) |
+| Windows | 公开版 **26.11.2902**，产品源码 `f55732749`，SQLite **0065**。11 月 29 日公网验证通过，Tauri 更新签名有效，按授权跳过 Authenticode。[发布与回滚](dev-doc/DESKTOP-UPDATES.md#windows-26112902-已公开发布2026-11-29) |
 | macOS | 公开通道为 Apple Silicon **26.10.801**、Intel **26.10.1501**。Apple Silicon 26.11.2403 本地签名测试包已交付 R2 独立目录。Mac 源码统一至 `dev` 26.11.2403／SQLite 0062。ARM 构建、Rust 全量和隔离 WKWebView 烟测通过，负责人已确认真实登录及线上 DSH · Cloud v2 验收通过。[桌面自动更新](dev-doc/DESKTOP-UPDATES.md) · [Mac 正式验收](macOS/RELEASE-READINESS.md) · [源码收口验证](macOS/DEV-CONVERGENCE-2026-11-24.md) |
 | 浏览器扩展 | Windows 公开桌面包内为 **0.5.3**。新版本合并多标签页心跳和批量连接，桌面能提示扩展更新。更新文件后在浏览器重新加载并刷新采集网页。[版本与验收](apps/extension/README.md) |
 | Cloud 与官网 | Cloud 网关、原请求恢复和 VPS 定时巡检已上线。微信 Native v3 已开放公开购买，注册及 Pro 月度赠币已启用。Seedance 2.5 已开三档，分层已部署。GPT／Flash 未启价，Studio 未新增销售。[部署](apps/cloud/DEPLOY.md) · [微信支付](apps/cloud/WECHATPAY.md) · [现行定价](dev-doc/Bowerbird定价方案v2-订阅积分制.md) |
@@ -55,11 +55,11 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 
 ### 近期里程碑
 
+- **2026-11-29｜Windows 26.11.2902 已公开发布。** 修复与优化桌面端交互、弹层层级、编辑器丢弃/覆盖确认、画板键盘与滚轮边界、原生控件替换、高频回流与空闲轮询、无障碍焦点/减少动态与 Bcoin 术语一致。[发布记录](dev-doc/DESKTOP-UPDATES.md#windows-26112902-已公开发布2026-11-29)
+
 - **2026-11-29｜Windows 26.11.2901 已公开发布。** 发布 H3 图片提示词 `<Picture N>` 对齐与自动优化提示词扩展（覆盖触发器、整条工作流与循环）、触发器卡多态形态与拖轮定时、画板悬停高亮关联连线、以及角色声音脚本标题/语言选择/IME 修复。[发布记录](dev-doc/DESKTOP-UPDATES.md#windows-26112901-已公开发布2026-11-29)
 
 - **2026-11-27｜Windows 26.11.2702 已公开发布。** 发布画板拆分与对齐/撤销重做/剪贴板（SQLite 0065）、局域网快传改进、视频逐镜复刻与画面分析，以及 2701 候选的本机角色声音与 H3 环境准备增量。[发布记录](dev-doc/DESKTOP-UPDATES.md#windows-26112702-已公开发布2026-11-27)
-
-- **2026-11-27｜Windows 26.11.2701 发布候选。** 本机声音、H3 准备和画板工作流增量已封包，两项 Windows 环境权限回归待复测。[发布记录](dev-doc/DESKTOP-UPDATES.md#windows-26112701-发布候选2026-11-27)
 
 ## 关键约定
 
