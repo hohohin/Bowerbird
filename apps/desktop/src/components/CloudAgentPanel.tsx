@@ -106,7 +106,7 @@ function PendingPlan({ approval }: { approval: CloudAgentApproval }) {
 
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-muted">
         <span>{approval.proposal?.schemaVersion === 3 ? "最多工具调用" : "计划工具调用"}：{approval.planned_tool_count ?? plan.steps.length}</span>
-        <span>本次最多新增：{approval.estimated_additional_credits ?? 0} 积分</span>
+        <span>本次最多新增：{approval.estimated_additional_credits ?? 0} Bcoin</span>
       </div>
     </div>
   );
@@ -169,7 +169,7 @@ function TimelineEvent({
   return (
     <div className="cloud-agent-event relative pl-7">
       <span className="absolute left-0 top-0.5 flex h-5 w-5 items-center justify-center rounded-full border border-edge bg-panel2 text-lime">
-        {completed ? <Check size={11} /> : event.type === "step.started" ? <RefreshCw size={10} className="animate-spin" /> : <Circle size={9} />}
+        {completed ? <Check size={11} /> : event.type === "step.started" ? <RefreshCw size={10} className="animate-spin motion-reduce:animate-none" /> : <Circle size={9} />}
       </span>
       <div className="absolute bottom-[-14px] left-[9px] top-5 w-px bg-edge" />
       <div className="rounded-lg border border-edge bg-panel2/60 p-3">
@@ -485,7 +485,7 @@ export function CloudAgentSession({
               {readOnly && <span className="rounded-full border border-edge px-2 py-0.5 text-[10px] text-muted">旧会话 · 只读</span>}
               {!TERMINAL.has(run.status) && (
                 <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-lime">
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-lime" />
+                  <span className="h-1.5 w-1.5 animate-pulse motion-reduce:animate-none rounded-full bg-lime" />
                   运行中
                 </span>
               )}
@@ -544,7 +544,7 @@ export function CloudAgentSession({
               <div className="min-w-0 flex-1 space-y-3">
                 <div className="rounded-lg border border-edge bg-panel p-3">
                   <div className="flex items-center gap-2 text-xs text-ink">
-                    {!TERMINAL.has(run.status) && <RefreshCw size={13} className="animate-spin text-accent" />}
+                    {!TERMINAL.has(run.status) && <RefreshCw size={13} className="animate-spin motion-reduce:animate-none text-accent" />}
                     {cloudAgentStatusLabel(run.status)}
                   </div>
                   <p className="mt-1 text-[10px] leading-4 text-muted">
@@ -720,8 +720,8 @@ export function CloudAgentSession({
                 )}
                 <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-muted">
                   <span>会话 {run.conversationId.slice(0, 8)}</span>
-                  <span>最大预算 {run.snapshot.run.budget_credits} 积分</span>
-                  {run.snapshot.run.actual_credits != null && <span>实际结算 {run.snapshot.run.actual_credits} 积分</span>}
+                  <span>最大预算 {run.snapshot.run.budget_credits} Bcoin</span>
+                  {run.snapshot.run.actual_credits != null && <span>实际结算 {run.snapshot.run.actual_credits} Bcoin</span>}
                 </div>
                 {visibleError && <div className="rounded-lg bg-panel2 p-3 text-xs text-[var(--bb-danger-strong)]">{userErrorMessage(visibleError, "助手操作未完成，请稍后重试。")}</div>}
               </div>
@@ -735,7 +735,7 @@ export function CloudAgentSession({
             <div className="mx-auto max-w-3xl text-center text-[10px] text-muted">此会话仅供查看，无法继续操作。</div>
           ) : run.status === "awaiting_result_feedback" && automaticApproval ? (
             <div className="mx-auto flex max-w-3xl items-center gap-2 text-xs text-muted">
-              <RefreshCw size={13} className="animate-spin" /> 正在自动接受结果并入库…
+              <RefreshCw size={13} className="animate-spin motion-reduce:animate-none" /> 正在自动接受结果并入库…
             </div>
           ) : run.status === "awaiting_result_feedback" ? (
             <div className="mx-auto max-w-3xl">

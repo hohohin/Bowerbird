@@ -680,7 +680,7 @@ export function CreationBoard({
                     : !cloudAgentHasCapacity
                       ? "Agent 并发任务已达上限，请等待已有任务完成或取消任务。"
                       : cloudBalance < cloudAgentRequiredBalance
-                        ? "积分不足：Agent 需要预授权 30 积分，请补充积分后重试。"
+                        ? "Bcoin 余额不足：Agent 需要预授权 30 Bcoin，请补充余额后重试。"
                         : !(rawPrompt || finalPrompt).trim() ? "请先输入创作要求。" : null
             : agentZMode || agentGMode || agentDsMode
               ? !(rawPrompt || finalPrompt).trim() ? "请先输入创作要求。" : null
@@ -1194,7 +1194,7 @@ export function CreationBoard({
                   : !cloudAgentHasCapacity
                     ? "当前 Agent 并发任务已达上限，请等待已有任务完成"
                     : cloudBalance < cloudAgentRequiredBalance
-                      ? "积分不足：Agent 需要预授权 30 积分，结束后按实际模型与工具调用结算"
+                      ? "Bcoin 余额不足：Agent 需要预授权 30 Bcoin，结束后按实际模型与工具调用结算"
                       : "根据目标选择生图、排版和检查工具；获得授权后执行"}
             className={`generation-mode-button flex h-7 items-center rounded-[3px] px-2.5 text-xs font-medium disabled:opacity-40 ${
               cloudAgentMode ? "" : "is-off"
@@ -1379,13 +1379,15 @@ export function CreationBoard({
                 ✓
               </button>
               <button
+                type="button"
+                aria-label="取消新建用途"
                 onClick={() => {
                   setCreatingPreset(false);
                   setNewName("");
                 }}
                 className="shrink-0 rounded bg-panel2 px-2 py-1 text-ink hover:bg-edge"
               >
-                ✕
+                <span aria-hidden="true">✕</span>
               </button>
             </>
           ) : (

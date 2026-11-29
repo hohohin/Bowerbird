@@ -50,7 +50,7 @@ html[data-theme] .home-projects-page {
 .project-manager-search > svg { flex-shrink: 0; }
 .project-manager-panel .project-manager-search input { color: var(--pm-ink); font-size: 12px; }
 .project-manager-search input::placeholder { color: var(--pm-muted); }
-.project-manager-panel .project-manager-search:focus-within { background: var(--pm-lit); box-shadow: none; }
+.project-manager-panel .project-manager-search:focus-within { background: var(--pm-lit); outline: 1px solid var(--bb-blue); box-shadow: none; }
 .project-manager-toolbar :is(select, .tactical-select-trigger) { min-height: 42px; max-width: 140px; padding: 8px 10px; border: 0; border-radius: 0; background: transparent; color: var(--pm-muted); font-size: 12px; }
 .project-manager-toolbar :is(select, .tactical-select-trigger) option { background: var(--bb-surface); color: var(--bb-ink); }
 .project-manager-panel .project-manager-gallery { background: transparent; margin-inline: -18px; }
@@ -90,7 +90,7 @@ html[data-theme] .home-projects-page {
 .project-manager-card[data-active="true"] .library-project-enter::before { opacity: 1; }
 .project-manager-card[data-active="true"] .project-manager-card-head { color: var(--pm-ink); }
 .project-manager-selected { font: 8px Consolas, monospace; letter-spacing: 1px; }
-.project-manager-panel .project-manager-card .project-manager-activate:focus-visible { outline: 2px solid var(--pm-muted); outline-offset: 5px; }
+.project-manager-panel .project-manager-card .project-manager-activate:focus-visible { outline: 2px solid var(--bb-blue); outline-offset: 5px; }
 @media (hover: hover) and (pointer: fine) {
   .project-manager-slot:hover .project-manager-card { background: var(--pm-depth-hover); transform: translateY(-7px) rotateX(var(--pm-tilt-x,3deg)) rotateY(var(--pm-tilt-y,-3deg)); box-shadow: 0 20px 28px -14px var(--pm-depth-shadow), 0 6px 10px -6px var(--pm-depth-shadow); }
   .project-manager-slot:hover .project-manager-card[data-active="true"] { background: var(--pm-depth-surface); transform: translateY(-10px) rotateX(var(--pm-tilt-x,3deg)) rotateY(var(--pm-tilt-y,-3deg)); }
@@ -120,7 +120,7 @@ html[data-theme] .home-projects-page {
 .project-manager-size input::-webkit-slider-thumb { appearance: none; width: 5px; height: 10px; margin-top: -4px; border: 0; border-radius: 0; background: var(--pm-muted); box-shadow: none; }
 .project-manager-size input::-moz-range-track { height: 2px; background: rgb(var(--bb-ink-rgb) / 22%); }
 .project-manager-size input::-moz-range-thumb { width: 5px; height: 10px; border: 0; border-radius: 0; background: var(--pm-muted); }
-.project-manager-panel button:focus-visible, .project-manager-panel :is(select, .tactical-select-trigger):focus-visible, .project-manager-size input:focus-visible { outline: 2px solid var(--pm-muted); outline-offset: 2px; }
+.project-manager-panel button:focus-visible, .project-manager-panel :is(select, .tactical-select-trigger):focus-visible, .project-manager-size input:focus-visible { outline: 2px solid var(--bb-blue); outline-offset: 2px; }
 .project-manager-error { padding: 0 0 12px; color: var(--bb-danger); font-size: 13px; }
 .project-manager-error button { margin-left: 8px; text-decoration: underline; }
 .project-manager-ambient { position: absolute; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; color: var(--pm-signal); opacity: .5; }

@@ -14,14 +14,33 @@ import { MIN_THUMBNAIL_WIDTH } from "../lib/thumbnailSize";
 import "./ProjectManagerPanel.css";
 import "./ProjectCreateCard.css";
 
+const projectCardTiltFrames = new WeakMap<HTMLDivElement, number>();
+
 function tiltProjectCard(event: PointerEvent<HTMLDivElement>) {
   if (event.pointerType !== "mouse") return;
-  const slot = event.currentTarget, bounds = slot.getBoundingClientRect();
-  const x = (event.clientX - bounds.left) / bounds.width, y = (event.clientY - bounds.top) / bounds.height;
-  slot.style.setProperty("--pm-tilt-x", `${((.5 - y) * 7).toFixed(2)}deg`);
-  slot.style.setProperty("--pm-tilt-y", `${((x - .5) * 7).toFixed(2)}deg`);
-  slot.style.setProperty("--pm-pointer-x", `${x * 100}%`);
-  slot.style.setProperty("--pm-pointer-y", `${y * 100}%`);
+  const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  if (motion.matches) return;
+  const { currentTarget: slot, clientX, clientY } = event;
+  const pending = projectCardTiltFrames.get(slot);
+  if (pending !== undefined) cancelAnimationFrame(pending);
+  projectCardTiltFrames.set(slot, requestAnimationFrame(() => {
+    projectCardTiltFrames.delete(slot);
+    if (!slot.isConnected || motion.matches) return;
+    const bounds = slot.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
+    const x = (clientX - bounds.left) / bounds.width, y = (clientY - bounds.top) / bounds.height;
+    slot.style.setProperty("--pm-tilt-x", `${((.5 - y) * 7).toFixed(2)}deg`);
+    slot.style.setProperty("--pm-tilt-y", `${((x - .5) * 7).toFixed(2)}deg`);
+    slot.style.setProperty("--pm-pointer-x", `${x * 100}%`);
+    slot.style.setProperty("--pm-pointer-y", `${y * 100}%`);
+  }));
+}
+
+function resetProjectCardTilt({ currentTarget: slot }: PointerEvent<HTMLDivElement>) {
+  const pending = projectCardTiltFrames.get(slot);
+  if (pending !== undefined) cancelAnimationFrame(pending);
+  projectCardTiltFrames.delete(slot);
+  slot.removeAttribute("style");
 }
 
 export function ProjectManagerPanel({ active, onCreate, onOpen, selection }: { active: boolean; onCreate?: () => void; onOpen?: () => void; selection?: { id: string | null; onSelect: (id: string) => void; onCancel?: () => void } }) {
@@ -74,9 +93,9 @@ export function ProjectManagerPanel({ active, onCreate, onOpen, selection }: { a
     <div ref={selection ? undefined : pinchRef} className="project-manager-gallery">
       <OverlayScrollArea className="library-browser-scroll" viewportClassName="library-project-page" label="项目滚动条">
         <div className={`project-manager-grid is-${view}`} style={{ "--project-card-width": `${width + 100}px` } as CSSProperties}>
-          {!selection && onCreate && <div className="project-manager-slot" onPointerMove={tiltProjectCard} onPointerLeave={event => event.currentTarget.removeAttribute("style")}><ProjectCreateCard onCreate={onCreate} disabled={projectRoutePending}/></div>}
+          {!selection && onCreate && <div className="project-manager-slot" onPointerMove={tiltProjectCard} onPointerLeave={resetProjectCardTilt}><ProjectCreateCard onCreate={onCreate} disabled={projectRoutePending}/></div>}
           {groups.map((group, index) =>
-          <div key={group.project.id} className="project-manager-slot" onPointerMove={tiltProjectCard} onPointerLeave={event => event.currentTarget.removeAttribute("style")}>
+          <div key={group.project.id} className="project-manager-slot" onPointerMove={tiltProjectCard} onPointerLeave={resetProjectCardTilt}>
             <ProjectFolder group={group} detailed serial={index + 1} onOpen={onOpen} selection={selection}/>
           </div>
         )}</div>

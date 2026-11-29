@@ -1,5 +1,5 @@
 import { isVideoPath } from "../lib/videoGeneration";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { usePortalTarget } from "../lib/portalTarget";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -10,11 +10,34 @@ import { VideoPlayer } from "./VideoPlayer";
 import type { VideoFrame } from "../lib/videoFrame";
 import type { SaveVideoTrim } from "../lib/videoTrim";
 
+function LightboxImage({ source, index }: { source: string; index: number }) {
+  const [failed, setFailed] = useState(false);
+  const imagePath = useCompatibleImagePath(source, () => setFailed(true));
+  const zoom = useImageZoom(failed ? undefined : imagePath);
+
+  if (failed || !source) return <p role="status" className="text-sm text-white">图片加载失败，请检查原文件是否可访问。</p>;
+  if (!imagePath) return <p role="status" className="text-sm text-white">正在转换图片格式…</p>;
+
+  return <img
+    ref={zoom.imgRef}
+    src={convertFileSrc(imagePath)}
+    alt={`预览图 ${index + 1}`}
+    draggable={false}
+    onClick={event => event.stopPropagation()}
+    onError={() => setFailed(true)}
+    onMouseDown={zoom.onMouseDown}
+    onDoubleClick={event => {
+      event.stopPropagation();
+      zoom.onDoubleClick(event);
+    }}
+    className="max-h-[92vh] max-w-[92vw] select-none object-contain"
+    style={zoom.style}
+  />;
+}
+
 /**
  * 图片放大查看器（全屏遮罩）。
- * 渲染在 GenerationPanel 内部：GenerationPanel 为 absolute z-10 已高于 static 兄弟，
- * Lightbox 作为其子节点合成层仍盖住整屏（含 Toolbar/Sidebar）。
- * 关闭：点背景 / Esc / ✕；多图 ←/→ 切换。点大图本体不关闭（stopPropagation）。
+ * 关闭：点背景 / Esc / ✕；多图 ←/→ 切换。
  */
 export function Lightbox({
   images,
@@ -38,6 +61,7 @@ export function Lightbox({
   videoSourceKey?: string;
 }) {
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const backdropPress = useRef<{ x: number; y: number } | null>(null);
   const portalTarget = usePortalTarget();
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -70,8 +94,7 @@ export function Lightbox({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [images.length, index, onClose, onIndexChange]);
 
-  const imagePath = useCompatibleImagePath(images[index]);
-  const zoom = useImageZoom(imagePath);
+  const source = images[index];
   const multi = images.length > 1;
 
   // Portal escapes the preview's clipping parents while respecting an embedded workspace.
@@ -79,7 +102,20 @@ export function Lightbox({
   return createPortal(
     <div
       className="media-lightbox fixed inset-0 z-[90] flex items-center justify-center bg-black/90"
-      onClick={onClose}
+      onPointerDownCapture={event => {
+        backdropPress.current = event.isPrimary && event.button === 0 && event.target === event.currentTarget
+          ? { x: event.clientX, y: event.clientY } : null;
+      }}
+      onPointerMoveCapture={event => {
+        const start = backdropPress.current;
+        if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 4) backdropPress.current = null;
+      }}
+      onPointerCancelCapture={() => { backdropPress.current = null; }}
+      onClick={event => {
+        const start = backdropPress.current;
+        backdropPress.current = null;
+        if (event.target === event.currentTarget && start && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 4) onClose();
+      }}
       role="dialog"
       aria-modal="true"
       aria-label={`媒体预览，${index + 1} / ${images.length}`}
@@ -93,20 +129,8 @@ export function Lightbox({
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
       }}
     >
-      {isVideoPath(images[index]) ? <VideoPlayer key={`${images[index]}:${videoSourceKey ?? ""}`} path={images[index]} sourceKey={videoSourceKey} frameTarget={videoFrameTarget} onAddFrame={onAddVideoFrame} onAddFrameToCanvas={onAddFrameToCanvas} onSaveTrim={onSaveVideoTrim} /> : <img
-        ref={zoom.imgRef}
-        src={imagePath ? convertFileSrc(imagePath) : undefined}
-        alt={`预览图 ${index + 1}`}
-        draggable={false}
-        onClick={(e) => e.stopPropagation()}
-        onMouseDown={zoom.onMouseDown}
-        onDoubleClick={(e) => {
-          e.stopPropagation();
-          zoom.onDoubleClick(e);
-        }}
-        className="max-h-[92vh] max-w-[92vw] select-none object-contain"
-        style={zoom.style}
-      />}
+      {isVideoPath(source) ? <VideoPlayer key={`${source}:${videoSourceKey ?? ""}`} path={source} sourceKey={videoSourceKey} frameTarget={videoFrameTarget} onAddFrame={onAddVideoFrame} onAddFrameToCanvas={onAddFrameToCanvas} onSaveTrim={onSaveVideoTrim} />
+        : <LightboxImage key={source} source={source} index={index} />}
       <button
         ref={closeButtonRef}
         type="button"
@@ -116,8 +140,9 @@ export function Lightbox({
         }}
         className="absolute right-3 top-3 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-lg text-white hover:bg-white/20"
         title="关闭（Esc）"
+        aria-label="关闭预览"
       >
-        <X size={18} />
+        <X size={18} aria-hidden="true" />
       </button>
       {multi && (
         <>
@@ -130,8 +155,9 @@ export function Lightbox({
             disabled={index === 0}
             className="absolute left-3 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-xl text-white hover:bg-white/20 disabled:opacity-20"
             title="上一张（←）"
+            aria-label="上一张"
           >
-            <ChevronLeft size={22} />
+            <ChevronLeft size={22} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -142,8 +168,9 @@ export function Lightbox({
             disabled={index === images.length - 1}
             className="absolute right-3 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-xl text-white hover:bg-white/20 disabled:opacity-20"
             title="下一张（→）"
+            aria-label="下一张"
           >
-            <ChevronRight size={22} />
+            <ChevronRight size={22} aria-hidden="true" />
           </button>
           <div className="media-lightbox-count absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-black/60 px-3 py-1 text-xs tabular-nums text-white">
             {index + 1} / {images.length}

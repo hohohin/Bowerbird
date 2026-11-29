@@ -396,14 +396,16 @@ export function GenerationPanel({
             onClick={startEdit}
             className="flex h-6 w-6 items-center justify-center rounded text-muted hover:bg-panel2 hover:text-accent"
             title="重新编辑：生成新版本"
+            aria-label="重新编辑首轮"
           >
-            <Pencil size={13} />
+            <Pencil size={13} aria-hidden="true" />
           </button>
           <button
             type="button"
             onClick={retryFirstTurn}
             disabled={!!snapshot || !!firstIssue || !canRetryFirst || historicalCloudVideoFailure(activeJob.turns[0])}
             className="flex h-6 w-6 items-center justify-center rounded text-muted hover:bg-panel2 hover:text-accent disabled:opacity-40"
+            aria-label="重试首轮"
             title={
               snapshot
                 ? "请复用提示词后生成"
@@ -415,7 +417,7 @@ export function GenerationPanel({
                   : activeJob.turns[0]?.error ? "重试：在当前会话追加一轮" : "重试：首轮组稿原样重发，结果作为同一会话的新版本（←/→ 切换）"
             }
           >
-            <RotateCcw size={13} />
+            <RotateCcw size={13} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -428,8 +430,9 @@ export function GenerationPanel({
             }
             className="flex h-6 w-6 items-center justify-center rounded text-muted hover:bg-panel2 hover:text-accent"
             title="把编辑框原文 + 参考图载入创作板，可在其基础上编辑后重新生成"
+            aria-label="复用首轮到创作板"
           >
-            <Copy size={13} />
+            <Copy size={13} aria-hidden="true" />
           </button>
           {/* 「登记为用途」（preset）：功能未完成，随 PRESET_FEATURE_ENABLED 隐藏。 */}
           {PRESET_FEATURE_ENABLED && !snapshot && (
@@ -439,8 +442,9 @@ export function GenerationPanel({
               disabled={savingPreset || presetSaved}
               className="flex h-6 w-6 items-center justify-center rounded text-muted hover:bg-panel2 hover:text-accent disabled:opacity-40"
               title="把首轮编辑框原文登记为一个用途（之后可在创作板编辑/删除）"
+              aria-label="登记为用途"
             >
-              <Bookmark size={13} />
+              <Bookmark size={13} aria-hidden="true" />
             </button>
           )}
         </div>
@@ -465,13 +469,15 @@ export function GenerationPanel({
               保存
             </button>
             <button
+              type="button"
+              aria-label="取消新建用途"
               onClick={() => {
                 setSavingPreset(false);
                 setPresetName("");
               }}
               className="shrink-0 rounded bg-panel2 px-2 py-1 text-xs text-ink hover:bg-edge"
             >
-              ✕
+              <span aria-hidden="true">✕</span>
             </button>
           </div>
         )}
@@ -483,7 +489,8 @@ export function GenerationPanel({
   function turnActions(turn: GenTurn) {
     if (snapshot) return <button type="button" onClick={() => snapshot.onReuse(turn)}
       className="flex h-6 w-6 items-center justify-center rounded text-muted hover:bg-panel2 hover:text-accent"
-      title="把编辑框原文 + 参考图载入创作板，可在其基础上编辑后重新生成"><Copy size={13} /></button>;
+      aria-label="复用这一轮到创作板"
+      title="把编辑框原文 + 参考图载入创作板，可在其基础上编辑后重新生成"><Copy size={13} aria-hidden="true" /></button>;
     if (running || !activeJob?.sessionId) return undefined;
     const issue = retryAvailability(turn);
     return (
@@ -493,14 +500,16 @@ export function GenerationPanel({
           onClick={() => startTurnEdit(turn)}
           className="flex h-6 w-6 items-center justify-center rounded text-muted hover:bg-panel2 hover:text-accent"
           title="编辑这一轮并继续生成"
+          aria-label="编辑这一轮并继续生成"
         >
-          <Pencil size={13} />
+          <Pencil size={13} aria-hidden="true" />
         </button>
         <button
           type="button"
           onClick={() => retryTurn(turn)}
           disabled={!!issue || historicalCloudVideoFailure(turn)}
           className="flex h-6 w-6 items-center justify-center rounded text-muted hover:bg-panel2 hover:text-accent disabled:opacity-40"
+          aria-label="重试这一轮"
           title={
             issue
               ? issue.message
@@ -508,7 +517,7 @@ export function GenerationPanel({
               : "重试：这一轮的组稿原样重发（接在会话下方，原轮保留）"
           }
         >
-          <RotateCcw size={13} />
+          <RotateCcw size={13} aria-hidden="true" />
         </button>
       </div>
     );
@@ -589,7 +598,7 @@ export function GenerationPanel({
             {readOnly && <span className="rounded-full border border-edge px-2 py-0.5 text-[10px] text-muted">旧会话 · 只读</span>}
             {running && (
               <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-lime">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-lime" />
+                <span className="h-1.5 w-1.5 animate-pulse motion-reduce:animate-none rounded-full bg-lime" />
                 生成中
               </span>
             )}
@@ -1030,7 +1039,7 @@ function TurnView({
             <div className="space-y-2">
               {previewUrl && <img src={previewUrl} alt="本轮生成预览" draggable={false} className="mx-auto block max-h-[320px] w-auto max-w-full object-contain" />}
               <div className="flex items-center gap-2 text-xs text-muted">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-lime" />
+                <span className="h-1.5 w-1.5 animate-pulse motion-reduce:animate-none rounded-full bg-lime" />
                 <span role="status">{progressLabel}</span>{elapsedLabel ? ` · ${elapsedLabel}` : "…"}
               </div>
               {/* 流式过程日志（codex CLI 输出），生成期间实时滚动 */}

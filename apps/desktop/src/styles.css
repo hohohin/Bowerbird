@@ -395,6 +395,10 @@ html[data-theme="light"] [role="button"]:focus-visible {
   box-shadow: none;
 }
 
+.app-search input:focus-visible {
+  outline: 1px solid var(--bb-blue);
+}
+
 .app-search kbd {
   position: absolute;
   right: 12px;
@@ -1427,8 +1431,7 @@ html .generation-mode-button:focus-visible {
   fill: #d9ff52;
 }
 
-.caption-ring-sector:hover .caption-ring-sector-fill,
-.caption-ring-sector:focus-visible .caption-ring-sector-fill {
+.caption-ring-sector:hover .caption-ring-sector-fill {
   fill: rgb(72 104 255 / 24%);
   stroke: #4868ff;
 }
@@ -1445,6 +1448,11 @@ html .generation-mode-button:focus-visible {
 
 .caption-ring-sector.is-used .caption-ring-sector-label {
   fill: #969692;
+}
+
+.caption-ring-sector:focus-visible .caption-ring-sector-fill {
+  stroke: var(--bb-blue);
+  stroke-width: 2px;
 }
 
 /* 环心说明胶囊：主行「挑选你需要的维度」+ 小字关闭手势（原顶部悬浮胶囊移入环心）。
@@ -1588,17 +1596,9 @@ html .generation-mode-button:focus-visible {
     transition-duration: 0.01ms !important;
   }
 
-  /* 豁免：会话 ↔ 底部编辑坞的视图切换（gen-view-in/out、gen-dock-in）是功能性方向提示
-     （谁离场、谁登场），180–220ms 短淡入淡出，不受系统动画关闭影响。Windows 关闭
-     「动画效果」时 WebView2 报 reduce，若一并压到 0.01ms 用户只会看到硬切。
-     类选择器 + !important 才能反超上方通配符 !important。 */
-  .gen-view-in,
-  .gen-view-out {
-    animation-duration: 180ms !important;
-  }
-
-  .gen-dock-in {
-    animation-duration: 220ms !important;
+  .canvas-board-toolbar .canvas-save-state.is-visible svg,
+  .canvas-node.is-folder-target::after {
+    animation: none !important;
   }
 }
 
@@ -3192,6 +3192,10 @@ html[data-theme="light"] .app-form-input:focus {
 .canvas-session-project-select {
   color: var(--bb-ink-soft);
   outline: none;
+}
+
+.canvas-session-project-select:focus-visible {
+  outline: 1px solid var(--bb-blue);
 }
 
 .canvas-source-header {

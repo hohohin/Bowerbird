@@ -518,8 +518,7 @@ function FolderRow({ folder, onOpen, panelOpen = false }: { folder: Folder; onOp
     );
   }
 
-  // hover 或 当前行 才露出操作（否则当前选中夹的操作永远够不着）。
-  const actionCls = active ? "opacity-100" : "opacity-0 group-hover:opacity-100";
+  const actionCls = active ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100";
 
   return (
     <div
@@ -556,7 +555,7 @@ function FolderRow({ folder, onOpen, panelOpen = false }: { folder: Folder; onOp
         if (useStore.getState().currentFolderId === folder.id) return;
         api.moveAssetsToFolder(ids, folder.id).then(
           () => useStore.getState().clearSelect(),
-          (err) => console.error("move failed", err)
+          (error) => notifyError(error, "添加到文件夹失败")
         );
       }}
     >

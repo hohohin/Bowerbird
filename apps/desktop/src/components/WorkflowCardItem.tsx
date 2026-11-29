@@ -653,7 +653,7 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
             ...(value > (current.triggerCount ?? 0) ? { completionSeen: completionSnapshot(current) } : {}) }, false);
         }} />}
       {node.kind === "visual-profile" && <>
-        {!node.profileId && <p className="workflow-hint">提炼 2 积分 · 图片分析另用账号额度 · 保存后继续</p>}
+        {!node.profileId && <p className="workflow-hint">提炼 2 Bcoin · 图片分析另用账号额度 · 保存后继续</p>}
         {node.outputs["visual-profile"] && <p className="workflow-profile-summary">v{node.outputs["visual-profile"].version} · {node.outputs["visual-profile"].summary}</p>}
         {profileId && <button className="workflow-detail" onClick={() => handle((async () => {
           const profile = await api.visualProfileGet(profileId); state.openVisualProfile({ id: profile.folderId, name: profile.name, profileId });
@@ -716,7 +716,7 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
           {continueWorkflow && <button aria-label="继续工作流" onClick={() => handle(controller.continue(activeWorkflow.id))}><Play size={13} />继续</button>}
           {node.kind !== "agent" && !manualStop && <button disabled={stopping || !!step?.comfyStopping} aria-label="停止工作流" title={node.kind === "comfy-video" ? "取消排队或中断本次生成" : "停止工作流"} onClick={() => handle(controller.stop(activeWorkflow.id))}><Square size={12} /></button>}
         </> : node.kind !== "agent" && node.kind !== "trigger" && <>
-          {(localVideo || localImage) && <label className="workflow-video-auto-optimize" title="运行前通过 Cloud DSH 优化一次提示词，可能消耗 Bowerbird 积分。" onPointerDown={event => event.stopPropagation()}>
+          {(localVideo || localImage) && <label className="workflow-video-auto-optimize" title="运行前通过 Cloud DSH 优化一次提示词，可能消耗 Bcoin。" onPointerDown={event => event.stopPropagation()}>
             <input type="checkbox" aria-label="自动优化提示词" checked={h3AutoOptimize} disabled={busy || savingH3Preference} onChange={event => {
               setSavingH3Preference(true);
               void useStore.getState().updateSettings({ h3_auto_optimize_prompt: event.target.checked })

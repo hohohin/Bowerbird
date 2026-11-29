@@ -26,8 +26,8 @@ export function CodexModelSelect({ value, onChange, catalog, disabled, allowServ
   const modelValue = value.model ?? (serviceDefault ? "" : model?.model) ?? "";
   const effortValue = value.reasoningEffort ?? (modelValue ? model?.defaultReasoningEffort : "") ?? "";
   const modelLabel = modelValue ? model?.displayName || modelValue : serviceDefault ? serviceDefaultLabel : loading ? "读取模型…" : "无可用模型";
-  // DSH uses "off" in saved options and requests. DeepSeek calls this setting "none".
-  const effortName = (effort: string) => codex ? effortLabels[effort] ?? effort : effort === "off" ? "none" : effort;
+  // DSH 的「无推理」在保存和请求时仍使用 off。
+  const effortName = (effort: string) => effortLabels[!codex && effort === "off" ? "none" : effort] ?? effort;
   const effortLabel = effortValue ? effortName(effortValue) : serviceDefault && !modelValue ? serviceDefaultLabel : loading ? "读取中…" : "无可选强度";
   return <div className="chat-codex-options" aria-busy={loading}>
     <TacticalSelect aria-label={name + " 模型"} title={compact ? `${name} 模型 · ${modelLabel}` : name + " 模型"} aria-description={compact ? modelLabel : undefined}

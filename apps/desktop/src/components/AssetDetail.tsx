@@ -675,12 +675,9 @@ export function AssetDetail({ onExploreSource = (url) => { void open(url); }, se
           返回
         </button>
         <div className="min-w-0">
-          <div className="truncate text-sm font-medium text-ink">
+          <div className="truncate text-sm font-medium text-ink" title={asset.name}>
             {asset.name}
             {asset.ext ? `.${asset.ext}` : ""}
-          </div>
-          <div className="mt-0.5 text-[10px] uppercase tracking-[0.16em] text-muted">
-            Asset workspace
           </div>
         </div>
         <button
@@ -770,23 +767,27 @@ export function AssetDetail({ onExploreSource = (url) => { void open(url); }, se
           {detailGroup.length > 1 && groupPos >= 0 && (
             <div className="flex shrink-0 items-center justify-center gap-2 border-t border-edge bg-panel py-1.5 text-muted">
               <button
+                type="button"
                 onClick={() => openDetail(detailGroup[groupPos - 1].id)}
                 disabled={groupPos === 0}
                 className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-panel2 hover:text-ink disabled:opacity-30"
                 title="上一张过程图（←）"
+                aria-label="上一张过程图"
               >
-                <ChevronLeft size={15} />
+                <ChevronLeft size={15} aria-hidden="true" />
               </button>
               <span className="min-w-[3rem] text-center tabular-nums text-xs">
                 {groupPos + 1} / {detailGroup.length}
               </span>
               <button
+                type="button"
                 onClick={() => openDetail(detailGroup[groupPos + 1].id)}
                 disabled={groupPos === detailGroup.length - 1}
                 className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-panel2 hover:text-ink disabled:opacity-30"
                 title="下一张过程图（→）"
+                aria-label="下一张过程图"
               >
-                <ChevronRight size={15} />
+                <ChevronRight size={15} aria-hidden="true" />
               </button>
             </div>
           )}
@@ -794,10 +795,7 @@ export function AssetDetail({ onExploreSource = (url) => { void open(url); }, se
 
         <aside className="asset-detail-panel">
           {(!panelOnly || COLLECTIONS_FEATURE_ENABLED) && <div className="asset-detail-panel-header">
-            {!panelOnly && <div>
-              <div className="panel-kicker">Asset intelligence</div>
-              <div className="mt-1 text-sm font-semibold text-ink">素材洞察</div>
-            </div>}
+            {!panelOnly && <div className="text-sm font-semibold text-ink">素材洞察</div>}
             {!panelOnly && <div className="asset-detail-tabs" role="tablist" aria-label="详情内容">
               <button
                 type="button"
@@ -833,11 +831,13 @@ export function AssetDetail({ onExploreSource = (url) => { void open(url); }, se
               <div className="flex items-center justify-between">
                 <div className="font-medium uppercase tracking-wide text-accent">收藏到</div>
                 <button
+                  type="button"
                   onClick={() => setCollectionPanelOpen(false)}
                   className="text-muted hover:text-ink"
                   title="关闭"
+                  aria-label="关闭收藏面板"
                 >
-                  <X size={13} />
+                  <X size={13} aria-hidden="true" />
                 </button>
               </div>
 
@@ -852,12 +852,14 @@ export function AssetDetail({ onExploreSource = (url) => { void open(url); }, se
                     >
                       ★ {c.name}
                       <button
+                        type="button"
                         onClick={() => removeFromCollection(c.id)}
                         disabled={collectionBusy}
                         className="text-[10px] opacity-60 hover:opacity-100 disabled:opacity-30"
                         title="从该收藏夹移除"
+                        aria-label={`从收藏夹「${c.name}」移除`}
                       >
-                        ✕
+                        <span aria-hidden="true">✕</span>
                       </button>
                     </span>
                   ))
