@@ -50,7 +50,7 @@ import { userErrorMessage } from "../lib/userError";
 import { DEFAULT_VIDEO_OPTIONS, isVideoPath, resolveVideoOptions } from "../lib/videoGeneration";
 import { workflowDiagnosticReport } from "../lib/workflowDiagnostics";
 import { removeWorkflowNodes } from "../lib/workflowRemoval";
-import { workflowTriggerMode } from "../lib/workflowTriggerSchedule";
+import { activeTriggerSchedule, workflowTriggerMode } from "../lib/workflowTriggerSchedule";
 import { videoFrameInputValues } from "../lib/workflowVideoFrames";
 import { useStore } from "../store";
 import type { AutomaticGesture, Connection, DisconnectTarget, H3RunChoice } from "./CanvasWorkflowLayer";
@@ -240,6 +240,7 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
     ? (node.loopStartItem ?? 1) > loopItems.length
     : node.loopMode !== "count" && !node.inputs[node.loopMode === "rows" ? "text" : "image"]?.length);
   const triggerMode = workflowTriggerMode(node);
+  const triggerBodyDrag = node.kind === "trigger" && triggerMode !== "manual";
   const inputPorts = node.kind === "trigger" && triggerMode !== "completion" ? [] : workflowInputs(node), outputPorts = workflowOutputs(node);
   const visibleInputs = node.kind === "comfy-video" ? generationInputNode(node).inputs : node.kind === "trigger" && triggerMode !== "completion" ? {} : node.inputs;
   const localVideo = node.kind === "comfy-video";
@@ -415,6 +416,8 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
     ? starting ? () => controller.cancelStarting(node.id) : activeWorkflow ? () => handle(controller.stop(activeWorkflow.id)) : undefined
     : undefined;
   const triggerFailure = node.kind === "trigger" && !failure && step?.status === "failed" && !!step.error;
+  const scheduleStatus = activeTriggerSchedule(node)?.status;
+  const scheduleFailure = scheduleStatus === "failed" || scheduleStatus === "missed";
   const footerStatus = statusText ?? (imageRunning ? <GenerationJobProgress jobId={imageActivity.jobId} />
     : workflowExecuting && (!step || step.status === "pending") ? "准备运行"
       : agentChat ? localChatStatusLabel(agentChat.status, agentChat.turnCount)
@@ -438,7 +441,7 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
   return <article key={node.id} data-canvas-node={peek ? undefined : ""} data-workflow-card={node.id} data-workflow-peek={peek ? "" : undefined}
     data-workflow-peek-anchor={peek?.anchorId} data-workflow-pinned={pinned ? "" : undefined}
     data-h3-card={h3 || undefined} data-trigger-mode={node.kind === "trigger" ? triggerMode : undefined}
-    ref={peek ? undefined : workflowCardRef(node.id)} aria-busy={running} className={`workflow-card ${running ? "canvas-card-running" : imageFailure || failure && !failure.dismissed || triggerFailure ? "canvas-card-error" : ""} is-${node.kind} ${localVideo ? "is-generation" : ""} ${selected ? "is-selected" : ""} ${armed ? "is-key-target" : ""}`}
+    ref={peek ? undefined : workflowCardRef(node.id)} aria-busy={running} className={`workflow-card ${running ? "canvas-card-running" : ""} ${scheduleFailure || !running && (imageFailure || failure && !failure.dismissed || triggerFailure) ? "canvas-card-error" : ""} is-${node.kind} ${localVideo ? "is-generation" : ""} ${selected ? "is-selected" : ""} ${armed ? "is-key-target" : ""}`}
     style={{ left: displayed.x, top: displayed.y, width: workflowCardWidth(node), minHeight: height,
       ...(node.kind === "trigger" ? { "--trigger-body-center": `${WORKFLOW_TRIGGER_GEOMETRY[triggerMode].portOffset}px` } : {}) }}
     onPointerEnter={peek ? () => onPeekInteraction?.("enter") : undefined}
@@ -564,7 +567,18 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
           } else patch(node.id, { generation: { ...node.generation, media } });
         }}>{media === "image" ? <Images size={13} aria-hidden="true" /> : <Clapperboard size={13} aria-hidden="true" />}{selected && <span>{media === "image" ? "图片" : "视频"}</span>}</button>)}
     </div>}
-    <div className="workflow-card-body">
+    <div className="workflow-card-body"
+      onMouseEnter={triggerBodyDrag ? event => { if (!event.buttons) showProgress(node.id, event.currentTarget, true); } : undefined}
+      onMouseLeave={triggerBodyDrag ? () => setKeyHover(null) : undefined}
+      onPointerDown={triggerBodyDrag ? event => {
+        const target = event.target as Element;
+        if (creating || peek || !target.closest(".workflow-trigger-watch,.workflow-trigger-fuse")
+          || target.closest("button,input,select,.drag-wheel-drum,.workflow-trigger-mode,.workflow-bindings,.workflow-port,.canvas-card-name")) return;
+        onDragStart(event, node);
+      } : undefined}
+      onPointerMove={triggerBodyDrag ? onDragMove : undefined}
+      onPointerUp={triggerBodyDrag ? event => onDragEnd(event) : undefined}
+      onPointerCancel={triggerBodyDrag ? event => onDragEnd(event, true) : undefined}>
       {node.kind === "director3d" && <span>工作台已下架</span>}
       {node.templateInstance && <section className="workflow-template-instance" aria-label="子流程接口">
         <p>模板 v{node.templateInstance.template.revision} · {node.templateInstance.nodeIds.length - 1} 个步骤</p>
@@ -649,6 +663,7 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
         onCountChange={value => {
           if (!Number.isInteger(value) || value < 0 || value > 9999) return;
           const current = currentNode();
+          if (value === (current.triggerCount ?? 0)) return;
           patch(node.id, { triggerCount: value,
             ...(value > (current.triggerCount ?? 0) ? { completionSeen: completionSnapshot(current) } : {}) }, false);
         }} />}

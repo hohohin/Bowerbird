@@ -105,14 +105,49 @@ try {
       const { default: { createRoot } } = await import('/.tmp/workflow-schedule/vite/deps/react-dom_client.js');
       const host = document.createElement('div'); document.body.append(host); const root = createRoot(host);
       const projects = window.store.getState().projects;
-      window.store.setState({ projects: [...projects, { id: 'background', archived_at: null }, { id: 'removed', archived_at: null }, { id: 'archived', archived_at: 1 }] });
-      root.render(React.createElement(WorkflowScheduleCoordinator));
+      const backgroundProject = { id: 'background', name: 'original', archived_at: null };
+      const removedProject = { id: 'removed', archived_at: null };
+      const archivedProject = { id: 'archived', archived_at: 1 };
+      const emptyProject = { id: 'empty-schedule', archived_at: null };
+      const pendingProject = { id: 'pending-schedule', archived_at: null };
       const observer = canvasWorkflowController('background');
       const removedObserver = canvasWorkflowController('removed');
-      controllers.push(observer, removedObserver);
-      await until(() => observer.ready && removedObserver.ready);
-      window.store.setState({ projects: [...projects, { id: 'background', archived_at: null }, { id: 'archived', archived_at: 1 }] });
-      await until(() => !removedObserver.triggerScheduler.enabled);
+      const pendingObserver = canvasWorkflowController(pendingProject.id);
+      controllers.push(observer, removedObserver, pendingObserver);
+      const timerChanges = [];
+      const setTimers = observer.setTriggerTimersEnabled.bind(observer);
+      observer.setTriggerTimersEnabled = enabled => { timerChanges.push(enabled); setTimers(enabled); };
+      const requests = new Map();
+      const workflowGet = api.canvasWorkflowGet;
+      let resolvePending;
+      api.canvasWorkflowGet = async projectId => {
+        requests.set(projectId, (requests.get(projectId) ?? 0) + 1);
+        if (projectId === pendingProject.id && requests.get(projectId) === 1) {
+          return new Promise(resolve => { resolvePending = resolve; });
+        }
+        return workflowGet(projectId);
+      };
+      window.store.setState({ projects: [...projects, backgroundProject, removedProject, archivedProject, emptyProject, pendingProject] });
+      root.render(React.createElement(WorkflowScheduleCoordinator));
+      await until(() => observer.ready && removedObserver.ready && resolvePending && requests.has(emptyProject.id));
+      // Reorder and rename while the first probe for another project is unfinished.
+      const renamedProject = { ...backgroundProject, name: 'renamed' };
+      window.store.setState({ projects: [emptyProject, pendingProject, archivedProject, removedProject, renamedProject, ...projects] });
+      const settleEffects = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await settleEffects();
+      check(requests.get(emptyProject.id) === 1 && requests.get(pendingProject.id) === 1 && timerChanges.join() === 'true',
+        'metadata and order changes keep existing timers and probes in place');
+      window.store.setState({ projects: [...projects, renamedProject, archivedProject, emptyProject, { ...pendingProject, archived_at: 1 }] });
+      await until(() => !removedObserver.triggerScheduler.enabled && !pendingObserver.triggerScheduler.enabled);
+      const addedProject = { id: 'added-schedule', archived_at: null };
+      window.store.setState({ projects: [...projects, renamedProject, archivedProject, emptyProject, pendingProject, addedProject] });
+      await until(() => requests.get(pendingProject.id) === 2 && requests.get(addedProject.id) === 1);
+      resolvePending({ revision: background.revision, document: background.document });
+      await settleEffects();
+      check(requests.get(pendingProject.id) === 2 && !pendingObserver.ready && pendingObserver.triggerScheduler.enabled,
+        'an archived probe cannot load the project after it becomes active again');
+      check(!requests.has(archivedProject.id) && requests.get(emptyProject.id) === 1 && timerChanges.join() === 'true',
+        'adding, removing and archiving other projects is a delta');
       now += 60000;
       document.dispatchEvent(new Event('visibilitychange'));
       // Exercise the real timeout with the canvas still displaying project p.
@@ -142,6 +177,9 @@ try {
       deny = false;
       window.__TAURI_INTERNALS__.invoke = bridge;
       root.unmount(); host.remove(); window.store.setState({ projects });
+      api.canvasWorkflowGet = workflowGet;
+      observer.setTriggerTimersEnabled = setTimers;
+      check(timerChanges.join() === 'true,false' && !pendingObserver.triggerScheduler.enabled, 'unmount disables remaining active registrations');
 
       const ui = await make('p');
       Date.now = originalNow;
@@ -241,6 +279,55 @@ try {
     assert.ok(box);
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   };
+  const savedPosition = () => page.evaluate(() => {
+    const { x, y } = JSON.parse(sessionStorage.getItem('workflow-p')).document.nodes.find(node => node.id === 'timer');
+    return { x, y };
+  });
+  const assertCapsuleDrag = async capsule => {
+    const box = await capsule.boundingBox();
+    assert.ok(box);
+    const x = box.x + box.width * 0.26, y = box.y + box.height - 4;
+    assert.ok(await capsule.evaluate((shell, point) => document.elementFromPoint(point.x, point.y) === shell, { x, y }),
+      'exercise the empty visible capsule, outside its controls');
+    assert.equal(await capsule.evaluate(shell => getComputedStyle(shell).cursor), 'grab');
+    assert.equal(await capsule.evaluate(shell => getComputedStyle(shell).touchAction), 'none');
+    await page.mouse.move(5, 5);
+    await page.mouse.move(x, y);
+    await page.locator('#workflow-progress').waitFor();
+    for (const name of ['复制卡片', '删除卡片']) {
+      assert.equal(await trigger.getByRole('button', { name, exact: true }).evaluate(button => getComputedStyle(button).opacity), '1');
+    }
+    if ((await trigger.getAttribute('class')).includes('is-selected')) {
+      await page.keyboard.down('Control');
+      try { await page.mouse.click(x, y); } finally { await page.keyboard.up('Control'); }
+      assert.doesNotMatch(await trigger.getAttribute('class'), /is-selected/, 'capsule Ctrl+click toggles only once');
+    }
+    await page.mouse.click(x, y);
+    assert.match(await trigger.getAttribute('class'), /is-selected/, 'capsule click selects the trigger');
+    const before = await savedPosition();
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    assert.equal(await capsule.evaluate(shell => getComputedStyle(shell).cursor), 'grabbing');
+    await page.mouse.move(x + 35, y + 25, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForFunction(({ x, y }) => {
+      const node = JSON.parse(sessionStorage.getItem('workflow-p')).document.nodes.find(node => node.id === 'timer');
+      return node.x > x + 5 && node.y > y + 5;
+    }, before);
+    const moved = await capsule.boundingBox();
+    assert.ok(moved.x > box.x + 5 && moved.y > box.y + 5, 'visible capsule follows the persisted movement');
+    await page.evaluate(async position => {
+      const c = window.scheduleController;
+      await c.edit(c.document.nodes.map(node => node.id === 'timer' ? { ...node, ...position } : node));
+    }, before);
+  };
+  const setDownstreamConnected = connected => page.evaluate(async connected => {
+    const c = window.scheduleController;
+    await c.edit(c.document.nodes.map(node => node.id === 'child' ? {
+      ...node, inputs: { ...node.inputs, signal: connected ? [{ nodeId: 'timer', portId: 'signal' }] : [] },
+    } : node));
+  }, connected);
+  const connectionHint = trigger.locator('.workflow-trigger-wiring-hint');
   const assertWire = async (wire, side) => {
     const aligned = await wire.evaluate((path, side) => {
       const point = path.getPointAtLength(side === 'input' ? path.getTotalLength() : 0).matrixTransform(path.getScreenCTM());
@@ -335,6 +422,11 @@ try {
   await trigger.getByLabel('剩余触发次数').waitFor();
   assert.equal(await trigger.getByRole('button', { name: '触发下游', exact: true }).count(), 0);
   assert.equal(await schedule.count(), 0);
+  await trigger.getByText('待连接上游', { exact: true }).waitFor();
+  await setDownstreamConnected(false);
+  await trigger.getByText('待连接上游和下游', { exact: true }).waitFor();
+  await setDownstreamConnected(true);
+  await assertCapsuleDrag(trigger.locator('.workflow-trigger-fuse'));
   await screenshot('completion-dark');
   const ports = await trigger.evaluate(card => {
     const rect = card.getBoundingClientRect();
@@ -359,6 +451,7 @@ try {
   });
   assert.deepEqual(completionCalls, { calls: 2, count: 0 }, 'upstream success triggers downstream once in completion mode');
   await trigger.locator('.workflow-trigger-fuse.is-depleted').waitFor();
+  await connectionHint.waitFor({ state: 'detached' });
   await assertWire(page.locator('path[data-workflow-target="timer"]'), 'input');
   await assertWire(outputWire, 'output');
   await trigger.getByRole('button', { name: '增加触发次数' }).click();
@@ -394,6 +487,13 @@ try {
   assert.equal(await wheel('分钟').innerText(), '10');
   await assertWire(outputWire, 'output');
 
+  await setDownstreamConnected(false);
+  await trigger.getByText('待连接下游', { exact: true }).waitFor();
+  await setDownstreamConnected(true);
+  await connectionHint.waitFor({ state: 'detached' });
+  await assertCapsuleDrag(trigger.locator('.workflow-trigger-watch'));
+  await assertWire(outputWire, 'output');
+  const dailyPosition = await savedPosition();
   const dailyFrame = await trigger.locator('.workflow-trigger-watch').boundingBox();
   const dailyPort = await point(port('output'));
   const hour = await point(wheel('小时'));
@@ -461,6 +561,7 @@ try {
   await schedule.getByRole('switch', { name: '开启定时' }).click();
   await schedule.getByText('待触发', { exact: true }).waitFor();
   assert.equal((await getAppointment()).dailyAt, '21:12');
+  assert.deepEqual(await savedPosition(), dailyPosition, 'wheels and switches do not start a card drag');
   const zoomTo = async zoom => {
     const current = await trigger.evaluate(card => card.getBoundingClientRect().width / card.offsetWidth);
     await wheel('小时').hover();
@@ -484,7 +585,26 @@ try {
 
   await selectMode('一次定时');
   assert.equal(await getAppointment(), undefined);
+  await assertCapsuleDrag(trigger.locator('.workflow-trigger-watch'));
   await assertWire(outputWire, 'output');
+  await drag(wheel('小时'), 80);
+  await schedule.getByRole('alert').filter({ hasText: '请选择未来的日期和时间' }).waitFor();
+  assert.equal(await wheel('小时').innerText(), '09', 'past hour remains in the unarmed draft');
+  await schedule.getByRole('switch', { name: '开启定时' }).click();
+  assert.equal(await getAppointment(), undefined, 'enabling a user-edited invalid draft does not replace it');
+  assert.equal(await wheel('小时').innerText(), '09');
+  await drag(wheel('日'), -20);
+  await schedule.getByText('待触发', { exact: true }).waitFor();
+  assert.equal((await getAppointment()).at, new Date(2030, 0, 3, 9, 10).getTime(), 'choosing tomorrow arms the retained hour');
+  await selectMode('手动点击');
+  await selectMode('一次定时');
+  await page.clock.setFixedTime(new Date(2030, 0, 2, 14, 10));
+  await schedule.getByRole('switch', { name: '开启定时' }).click();
+  await schedule.getByText('待触发', { exact: true }).waitFor();
+  assert.equal((await getAppointment()).at, new Date(2030, 0, 2, 15, 10).getTime(), 'an untouched expired default refreshes at activation');
+  await page.clock.setFixedTime(new Date(2030, 0, 2, 12, 10));
+  await selectMode('手动点击');
+  await selectMode('一次定时');
   await schedule.getByRole('switch', { name: '开启定时' }).click();
   await schedule.getByText('待触发', { exact: true }).waitFor();
   const previousOnce = await getAppointment();
@@ -533,5 +653,36 @@ try {
   await screenshot('completion-light');
   await selectMode('一次定时');
   await screenshot('once-light');
-  console.log('PASS four trigger modes, slate take/link and stable wiring, five-row drag and keyboard controls, local calendar validation, switches, copy, both themes and scheduler recovery');
+  for (const [status, label] of [['failed', '启动失败'], ['missed', '已错过']]) {
+    await page.evaluate(async status => {
+      const c = window.scheduleController;
+      await c.edit(c.document.nodes.map(node => node.id === 'timer' ? {
+        ...node, triggerSchedule: { id: status, status, at: new Date(2030, 0, 2, 15, 0).getTime() },
+      } : node));
+    }, status);
+    await schedule.getByText(label, { exact: true }).waitFor();
+    assert.match(await trigger.getAttribute('class'), /canvas-card-error/);
+    for (const theme of ['dark', 'light']) {
+      await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme);
+      const visual = await schedule.evaluate(element => {
+        const status = element.querySelector('.workflow-schedule-status');
+        const icon = element.querySelector('.trigger-watch-icon');
+        const watch = element.querySelector('.workflow-trigger-watch');
+        return { text: getComputedStyle(status).color, icon: getComputedStyle(icon).color, border: getComputedStyle(watch).borderTopColor };
+      });
+      assert.equal(visual.text, visual.icon);
+      assert.equal(visual.text, visual.border);
+      await screenshot(`${status}-${theme}`);
+    }
+  }
+  await selectMode('手动点击');
+  const timezone = await page.context().newCDPSession(page);
+  await timezone.send('Emulation.setTimezoneOverride', { timezoneId: 'America/New_York' });
+  await page.clock.setFixedTime(new Date('2030-11-03T03:30:00Z'));
+  await selectMode('一次定时');
+  await page.clock.setFixedTime(new Date('2030-11-03T05:30:00Z'));
+  await schedule.getByRole('switch', { name: '开启定时' }).click();
+  await schedule.getByText('待触发', { exact: true }).waitFor();
+  assert.equal((await getAppointment()).at, Date.parse('2030-11-03T06:30:00Z'), 'refresh chooses the future instance of the repeated local hour');
+  console.log('PASS four trigger modes, slate take/link and stable wiring, capsule drag, five-row wheels, local calendar validation, switches, copy, both themes and scheduler recovery');
 } finally { await browser.close(); await server.close(); }

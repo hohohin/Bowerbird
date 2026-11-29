@@ -7,6 +7,7 @@ type Schedule = WorkflowNode["triggerSchedule"];
 type DateFields = { year: number; month: number; day: number; hour: number; minute: number };
 
 const stepPixels = 20;
+const hourMs = 60 * 60_000;
 const drumRows = [-2, -1, 0, 1, 2];
 const localTimeHint = "按本机时间执行，需保持应用运行";
 const scheduleStatuses = { armed: "待触发", fired: "已触发", missed: "已错过", failed: "启动失败" };
@@ -138,7 +139,8 @@ function DragWheelDrum({ label, value, min, max, digits = 2, disabled, onCommit 
 export function WorkflowTriggerSchedule({ schedule, mode, disabled, onChange }: {
   schedule: Schedule; mode: "daily" | "once"; disabled: boolean; onChange: (schedule: Schedule) => void;
 }) {
-  const [draft, setDraft] = useState(() => readDateFields(Date.now() + 60 * 60_000));
+  const [draft, setDraft] = useState(() => readDateFields(Date.now() + hourMs));
+  const editedDraft = useRef(false);
   const [error, setError] = useState("");
   const daily = mode === "daily";
   const values = schedule ? readDateFields(schedule.at, schedule.dailyAt) : draft;
@@ -148,10 +150,9 @@ export function WorkflowTriggerSchedule({ schedule, mode, disabled, onChange }: 
   const armed = schedule?.status === "armed";
   const ModeIcon = TRIGGER_MODES.find(entry => entry.id === mode)!.icon;
 
-  function arm(next: DateFields) {
-    const now = Date.now();
+  function arm(next: DateFields, now = Date.now(), onceAt = localDate(next).getTime()) {
     const time = `${pad(next.hour)}:${pad(next.minute)}`;
-    const at = daily ? nextDailyTrigger(time, now) : localDate(next).getTime();
+    const at = daily ? nextDailyTrigger(time, now) : onceAt;
     if (!Number.isFinite(at) || at <= now) {
       setError("请选择未来的日期和时间");
       return;
@@ -163,6 +164,10 @@ export function WorkflowTriggerSchedule({ schedule, mode, disabled, onChange }: 
   function change(field: keyof DateFields, value: number) {
     const next = { ...values, [field]: value };
     if (field === "month" || field === "year") next.day = Math.min(next.day, monthLength(next.year, next.month));
+    if (!daily && !schedule) {
+      editedDraft.current = true;
+      setDraft(next);
+    }
     arm(next);
   }
 
@@ -189,7 +194,17 @@ export function WorkflowTriggerSchedule({ schedule, mode, disabled, onChange }: 
       </div>
       <button type="button" role="switch" className="trigger-watch-switch" aria-checked={armed} aria-label={armed ? "取消定时" : "开启定时"}
         disabled={disabled} onPointerDown={event => event.stopPropagation()} onClick={() => {
-          if (!armed) { arm(values); return; }
+          if (!armed) {
+            const now = Date.now();
+            const staleDefault = !daily && !schedule && !editedDraft.current && date.getTime() <= now;
+            if (staleDefault) {
+              // Keep the exact future instant when the local clock repeats an hour.
+              const at = Math.floor((now + hourMs) / 60_000) * 60_000;
+              arm(readDateFields(at), now, at);
+            } else arm(values, now);
+            return;
+          }
+          editedDraft.current = true;
           setDraft(values);
           setError("");
           onChange(undefined);

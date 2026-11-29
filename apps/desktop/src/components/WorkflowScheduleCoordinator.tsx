@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { listen, emit } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { notifyError } from "../lib/notify";
@@ -11,6 +11,10 @@ import type { CodexChunk } from "../lib/types";
 /** Restore appointments independently of the currently open canvas. */
 export function WorkflowScheduleCoordinator() {
   const projects = useStore(state => state.projects);
+  const activeProjectKey = useMemo(() => JSON.stringify(projects
+    .filter(project => project.archived_at == null && !project.provisional)
+    .map(project => project.id).sort()), [projects]);
+  const registrations = useRef(new Map<string, { controller: ReturnType<typeof canvasWorkflowController> }>());
   const activeCanvasProject = useStore(state => state.projectRoutePending ? null : state.activeProjectId);
   useEffect(() => { setActiveWorkflowCanvas(activeCanvasProject); }, [activeCanvasProject]);
   useEffect(() => {
@@ -57,16 +61,36 @@ export function WorkflowScheduleCoordinator() {
     };
   }, []);
   useEffect(() => {
-    let cancelled = false;
-    const active = projects.filter(project => project.archived_at == null && !project.provisional);
-    for (const project of active) {
-      const controller = canvasWorkflowController(project.id);
-      controller.setTriggerTimersEnabled(true);
-      if (!controller.ready) void api.canvasWorkflowGet(project.id).then(snapshot => {
-        if (!cancelled && snapshot.document.nodes.some(node => activeTriggerSchedule(node)?.status === "armed")) return controller.load();
-      }).catch(error => console.warn("读取工作流定时设置失败", error));
+    const active = registrations.current;
+    return () => {
+      for (const { controller } of active.values()) controller.setTriggerTimersEnabled(false);
+      active.clear();
+    };
+  }, []);
+  useEffect(() => {
+    const active = registrations.current;
+    const nextIds = new Set<string>(JSON.parse(activeProjectKey));
+    for (const [id, { controller }] of active) {
+      if (nextIds.has(id)) continue;
+      active.delete(id);
+      controller.setTriggerTimersEnabled(false);
     }
-    return () => { cancelled = true; active.forEach(project => canvasWorkflowController(project.id).setTriggerTimersEnabled(false)); };
-  }, [projects]);
+    for (const id of nextIds) {
+      if (active.has(id)) continue;
+      const controller = canvasWorkflowController(id);
+      const registration = { controller };
+      active.set(id, registration);
+      controller.setTriggerTimersEnabled(true);
+      // Defer the probe so a StrictMode mount replay drops the first registration.
+      void Promise.resolve().then(async () => {
+        if (active.get(id) !== registration || controller.ready) return;
+        const snapshot = await api.canvasWorkflowGet(id);
+        if (active.get(id) === registration && !controller.ready
+          && snapshot.document.nodes.some(node => activeTriggerSchedule(node)?.status === "armed")) await controller.load();
+      }).catch(error => {
+        if (active.get(id) === registration) console.warn("读取工作流定时设置失败", error);
+      });
+    }
+  }, [activeProjectKey]);
   return null;
 }

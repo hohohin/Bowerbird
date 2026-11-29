@@ -50,7 +50,8 @@ try {
     const save = api.canvasWorkflowSave;
     api.canvasWorkflowSave = async (...args) => { window.checkpoints.push(structuredClone(args[2])); return save(...args); };
     const base = window.snapshot().nodes.find(node => node.id === 'old');
-    await api.projectCanvasNodeCreate({ ...base, id: 'ordinary-painting', x: 450, y: 180, kind: 'prompt', assetId: null, role: null,
+    // This saved session has a fixed position, independent of new-session layout.
+    await api.projectCanvasNodeCreate({ ...base, id: 'ordinary-painting', x: 450, y: 180, positionLocked: true, kind: 'prompt', assetId: null, role: null,
       payloadJson: JSON.stringify({ schema_version: 1, job_id: 'ordinary-job', turn_key: 'first', status: 'running', text: '普通创作框绘画' }) });
     const trigger = { ...newWorkflowNode('trigger', 1000, 180, ''), id: 'repeat', triggerCount: 2 };
     const target = { ...newWorkflowNode('instruction', 1000, 500, 'codex'), id: 'target', action: 'reuse', inputs: { image: [{ assetId: 'existing' }], signal: [{ nodeId: 'repeat', portId: 'signal' }] } };
@@ -65,7 +66,7 @@ try {
       const existing = window.snapshot().nodes.find(node => node.id === id);
       const payloadJson = JSON.stringify({ schema_version: 1, job_id: jobId, turn_key: id === 'ordinary-painting' ? 'first' : id, status, text: '普通绘画' });
       if (existing) await api.projectCanvasNoteUpdate(id, payloadJson);
-      else await api.projectCanvasNodeCreate({ ...base, id, x: 450, y: 180, kind: 'prompt', assetId: null, role: null, payloadJson });
+      else await api.projectCanvasNodeCreate({ ...base, id, x: 450, y: 180, positionLocked: true, kind: 'prompt', assetId: null, role: null, payloadJson });
       if (output && !window.snapshot().nodes.some(node => node.id === `result-${id}`)) await api.projectCanvasNodeCreate({ ...base,
         id: `result-${id}`, role: 'output', assetId: 'a', payloadJson: JSON.stringify({ execution: { job_id: jobId, turn_key: id === 'ordinary-painting' ? 'first' : id } }) });
       window.save();
@@ -151,7 +152,10 @@ try {
   await selectMode('repeat', '上游完成');
   await page.waitForTimeout(1800);
   assert.equal(await page.evaluate(() => window.targetCalls), 2, 'switching back to completion cannot replay inactive turns');
-  await page.locator('[data-workflow-card="repeat"]').getByLabel('剩余触发次数').fill('0');
+  const repeatCount = page.locator('[data-workflow-card="repeat"]').getByLabel('剩余触发次数');
+  await repeatCount.fill('0');
+  await repeatCount.press('Enter');
+  await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('workflow-p')).document.nodes.find(node => node.id === 'repeat').triggerCount === 0);
   // Reload sees an unconsumed historical success, but must never submit a new run for it.
   await page.evaluate(() => window.setSession('fourth-turn', 'done', true, 'late-job'));
   await page.evaluate(() => {
@@ -180,10 +184,16 @@ try {
     return trigger.id;
   });
   await selectMode(newTriggerId, '上游完成');
-  const sourceId = await page.evaluate(() => [...document.querySelectorAll('[data-workflow-material]')].map(element => element.dataset.workflowMaterial)
-    .find(id => window.snapshot().nodes.some(node => node.id === id && node.kind === 'prompt')));
-  assert.ok(sourceId, 'continued conversation has a visible output anchor');
+  const source = await page.waitForFunction(() => {
+    const completed = new Set(window.snapshot().nodes.filter(node =>
+      node.kind === 'prompt' && JSON.parse(node.payloadJson).status === 'done').map(node => node.id));
+    return [...document.querySelectorAll('[data-workflow-material]')].find(element =>
+      completed.has(element.dataset.workflowMaterial) &&
+      element.querySelector('[data-canvas-connect-side="output"]:enabled'))?.dataset.workflowMaterial;
+  });
+  const sourceId = await source.jsonValue();
   await page.locator(`[data-workflow-material="${sourceId}"] [data-canvas-connect-side="output"]`).press('Enter');
+  await page.locator('.canvas-plane[data-canvas-connecting]').waitFor({ state: 'attached' });
   await page.locator(`[data-workflow-card="${newTriggerId}"]`).getByRole('button', { name: '输入：完成触发', exact: true }).press('Enter');
   await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('workflow-p')).document.nodes.find(node => node.id === 'new-repeat').inputs.completion?.length === 1);
   await page.waitForTimeout(1800);
@@ -215,8 +225,9 @@ try {
           return { turns: [{ prompt: '完成' }], references: [] };
         };
         window.lockedSource = () => c.isLocked('draw');
+        window.readsSource = () => c.document.run.lockedNodeIds?.includes('draw') && !c.document.run.writeNodeIds?.includes('draw');
         window.lockedTarget = () => c.isLocked('action');
-        window.checkDataLock = () => c.connectAutomatic([{ binding: { nodeId: 'draw', portId: 'image' }, type: 'image' }], { nodeId: 'action' });
+        window.checkDataLock = () => c.connectAutomatic([{ binding: { assetId: 'existing' }, type: 'image' }], { nodeId: 'draw' });
         window.store.setState({ codexHealth: { ok: true }, cloudAuth: { logged_in: true, cloud_available: true },
           cloudEntitlement: { policy: { can_use_byo: true }, balances: { daily: 10, sub: 0, topup: 0 } },
           startGeneration: async (...args) => {
@@ -259,8 +270,9 @@ try {
       if (expected) {
         await live.waitForFunction(() => !!window.finishAction, null, { timeout: 10000 });
         const editor = drawCard.locator('.workflow-prompt-editor .ProseMirror');
-        assert.equal(await live.evaluate(() => window.lockedSource()), direct, 'the execution lock follows data dependencies');
-        await live.waitForFunction(expected => document.querySelector('[data-workflow-card="draw"] .workflow-prompt-editor .ProseMirror')?.isContentEditable === expected, !direct, { timeout: 5000 }).catch(async error => {
+        assert.equal(await live.evaluate(() => window.readsSource()), direct, 'the execution scope reserves direct data dependencies for reading');
+        assert.equal(await live.evaluate(() => window.lockedSource()), false, 'a completed source remains editable during downstream execution');
+        await live.waitForFunction(() => document.querySelector('[data-workflow-card="draw"] .workflow-prompt-editor .ProseMirror')?.isContentEditable, null, { timeout: 5000 }).catch(async error => {
           const state = await live.evaluate(async () => {
             const { canvasWorkflowController } = await import('/src/lib/canvasWorkflowRuntime.ts');
             const { workflowNodeRun } = await import('/src/lib/canvasWorkflow.ts');
@@ -273,7 +285,7 @@ try {
           });
           throw new Error(`Generator editor state did not follow its execution data: ${JSON.stringify(state)}`, { cause: error });
         });
-        assert.equal(await editor.evaluate(el => el.isContentEditable), !direct, 'only a data dependency locks the upstream generator while the downstream executes');
+        assert.equal(await editor.evaluate(el => el.isContentEditable), true, 'a read-only dependency keeps its editor available');
         if (!direct) {
           await editor.fill('为下一次生成修改提示词');
           await live.waitForFunction(() => JSON.parse(sessionStorage.getItem('workflow-p')).document.nodes.find(n => n.id === 'draw').prompt === '为下一次生成修改提示词');
@@ -285,10 +297,8 @@ try {
             assert.ok(await live.evaluate(() => window.lockedTarget()), 'disconnecting the monitored source preserves the active downstream task');
             const triggerCard = live.locator('[data-workflow-card="listen"]');
             const actionCard = live.locator('[data-workflow-card="action"]');
-            const count = triggerCard.getByRole('spinbutton', { name: '剩余触发次数' });
-            await count.fill('3');
-            await live.waitForFunction(() => JSON.parse(sessionStorage.getItem('workflow-p')).document.nodes.find(n => n.id === 'listen').triggerCount === 3);
-            await count.fill('1');
+            assert.ok(await triggerCard.getByRole('spinbutton', { name: '剩余触发次数' }).isDisabled(),
+              'count configuration remains locked during the trigger’s own run');
             await actionCard.getByRole('button', { name: '断开触发器连接' }).click({ button: 'right' });
             await live.getByRole('menu', { name: '选择要断开的连线' }).getByRole('menuitem').click();
             await live.waitForFunction(() => !JSON.parse(sessionStorage.getItem('workflow-p')).document.nodes.find(n => n.id === 'action').inputs.signal?.length);
@@ -298,6 +308,18 @@ try {
           }
         }
         await live.evaluate(() => window.finishAction());
+        if (prewired) {
+          await live.waitForFunction(() => JSON.parse(sessionStorage.getItem('workflow-p')).document.run?.status === 'done');
+          const count = live.getByRole('spinbutton', { name: '剩余触发次数' });
+          const waitCount = expected => live.waitForFunction(expected =>
+            JSON.parse(sessionStorage.getItem('workflow-p')).document.nodes.find(node => node.id === 'listen').triggerCount === expected, expected);
+          await count.fill('3');
+          await count.press('Enter');
+          await waitCount(3);
+          await count.fill('1');
+          await count.press('Enter');
+          await waitCount(1);
+        }
       }
       await live.evaluate(() => { window.emitChange(); window.emitChange(); });
       await live.waitForTimeout(1800);

@@ -104,6 +104,13 @@ html[data-theme] .canvas-tactical .workflow-card.is-trigger .canvas-tactical-car
   background: var(--trigger-metal);
   box-shadow: inset 0 1px var(--hud-rim), var(--hud-shadow);
 }
+.workflow-card.is-trigger :is(.workflow-trigger-watch, .workflow-trigger-fuse) {
+  cursor: grab;
+  touch-action: none;
+}
+.workflow-card.is-trigger :is(.workflow-trigger-watch, .workflow-trigger-fuse):active { cursor: grabbing; }
+.workflow-card.is-trigger :is(.trigger-watch-switch, .workflow-trigger-fuse > button):enabled { cursor: pointer; }
+.workflow-card.is-trigger .trigger-fuse-value input:enabled { cursor: text; }
 .workflow-card.is-trigger :is(button, input):focus-visible {
   outline: 1px dashed var(--bb-blue);
   outline-offset: 2px;
@@ -227,7 +234,7 @@ html[data-theme] .canvas-tactical .workflow-card.is-trigger .canvas-tactical-car
 }
 [data-schedule-status="armed"] .trigger-watch-icon { color: var(--bb-blue); }
 .workflow-trigger-schedule:is([data-invalid], [data-schedule-status="failed"], [data-schedule-status="missed"]) .trigger-watch-icon,
-[data-schedule-status="failed"] .workflow-schedule-status { color: var(--bb-danger); }
+.workflow-trigger-schedule:is([data-schedule-status="failed"], [data-schedule-status="missed"]) .workflow-schedule-status { color: var(--bb-danger); }
 .trigger-schedule-semantic {
   position: absolute;
   width: 1px;
@@ -427,6 +434,13 @@ html[data-theme] .canvas-tactical .workflow-card.is-trigger .canvas-tactical-car
 .workflow-card.is-trigger > .workflow-port span { display: none; }
 .workflow-card.is-trigger > .workflow-port:is(:hover, :focus-visible),
 .workflow-card.is-trigger.canvas-card-running > .workflow-port { color: var(--bb-blue); }
+
+.workflow-trigger-wiring-hint {
+  margin: 3px 0 0;
+  color: var(--bb-warning);
+  font-size: 10px;
+  text-align: center;
+}
 
 .workflow-trigger-mode { display: flex; justify-content: center; margin-top: 3px; }
 html[data-theme] .canvas-tactical .workflow-card.is-trigger .workflow-trigger-mode .tactical-select-trigger {

@@ -12,6 +12,13 @@ const page = await browser.newPage({ viewport: { width: 1800, height: 1200 } });
 try {
   await page.goto(new URL('scripts/fixtures/canvas-reference/preview.html', server.resolvedUrls.local[0]).href);
   await page.locator('[data-canvas-node-id="old"]').waitFor();
+  await page.evaluate(() => {
+    const fixture = window.snapshot();
+    fixture.nodes = fixture.nodes.filter(node => node.id !== 'far');
+    sessionStorage.setItem('reference-fixture', JSON.stringify(fixture));
+  });
+  await page.reload();
+  await page.locator('[data-canvas-node-id="old"]').waitFor();
   const result = await page.evaluate(async () => {
     const { CanvasWorkflowController, canvasWorkflowController } = await import('/src/lib/canvasWorkflowRuntime.ts');
     const { newWorkflowNode, workflowOrder, workflowOutputs, workflowConnectionError, assertWorkflowAcyclic } = await import('/src/lib/canvasWorkflow.ts');
@@ -33,7 +40,10 @@ try {
       }
       if (command === 'comfy_video_environment') return { phase: 'ready', endpoint: 'http://127.0.0.1:8000', message: '合成环境' };
       if (command === 'comfy_video') {
-        if (args.action === 'cancel') { cancelCalls++; throw new Error('Mac baseline must only stop waiting'); }
+        if (args.action === 'cancel') {
+          cancelCalls++;
+          return cancelDone ? { status: 'done', asset: video } : { status: 'cancelled', message: '合成取消' };
+        }
         if (args.action === 'start') { calls.push(args); if (mode === 'hold') await new Promise(resolve => { hold = resolve; }); }
         return mode === 'failed' ? { status: 'failed', message: '模拟失败' } : mode === 'unknown' ? { status: 'unknown', message: '模拟断线' } : { status: 'done', message: '完成', asset: video };
       }
@@ -125,14 +135,18 @@ try {
     while (!hold) await new Promise(resolve => setTimeout(resolve, 5));
     check(!c.isLocked('repeat'), 'an armed completion receiver stays editable while its source runs');
     const stopping = c.stop(); mode = 'done'; hold(); await Promise.all([running, stopping]);
-    check(calls.length === 1 && cancelCalls === 0 && c.document.nodes[0].triggerCount === 2 && c.document.run.status === 'stopped', 'stop does not trigger or decrement');
+    check(calls.length === 1 && cancelCalls === 1 && c.document.nodes[0].triggerCount === 2 && c.document.run.status === 'stopped',
+      'native cancellation does not trigger or decrement');
 
     calls = []; mode = 'hold'; hold = null; await c.edit(make(2));
     const stoppedRepeat = c.start('h3', true);
     while (!hold) await new Promise(resolve => setTimeout(resolve, 5));
+    // The original job can win the race against native cancellation.
+    cancelDone = true;
     const stopRepeat = c.stop(); mode = 'done'; hold(); await Promise.all([stoppedRepeat, stopRepeat]);
     await c.recoverComfyVideo(c.document.run.id);
-    check(calls.length === 1 && c.document.nodes[0].triggerCount === 2 && c.document.run.status === 'done', 'retrieving stopped video never rearms repeats');
+    check(calls.length === 1 && cancelCalls === 2 && c.document.nodes[0].triggerCount === 2 && c.document.run.status === 'done',
+      'retrieving stopped video never rearms repeats');
 
     // Ordinary image generation acknowledges submission before completion; never count that receipt.
     const imageController = new CanvasWorkflowController('trigger-image'); await imageController.load();
@@ -220,16 +234,65 @@ try {
     return { calls: 3, scenarios: 9 };
   });
   assert.equal(result.scenarios, 9);
+  await page.getByRole('button', { name: '适应内容', exact: true }).click();
   const trigger = page.locator('.workflow-card.is-trigger');
-  await trigger.getByRole('spinbutton', { name: '剩余触发次数' }).fill('4');
-  await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('workflow-p')).document.nodes.find(node => node.id === 'repeat').triggerCount === 4);
+  const count = trigger.getByRole('spinbutton', { name: '剩余触发次数' });
+  const stored = () => page.evaluate(() => {
+    const { revision, document } = JSON.parse(sessionStorage.getItem('workflow-p'));
+    const { triggerCount, x, y } = document.nodes.find(node => node.id === 'repeat');
+    return { revision, triggerCount, x, y };
+  });
+  const waitCount = expected => page.waitForFunction(expected =>
+    JSON.parse(sessionStorage.getItem('workflow-p')).document.nodes.find(node => node.id === 'repeat').triggerCount === expected, expected);
+  const before = await stored();
+  await count.click();
+  await count.press('ControlOrMeta+A');
+  await count.press('Backspace');
+  assert.equal(await count.inputValue(), '');
+  await count.pressSequentially('123');
+  assert.equal(await count.inputValue(), '123');
+  assert.deepEqual(await stored(), before, 'empty and partial edits do not save');
+  await count.press('Enter');
+  await waitCount(123);
+  const committed = await stored();
+  assert.deepEqual(committed, { ...before, revision: before.revision + 1, triggerCount: 123 });
+  await count.fill('8');
+  await count.press('Escape');
+  assert.equal(await count.inputValue(), '123');
+  await count.fill('');
+  await count.blur();
+  assert.equal(await count.inputValue(), '123');
+  assert.deepEqual(await stored(), committed, 'Escape and empty blur leave the saved count intact');
+  await count.fill('10000');
+  await count.blur();
+  await waitCount(9999);
+  assert.equal(await count.inputValue(), '9999');
+  await count.fill('-12');
+  await count.press('Enter');
+  await waitCount(0);
+  await count.fill('4');
+  await count.press('Enter');
+  await waitCount(4);
   await trigger.getByRole('button', { name: '输入：完成触发', exact: true }).waitFor();
   await page.evaluate(async () => {
     const { canvasWorkflowController } = await import('/src/lib/canvasWorkflowRuntime.ts');
     const c = canvasWorkflowController('p');
     await c.edit(c.document.nodes.map(node => node.kind === 'trigger' ? { ...node, triggerMode: 'completion', inputs: {} } : node));
   });
-  await trigger.getByRole('button', { name: '输入：完成触发', exact: true }).locator('i').dragTo(page.locator('[data-workflow-card="h3"] header strong'));
+  const endpoint = trigger.getByRole('button', { name: '输入：完成触发', exact: true }).locator('i');
+  const source = page.locator('[data-workflow-card="h3"] header strong');
+  const from = await endpoint.boundingBox(), to = await source.boundingBox();
+  assert.ok(from && to);
+  const start = { x: from.x + from.width / 2, y: from.y + from.height / 2 };
+  const end = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
+  const hitCards = await page.evaluate(points => points.map(({ x, y }) =>
+    document.elementFromPoint(x, y)?.closest('[data-workflow-card]')?.getAttribute('data-workflow-card')), [start, end]);
+  assert.deepEqual(hitCards, ['repeat', 'h3'], 'the completion port and source are both reachable');
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x, end.y, { steps: 12 });
+  await page.mouse.up();
+  await page.getByRole('menu', { name: '引用视频', exact: true }).getByRole('menuitem', { name: '引用完整视频', exact: true }).click();
   await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('workflow-p')).document.nodes.find(node => node.id === 'repeat').inputs.completion?.[0]?.nodeId === 'h3');
   await page.screenshot({ path: '.tmp/trigger-count/light.png' });
   const beforeResume = await page.evaluate(async () => {
