@@ -13,6 +13,7 @@ interface CanvasWorkspaceHeaderProps {
   activeCanvasRef: { readonly current: ActiveCanvasState };
   replaceActive: (draft: ActiveCanvasState) => void;
   commitProjectTitle: () => void;
+  cancelProjectTitle: () => void;
   titleIme: ReturnType<typeof useImeGuard>;
   viewMode: CreativeViewMode;
   boardOpen: boolean;
@@ -50,7 +51,7 @@ interface CanvasWorkspaceHeaderProps {
 }
 
 export function CanvasWorkspaceHeader({
-  activeCanvas, activeCanvasRef, replaceActive, commitProjectTitle, titleIme,
+  activeCanvas, activeCanvasRef, replaceActive, commitProjectTitle, cancelProjectTitle, titleIme,
   viewMode, boardOpen, genEditing, selectedCanvasNodeIds, opening, savingVisible, loading,
   currentWorkflowEntry, workflow, error, writeFailed, retryPendingWrites,
   canUndo, canRedo, undoCanvasAction, redoCanvasAction, snapEnabled, toggleCanvasSnap,
@@ -70,7 +71,6 @@ export function CanvasWorkspaceHeader({
             onChange={(event) => {
               const draft = activeCanvasRef.current;
               draft.title = event.target.value;
-              draft.titleSource = "manual";
               replaceActive(draft);
             }}
             onBlur={commitProjectTitle}
@@ -79,6 +79,12 @@ export function CanvasWorkspaceHeader({
             onKeyDown={(event) => {
               if (titleIme.isComposing(event.nativeEvent)) { event.stopPropagation(); return; }
               if (event.key === "Enter") event.currentTarget.blur();
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                cancelProjectTitle();
+                event.currentTarget.blur();
+              }
             }}
           />
         </span>
@@ -98,7 +104,7 @@ export function CanvasWorkspaceHeader({
           <LoaderCircle size={12} /> 保存中
         </small>
         {!loading && currentWorkflowEntry?.error !== null && (currentWorkflowEntry?.error
-          ? <small className="canvas-save-error" role="alert">工作流加载失败
+          ? <small className="canvas-save-error" role="alert">{workflow?.ready && workflow.error ? "工作流保存失败" : "工作流加载失败"}
               <button type="button" className="ml-2 underline" onClick={currentWorkflowEntry.retry}>{workflow?.ready && workflow.error ? "重试保存工作流" : "重新加载工作流"}</button></small>
           : <small className="canvas-save-state is-visible" role="status">正在加载工作流…</small>)}
         {error && <small className="canvas-save-error" title={userErrorMessage(error, "画板未能保存，请重试保存。")}>保存失败，修改仍保留在当前画面

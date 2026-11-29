@@ -60,8 +60,6 @@ html[data-theme] .canvas-tactical .canvas-drawing-tools button[data-tip]::after 
   border:1px solid var(--cs-rule);border-radius:0;background:var(--cs-card);color:var(--cs-ink);box-shadow:none;
 }
 html[data-theme] .canvas-workspace.canvas-tactical>.canvas-source-panel { border-radius:0;box-shadow:none; }
-html[data-theme] .canvas-tactical-telemetry { color:rgb(var(--industrial-muted-rgb));opacity:.45; }
-html[data-theme] .canvas-tactical-telemetry :is(span,small) { display:none; }
 
 /* The front reading plane is opaque. Only the displaced edge behind it is transparent. */
 html[data-theme] .canvas-tactical .canvas-plane :is(.workflow-card,.canvas-note.is-content-card) {
@@ -79,6 +77,10 @@ html[data-theme] .canvas-tactical .canvas-plane :is(.workflow-card,.canvas-note.
 }
 html[data-theme] .canvas-tactical .canvas-plane :is(.workflow-card,.canvas-note.is-content-card):is(.is-selected,:focus-visible,:focus-within) {
   --screen-edge:rgb(var(--industrial-accent-rgb));
+}
+html[data-theme] .canvas-tactical .canvas-plane :is(.workflow-card, .canvas-note):focus-visible {
+  outline:1px solid var(--bb-blue);
+  outline-offset:2px;
 }
 /* Only the opaque front is clipped; the shadow carrier and ports remain outside it. */
 html[data-theme] .canvas-tactical .canvas-tactical-card-shell { clip-path:none;background:transparent;box-shadow:var(--hud-shadow); }

@@ -93,7 +93,6 @@ import {
   type ComponentProps,
   type PointerEvent,
   type SyntheticEvent,
-  type WheelEvent,
 } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauri } from "@tauri-apps/api/core";
@@ -2158,7 +2157,8 @@ export function CanvasWorkspace({
       return;
     }
     if (event.code === "Space") {
-      if (scopedInspectorOpen) return;
+      if (scopedInspectorOpen || target?.closest('button, a, summary, [role="button"], [role="menuitem"]')
+        || document.querySelector('[role="menu"], [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')) return;
       if (!editing && viewModeRef.current === "canvas") {
         event.preventDefault();
         clearTimeout(peekIntent.current);
@@ -2287,15 +2287,21 @@ export function CanvasWorkspace({
   }, [flushDetachedView]);
 
   const titleIme = useImeGuard();
+  function cancelProjectTitle() {
+    const draft = activeCanvasRef.current;
+    draft.title = titleBaselineRef.current;
+    replaceActive(draft);
+  }
+
   function commitProjectTitle() {
     const draft = activeCanvasRef.current;
     const title = draft.title.trim();
+    if (draft.title === titleBaselineRef.current || title === titleBaselineRef.current) return;
     if (!title) {
       draft.title = project?.name ?? DEFAULT_TITLE;
       replaceActive(draft);
       return;
     }
-    if (title === titleBaselineRef.current) return;
     draft.title = title;
     draft.titleSource = "manual";
     replaceActive(draft);
@@ -4763,18 +4769,32 @@ export function CanvasWorkspace({
     else animate(started);
   }
 
-  function onCanvasWheel(event: WheelEvent<HTMLDivElement>) {
+  const onCanvasWheel = useLatestCallback((event: WheelEvent, stage: HTMLDivElement) => {
+    if (event.defaultPrevented) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const zooming = event.ctrlKey || event.metaKey;
+    // React's child wheel handlers run after this native stage listener.
+    if (target?.closest('.canvas-generation-revision, .workflow-agent-conversation, .workflow-agent-question-float, '
+      + '[data-workflow-card] :is(textarea, .workflow-prompt-editor, .workflow-preview, .workflow-text-result)')
+      || !zooming && target?.closest('.canvas-text-grid, .text-file-excerpt.is-scrollable, .workflow-loop-results[open]')) return;
     event.preventDefault();
-    if (event.ctrlKey || event.metaKey) {
+    if (zooming) {
       zoomAround(event.clientX, event.clientY, zoomRef.current * Math.exp(-event.deltaY * 0.0015),
-        wheelStageRect.current ??= event.currentTarget.getBoundingClientRect());
+        wheelStageRect.current ??= stage.getBoundingClientRect());
     } else {
       const next = { x: panRef.current.x - event.deltaX, y: panRef.current.y - event.deltaY };
       panRef.current = next;
       markViewDirty(false);
       scheduleCamera();
     }
-  }
+  });
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const wheel = (event: WheelEvent) => onCanvasWheel(event, stage);
+    stage.addEventListener("wheel", wheel, { passive: false });
+    return () => stage.removeEventListener("wheel", wheel);
+  }, [loadFailed, onCanvasWheel, stageRef]);
 
   function fitCanvas(targetIds?: ReadonlySet<string>) {
     const stage = stageRef.current;
@@ -5720,7 +5740,7 @@ export function CanvasWorkspace({
         {(boardOpen || genEditing) && <CreationModeIndicator className="canvas-creation-mode-indicator"/>}
         <CanvasWorkspaceHeader
           activeCanvas={activeCanvas} activeCanvasRef={activeCanvasRef} replaceActive={replaceActive}
-          commitProjectTitle={commitProjectTitle} titleIme={titleIme}
+          commitProjectTitle={commitProjectTitle} cancelProjectTitle={cancelProjectTitle} titleIme={titleIme}
           viewMode={viewMode} boardOpen={boardOpen} genEditing={genEditing} selectedCanvasNodeIds={selectedCanvasNodeIds}
           opening={opening} savingVisible={savingVisible} loading={loading} currentWorkflowEntry={currentWorkflowEntry}
           workflow={workflow} error={error} writeFailed={writeJournalRef.current.failure != null}
@@ -5804,7 +5824,6 @@ export function CanvasWorkspace({
           onPointerMove={movePan}
           onPointerUp={endPan}
           onPointerCancel={(event) => endPan(event, true)}
-          onWheel={onCanvasWheel}
           onDragOver={onCanvasDragOver}
           onDragLeave={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) clearExternalDrag();

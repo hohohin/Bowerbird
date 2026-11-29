@@ -4,6 +4,7 @@ import { newWorkflowNode, type WorkflowNode } from "../lib/canvasWorkflow";
 import type { CanvasWorkflowController } from "../lib/canvasWorkflowRuntime";
 import { notifyError } from "../lib/notify";
 import type { CanvasNode } from "../lib/types";
+import { useCanvasFrame } from "../lib/useCanvasFrame";
 import type { AutomaticOutput } from "../lib/workflowAutoConnect";
 import type { AutomaticGesture, AutomaticTarget, Connection, ConnectionMenuState } from "./WorkflowLayerTypes";
 import type { VideoReferenceMode } from "./WorkflowConnectionMenu";
@@ -85,14 +86,21 @@ function gestureHandlers({
     if (event.detail === 0) return;
     event.preventDefault(); event.stopImmediatePropagation();
   };
+  const trackMove = (event: globalThis.PointerEvent) => {
+    const gesture = automaticRef.current;
+    if (gesture?.completion && gesture.completion.pointerId !== event.pointerId) return false;
+    if (gesture && !connectionMenu) {
+      if (event.buttons === 0) { clearAutomatic(); return false; }
+      // Record drag intent before pointerup, even when it lands before the next frame.
+      if (!gesture.dragged && Math.hypot(event.clientX - gesture.start.x, event.clientY - gesture.start.y) > 5) startAutomaticDrag(gesture);
+    }
+    return true;
+  };
   const move = (event: globalThis.PointerEvent) => {
     const gesture = automaticRef.current;
-    if (gesture?.completion && gesture.completion.pointerId !== event.pointerId) return;
     if (armed || connectionRef.current || gesture && !connectionMenu) setCursor({ x: event.clientX, y: event.clientY });
     if (gesture && !connectionMenu) {
-      if (event.buttons === 0) { clearAutomatic(); return; }
-      const dragging = gesture.dragged || Math.hypot(event.clientX - gesture.start.x, event.clientY - gesture.start.y) > 5;
-      if (!gesture.dragged && dragging) startAutomaticDrag(gesture);
+      const dragging = gesture.dragged;
       const element = window.document.elementFromPoint(event.clientX, event.clientY) as HTMLElement | null;
       const id = connectionCardId(element);
       const completion = dragging && gesture.completion ? completionDropTarget(element, gesture.id) : null;
@@ -189,26 +197,50 @@ function gestureHandlers({
     setArmed(false);
     clearAutomatic();
   };
-  const key = (event: KeyboardEvent) => { if (event.key === "Escape") cancel(); };
-  const wheel = (event: WheelEvent) => { if (!(event.target instanceof Element && event.target.closest("[data-context-owner]"))) clearAutomatic(); };
-  return { move, end, key, down, click, cancel, wheel };
+  const key = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || event.defaultPrevented || !(armed || connectionRef.current || automaticRef.current)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    cancel();
+    return true;
+  };
+  const wheel = (event: WheelEvent) => {
+    if (event.target instanceof Element && event.target.closest("[data-context-owner]")) return false;
+    clearAutomatic();
+    return true;
+  };
+  return { trackMove, move, end, key, down, click, cancel, wheel };
 }
 
 export function useWorkflowConnectionGesture(bindings: WorkflowConnectionGestureBindings) {
   const current = gestureHandlers(bindings);
   const handlers = useRef(current);
   handlers.current = current;
+  const moveFrame = useCanvasFrame((event: PointerEvent) => handlers.current.move(event));
   useEffect(() => {
-    const move = (event: PointerEvent) => handlers.current.move(event);
-    const end = (event: PointerEvent) => handlers.current.end(event);
-    const key = (event: KeyboardEvent) => handlers.current.key(event);
-    const down = () => handlers.current.down();
+    const move = (event: PointerEvent) => {
+      if (handlers.current.trackMove(event)) moveFrame.push(event);
+      else if (event.buttons === 0) moveFrame.cancel();
+    };
+    const end = (event: PointerEvent) => {
+      moveFrame.cancel();
+      handlers.current.end(event);
+    };
+    const key = (event: KeyboardEvent) => { if (handlers.current.key(event)) moveFrame.cancel(); };
+    const down = (event: PointerEvent) => {
+      if (event.button === 2) moveFrame.cancel();
+      handlers.current.down();
+    };
     const click = (event: MouseEvent) => handlers.current.click(event);
-    const cancel = () => handlers.current.cancel();
-    const wheel = (event: WheelEvent) => handlers.current.wheel(event);
+    const cancel = () => {
+      moveFrame.cancel();
+      handlers.current.cancel();
+    };
+    const wheel = (event: WheelEvent) => { if (handlers.current.wheel(event)) moveFrame.cancel(); };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", end);
-    window.addEventListener("keydown", key);
+    // Let focused controls handle Escape first, then consume it before the canvas window shortcut.
+    document.addEventListener("keydown", key);
     window.addEventListener("pointerdown", down, true);
     window.addEventListener("click", click, true);
     window.addEventListener("pointercancel", cancel);
@@ -217,12 +249,12 @@ export function useWorkflowConnectionGesture(bindings: WorkflowConnectionGesture
     return () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", end);
-      window.removeEventListener("keydown", key);
+      document.removeEventListener("keydown", key);
       window.removeEventListener("pointerdown", down, true);
       window.removeEventListener("click", click, true);
       window.removeEventListener("pointercancel", cancel);
       window.removeEventListener("blur", cancel);
       window.removeEventListener("wheel", wheel, true);
     };
-  }, []);
+  }, [moveFrame]);
 }

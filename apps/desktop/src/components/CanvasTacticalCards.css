@@ -15,7 +15,7 @@
 }
 .canvas-tactical .workflow-card { counter-increment:canvas-tactical-module; }
 .canvas-tactical .canvas-plane :is(.workflow-card,.canvas-note.is-content-card):is(:hover,:focus-visible,:focus-within,.is-selected) {
-  --screen-edge:var(--holo-pixel);border-color:transparent;outline:none;box-shadow:none;
+  --screen-edge:var(--holo-pixel);border-color:transparent;box-shadow:none;
 }
 .canvas-tactical .canvas-plane :is(.workflow-card,.canvas-note.is-content-card).is-key-target { outline:2px dashed #c89b50;outline-offset:3px; }
 .canvas-tactical-card-shell {
