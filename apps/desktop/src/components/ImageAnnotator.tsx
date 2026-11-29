@@ -7,6 +7,8 @@ import { AnnotationTools } from "./AnnotationTools";
 import { TacticalSelect } from "./TacticalSelect";
 import "./ImageAnnotator.css";
 import { AnnotationTextEditor } from "./AnnotationTextEditor";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { PortalTargetContext } from "../lib/portalTarget";
 import { annotationImageHash, blankAnnotationImage, draftAnnotationBase, loadAnnotationImage, type AnnotationEditImage } from "../lib/annotationDocument";
 import { buildBaseCanvas, mapShape, opDims } from "../lib/annotationTransforms";
 import { ANNOTATION_COLORS as COLORS, createTextDraft, drawShapes, applyTextEdit, type DrawShape, type TextEdit } from "../lib/annotation";
@@ -192,6 +194,9 @@ export function ImageAnnotator() {
   const [color, setColor] = useState(COLORS[0]);
   const [filled, setFilled] = useState(false);
   const [busy, setBusy] = useState(false);
+  const savingRef = useRef(false);
+  const [confirmation, setConfirmation] = useState<"overwrite" | "discard" | null>(null);
+  const [dialogHost, setDialogHost] = useState<HTMLDivElement | null>(null);
   const [textEdit, setTextEdit] = useState<TextEdit<DrawShape["type"]> | null>(null);
   const viewport = useImageZoom(undefined, { min: 1, max: 1 });
   const [spaceHeld, setSpaceHeld] = useState(false);
@@ -220,6 +225,7 @@ export function ImageAnnotator() {
     setCropPreset("free");
     setCropDragging(false);
     setBusy(false);
+    setConfirmation(null);
     setTextEdit(null);
     if (annotator?.saveDraft) {
       setTool("rect");
@@ -344,7 +350,7 @@ export function ImageAnnotator() {
   useEffect(() => {
     if (!open) return;
     function onKey(e: KeyboardEvent) {
-      if (busy || isEditableKeyTarget(e)) return;
+      if (confirmation || busy || e.defaultPrevented || isEditableKeyTarget(e)) return;
       if (e.code === "Space" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (e.target instanceof HTMLElement && e.target.closest("button")) return;
         if ((draft && !drawing.polyline.current) || cropDragRef.current) return;
@@ -360,7 +366,7 @@ export function ImageAnnotator() {
         e.preventDefault();
         if (draft) drawing.cancel();
         else if (tool === "crop") cancelCropMode();
-        else closeAnnotator();
+        else requestClose();
       } else if (e.key === "Enter" && tool === "crop" && cropRect) {
         e.preventDefault();
         applyCrop();
@@ -647,7 +653,8 @@ export function ImageAnnotator() {
   }
 
   async function saveToLibrary(overwrite = false) {
-    if (busy) return;
+    if (busy || savingRef.current) return;
+    savingRef.current = true;
     setBusy(true);
     try {
       const out = await buildOutput(!overwrite);
@@ -676,6 +683,7 @@ export function ImageAnnotator() {
     } catch (e) {
       notifyError(e, "保存标注图失败");
     } finally {
+      savingRef.current = false;
       setBusy(false);
     }
   }
@@ -828,11 +836,17 @@ export function ImageAnnotator() {
     : shapes.length > 0 || ops.length > 0 || hasDraftInput);
   const canOverwrite = !!asset?.id && /\.(png|jpe?g|webp|bmp)$/i.test(storePath ?? "");
   const saveLabel = isRevision ? "保存修改" : isDraft ? "保存到画板" : "保存到素材库";
+  function requestClose() {
+    if (hasEdits) setConfirmation("discard");
+    else closeAnnotator();
+  }
 
   return createPortal(
+    <div ref={setDialogHost} className="fixed inset-0 z-[90]">
     <div
-      className="image-annotator fixed inset-0 z-[90] flex flex-col bg-black/90"
+      className="image-annotator fixed inset-0 flex flex-col bg-black/90"
       role="dialog"
+      {...(confirmation ? { inert: "" } : {})}
       onPointerDownCapture={event => {
         if (isPanGesture(event)) return;
         if (!textEdit || (event.target instanceof Element && event.target.closest("[data-annotation-text-editor]"))) return;
@@ -940,7 +954,7 @@ export function ImageAnnotator() {
         <div className="annotation-toolbar-actions">
           {!isDraft && !isRevision && <button type="button" aria-label="覆盖原文件"
             disabled={!hasEdits || busy || !canOverwrite}
-            onClick={() => void saveToLibrary(true)}
+            onClick={() => setConfirmation("overwrite")}
             title={canOverwrite ? "将当前结果写回原文件，保留素材身份和操作记录，并更新画板与素材库" : "此格式不能覆盖原文件，请保存到素材库"}
             className="flex items-center gap-1.5 rounded border border-white/25 px-3 py-1.5 text-white transition-colors hover:bg-white/10 disabled:opacity-40">
             <FileCheck2 size={14} /> <span>覆盖原文件</span>
@@ -978,7 +992,7 @@ export function ImageAnnotator() {
           <button
             type="button"
             disabled={busy}
-            onClick={closeAnnotator}
+            onClick={requestClose}
             title="关闭（Esc）"
             className="flex h-7 w-7 items-center justify-center rounded-full text-white/70 transition-colors hover:bg-white/10 hover:text-white"
           >
@@ -1076,6 +1090,15 @@ export function ImageAnnotator() {
           在创作板选择「标注」维度，可使用这些标注
         </span>}
       </div>
+    </div>
+    <PortalTargetContext.Provider value={dialogHost}>
+      <ConfirmDialog open={confirmation === "overwrite"} title="覆盖原文件？" danger confirmLabel="确认覆盖"
+        message="这会直接改写原图，并同步影响画板与素材库中引用该原件的位置。此操作无法撤销。"
+        onCancel={() => setConfirmation(null)} onConfirm={() => { setConfirmation(null); void saveToLibrary(true); }} />
+      <ConfirmDialog open={confirmation === "discard"} title="放弃未保存的标注修改？" danger
+        message="关闭后当前标注或裁剪修改将不会保存。" confirmLabel="放弃并关闭" cancelLabel="继续编辑"
+        onCancel={() => setConfirmation(null)} onConfirm={closeAnnotator} />
+    </PortalTargetContext.Provider>
     </div>,
     document.body
   );

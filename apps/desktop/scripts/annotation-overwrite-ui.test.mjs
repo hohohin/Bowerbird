@@ -10,6 +10,7 @@ page.setDefaultTimeout(10000);
 const errors = [];
 page.on("pageerror", error => errors.push(error.message));
 const dialog = page.getByRole("dialog", { name: "图片标注", exact: true });
+const overwrite = page.getByRole("dialog", { name: "覆盖原文件？", exact: true });
 try {
   await page.goto("http://127.0.0.1:1587/scripts/fixtures/canvas-reference/preview.html?source-library&canvas-library");
   await page.waitForFunction(() => window.store);
@@ -53,6 +54,14 @@ try {
   assert.equal(await dialog.getByRole("button", { name: "覆盖原文件", exact: true }).isDisabled(), true);
   await dialog.getByTitle("右转 90°", { exact: true }).click();
   await dialog.getByRole("button", { name: "覆盖原文件", exact: true }).click();
+  const cancel = overwrite.getByRole("button", { name: "取消", exact: true });
+  await page.waitForFunction(() => document.activeElement?.textContent.trim() === "取消");
+  await cancel.click();
+  await overwrite.waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => window.savedAnnotations.length), 0, "cancel must not overwrite the original");
+  assert.equal(await dialog.isVisible(), true);
+  await dialog.getByRole("button", { name: "覆盖原文件", exact: true }).click();
+  await overwrite.getByRole("button", { name: "确认覆盖", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
   const saved = await page.evaluate(() => window.savedAnnotations[0]);
   assert.equal(saved.overwrite.assetId, "existing");
@@ -71,11 +80,13 @@ try {
   await dialog.locator("svg.cursor-crosshair").waitFor();
   await dialog.getByRole("button", { name: "垂直镜像", exact: true }).click();
   await dialog.getByRole("button", { name: "覆盖原文件", exact: true }).click();
+  await overwrite.getByRole("button", { name: "确认覆盖", exact: true }).click();
   await page.getByText("原图片已变化，请重新打开后再保存", { exact: false }).first().waitFor();
   assert.equal(await dialog.isVisible(), true);
   assert.equal(await page.evaluate(() => window.savedAnnotations.length), 1);
   await page.evaluate(() => { window.failOverwrite = false; });
   await dialog.getByRole("button", { name: "覆盖原文件", exact: true }).click();
+  await overwrite.getByRole("button", { name: "确认覆盖", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
   const second = await page.evaluate(() => window.savedAnnotations[1]);
   assert.notEqual(second.overwrite.sourceHash, saved.overwrite.sourceHash);

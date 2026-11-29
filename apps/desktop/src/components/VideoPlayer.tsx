@@ -1,11 +1,15 @@
 import { VideoTrimTimeline } from "./VideoTrimTimeline";
 import { TacticalSelect } from "./TacticalSelect";
 import { VideoExportMenu } from "./VideoExportMenu";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { createVideoAudioExport } from "../lib/videoAudio";
 import { useStore } from "../store";
 import { startScrub, moveScrub } from "../lib/videoFineScrub";
 import { userErrorMessage } from "../lib/userError";
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { createPortal } from "react-dom";
+import { PortalTargetContext, usePortalTarget } from "../lib/portalTarget";
+import { isImeKeyEvent } from "../lib/isEditableKeyTarget";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { ImagePlus, Music2, Maximize, Minimize, Pause, Play, Scissors, Volume2, VolumeX } from "lucide-react";
 import { api } from "../lib/api";
@@ -63,6 +67,10 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
   const [error, setError] = useState("");
   const [strip, setStrip] = useState<{ key: string; images: string[] }>({ key: "", images: [] });
   const [trimming, setTrimming] = useState(false);
+  const [confirmingOverwrite, setConfirmingOverwrite] = useState(false);
+  const [confirmationHost, setConfirmationHost] = useState<HTMLDivElement | null>(null);
+  const overwriteDialogHostId = useId();
+  const portalTarget = usePortalTarget();
   const [inPoint, setInPoint] = useState(0);
   const [outPoint, setOutPoint] = useState(0);
   const [savedMessage, setSavedMessage] = useState("");
@@ -171,10 +179,15 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
   }, [trimming, inPoint, outPoint, failPlayback]);
   useEffect(() => {
     function onPlaybackKey(event: KeyboardEvent) {
+      if (confirmingOverwrite || savingTarget === "overwrite") return;
       const space = event.code === "Space";
       if ((!space && !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
       const target = event.target;
-      if (target instanceof Element && target.closest('[role="combobox"], [role="listbox"], [role="menu"]')) return;
+      if (target instanceof Element) {
+        if (target.closest('[role="combobox"], [role="listbox"], [role="menu"]')) return;
+        const modal = target.closest(".app-modal-backdrop");
+        if (modal && modal !== playerRef.current?.closest(".app-modal-backdrop")) return;
+      }
       if (target instanceof HTMLElement && (embedded || target.closest(".video-player"))
         && (target.isContentEditable || target.closest("input, textarea, select"))) return;
       if (embedded && (!(target instanceof HTMLElement) || !videoRef.current?.closest(".video-player")?.contains(target))) return;
@@ -191,7 +204,33 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
       window.removeEventListener("keydown", onPlaybackKey, true);
       window.removeEventListener("keyup", onPlaybackKey, true);
     };
-  }, [togglePlay, embedded, fine, duration, seek]);
+  }, [togglePlay, embedded, fine, duration, seek, confirmingOverwrite, savingTarget]);
+
+  useLayoutEffect(() => {
+    // Lightbox captures Escape and stops Tab before the shared modal's bubble listener.
+    // A fullscreen dialog also needs to keep these keys inside the player.
+    const player = playerRef.current;
+    if (!player) return;
+    function onPreviewKey(event: KeyboardEvent) {
+      if (isImeKeyEvent(event) || !(player?.closest(".media-lightbox") || document.fullscreenElement === player)) return;
+      const dialog = document.getElementById(overwriteDialogHostId)?.querySelector('[role="dialog"]');
+      const active = document.activeElement;
+      if (!dialog || !dialog.contains(active)) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.repeat) setConfirmingOverwrite(false);
+      } else if (event.key === "Tab") {
+        const buttons = dialog.querySelectorAll<HTMLButtonElement>("button:not(:disabled)");
+        const first = buttons[0], last = buttons[buttons.length - 1];
+        if (event.shiftKey ? active !== first : active !== last) return;
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
+    }
+    window.addEventListener("keydown", onPreviewKey, true);
+    return () => window.removeEventListener("keydown", onPreviewKey, true);
+  }, [overwriteDialogHostId]);
   useEffect(() => {
     const controls = controlsRef.current;
     if (!controls) return;
@@ -287,7 +326,7 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
     }
   }
 
-  return <section ref={playerRef} className={`video-player${trimming ? " is-trimming" : ""}${fitContainer ? " is-contained" : embedded ? " is-embedded" : ""}`} aria-label="视频播放器" onClick={event => event.stopPropagation()}
+  return <><section ref={playerRef} className={`video-player${trimming ? " is-trimming" : ""}${fitContainer ? " is-contained" : embedded ? " is-embedded" : ""}`} aria-label="视频播放器" onClick={event => event.stopPropagation()}
     style={{ "--video-width": `${dimensions.width}px`, "--video-ratio": dimensions.width / dimensions.height,
       "--video-controls-height": `${controlsHeight}px` } as CSSProperties}
     onPointerDown={event => event.stopPropagation()} tabIndex={0}>
@@ -375,7 +414,7 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
         {trimming && <div className="video-trim-actions" aria-label="视频裁剪范围">
           <div className="video-player-frame-actions">
             <button className="video-player-add" disabled={!trimChanged || saving} onClick={() => void saveTrim(false)}>{savingTarget === "copy" ? "正在保存…" : "另存为新视频"}</button>
-            <button title="覆盖会同步影响此视频的其他引用" disabled={!trimChanged || saving} onClick={() => void saveTrim(true)}>{savingTarget === "overwrite" ? "正在覆盖…" : "覆盖原视频"}</button>
+            <button title="覆盖会同步影响此视频的其他引用" disabled={!trimChanged || saving} onClick={() => setConfirmingOverwrite(true)}>{savingTarget === "overwrite" ? "正在覆盖…" : "覆盖原视频"}</button>
             <button disabled={saving} onClick={() => { setInPoint(0); setOutPoint(duration); setSavedMessage(""); }}>重置</button>
           </div>
         </div>}
@@ -406,5 +445,17 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
       </div>}
       {savedMessage && <p className="video-player-saved" role="status">{savedMessage}</p>}
     </div>
-  </section>;
+  </section>
+    {confirmingOverwrite && createPortal(
+      <div id={overwriteDialogHostId} ref={setConfirmationHost} className="fixed inset-0 z-[91]" onClick={event => event.stopPropagation()}
+        onKeyDown={event => { if (event.code === "Space") event.stopPropagation(); }}
+        onKeyUp={event => { if (event.code === "Space") event.stopPropagation(); }}>
+        {confirmationHost && <PortalTargetContext.Provider value={confirmationHost}>
+          <ConfirmDialog open title="覆盖原视频？" danger confirmLabel="确认覆盖"
+            message="裁剪会直接覆盖原视频文件并同步影响引用此原件的位置，无法撤销。"
+            onCancel={() => setConfirmingOverwrite(false)}
+            onConfirm={() => { setConfirmingOverwrite(false); void saveTrim(true); }} />
+        </PortalTargetContext.Provider>}
+      </div>, fullscreen && playerRef.current ? playerRef.current : portalTarget)}
+  </>;
 }

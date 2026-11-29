@@ -30,6 +30,8 @@ export function ReplicationTaskPanel({ initial, defaults, onUpdate, onBack, ...p
   const draftRef = useRef(draft), revision = useRef(0), savedRevision = useRef(-1);
   const queue = useRef(Promise.resolve()), timer = useRef<ReturnType<typeof setTimeout>>();
   const alive = useRef(true), busyRef = useRef(false);
+  const discarding = useRef(false);
+  const [failedExit, setFailedExit] = useState<{ back: boolean; message: string } | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [saveStatus, setSaveStatus] = useState("已保存");
   const [media, setMedia] = useState<string | null>(null), [mediaError, setMediaError] = useState("");
   const [sources, setSources] = useState<Asset[]>([]), [query, setQuery] = useState(""), [offset, setOffset] = useState(0);
@@ -49,7 +51,7 @@ export function ReplicationTaskPanel({ initial, defaults, onUpdate, onBack, ...p
   async function flush() {
     clearTimeout(timer.current);
     const result = queue.current.catch(() => {}).then(async () => {
-      if (savedRevision.current === revision.current) return;
+      if (discarding.current || savedRevision.current === revision.current) return;
       const snapshot = draftRef.current, version = revision.current;
       await call(props.projectId, "case-save", snapshot);
       savedRevision.current = version;
@@ -59,6 +61,7 @@ export function ReplicationTaskPanel({ initial, defaults, onUpdate, onBack, ...p
     try { await result; } catch (e) { if (alive.current) setSaveStatus("保存失败"); throw e; }
   }
   function change(patch: Partial<ReplicationCase>) {
+    if (discarding.current) return;
     const next = { ...draftRef.current, ...patch };
     if ((["rewrittenText", "firstFramePrompt", "frameReference"] as const).some(key => key in patch && JSON.stringify(patch[key]) !== JSON.stringify(draftRef.current[key]))) next.workflowId = "";
     draftRef.current = next; revision.current++; setDraft(next); setSaveStatus("正在保存…");
@@ -71,7 +74,7 @@ export function ReplicationTaskPanel({ initial, defaults, onUpdate, onBack, ...p
     try { await work(); } catch (e) { if (alive.current) setError(String(e)); }
     finally { busyRef.current = false; if (alive.current) setBusy(false); }
   }
-  useEffect(() => { alive.current = true; return () => { alive.current = false; clearTimeout(timer.current); void flush().catch(() => {}); }; }, []);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; clearTimeout(timer.current); if (!discarding.current) void flush().catch(() => {}); }; }, []);
   useEffect(() => {
     const patch: Partial<ReplicationCase> = {};
     if (!draftRef.current.referenceId && initial.referenceId) Object.assign(patch, { referenceId: initial.referenceId, reference: initial.reference, step: 2, title: initial.reference?.name?.slice(0,100) || draftRef.current.title });
@@ -124,7 +127,19 @@ export function ReplicationTaskPanel({ initial, defaults, onUpdate, onBack, ...p
       rewriteDirection: value.rewriteDirection, persona: value.persona, rules: value.rules, frameReference: value.frameReference, product: null, ratio: "9:16" });
     onUpdate({ ...initial, ...draftRef.current, ...(operation === "analyze" ? { analysisJob: job } : { rewriteJob: job }) });
   }
-  async function exit(back: boolean) { await flush(); onUpdate({ ...initial, ...draftRef.current }); back ? onBack() : props.onClose(); }
+  async function exit(back: boolean) {
+    try { await flush(); }
+    catch (reason) {
+      if (alive.current) {
+        setError(String(reason));
+        setFailedExit({ back, message: userErrorMessage(reason, "任务未能保存，请检查本地存储后重试。") });
+      }
+      return;
+    }
+    if (!alive.current) return;
+    onUpdate({ ...initial, ...draftRef.current });
+    if (back) onBack(); else props.onClose();
+  }
   async function workflow() {
     const value = draftRef.current;
     if (!props.onCreateWorkflow || !value.firstFramePrompt?.trim() || !value.rewrittenText?.trim()) throw new Error("请填写改写结果与首帧画面提示词");
@@ -139,7 +154,8 @@ export function ReplicationTaskPanel({ initial, defaults, onUpdate, onBack, ...p
   const available = localAnalysis ? !localReason : !!capability?.available;
   const price = localAnalysis ? " · 自有订阅" : capability?.available ? ` · ${capability.credits} 积分` : "";
   const canStep = (index: number) => index === 1 || !!draft.referenceId && (index === 2 || !!draft.appliedAnalysisId && !!draft.analysisText?.trim() && (index === 3 || !!draft.appliedRewriteId));
-  return <ModalShell title={draft.reference?.name || draft.title || "复刻任务"} eyebrow="视频复刻" width="lg" className="video-replication vr-task-panel" onClose={() => void action(() => exit(false))} preventClose={busy}
+  return <><ModalShell title={draft.reference?.name || draft.title || "复刻任务"} eyebrow="视频复刻" width="lg" className="video-replication vr-task-panel" onClose={() => void action(() => exit(false))} preventClose={busy || !!failedExit}
+    panelProps={failedExit ? { inert: "" } as React.HTMLAttributes<HTMLDivElement> : undefined}
     headerActions={<div className="vr-actions"><span className="vr-hint" role="status">{saveStatus}</span><button disabled={busy} onClick={() => void action(() => exit(true))}><ArrowLeft size={15} />全部任务</button></div>}>
     <div className="vr-task-layout">
       <nav className="vr-step-nav" aria-label="复刻步骤">{steps.map((name, index) => <button key={name} aria-current={step === index + 1 ? "step" : undefined} disabled={busy || !canStep(index + 1)} onClick={() => change({ step: (index + 1) as ReplicationCase["step"] })}><span>{index + 1}</span><div><small>流程 {index + 1}</small><strong>{name}</strong></div></button>)}</nav>
@@ -199,5 +215,17 @@ export function ReplicationTaskPanel({ initial, defaults, onUpdate, onBack, ...p
         {(analysisJob?.analysis || rewriteJob?.rewriteOriginalText) && step > 1 && <details className="vr-original"><summary>查看模型原文</summary><pre className="vr-payload">{step === 4 ? rewriteJob?.rewriteOriginalText : analysisJob?.analysis}</pre></details>}
       </section>
     </div>
-  </ModalShell>;
+  </ModalShell>
+    {failedExit && <ModalShell title="自动保存失败" preventClose={busy} onClose={() => setFailedExit(null)}
+      footer={<>
+        <button className="app-modal-button is-primary" data-modal-autofocus disabled={busy} onClick={() => void action(() => exit(failedExit.back))}>{busy ? "正在保存…" : "重试保存"}</button>
+        <button className="app-modal-button is-danger" disabled={busy} onClick={() => {
+          discarding.current = true;
+          clearTimeout(timer.current);
+          if (failedExit.back) onBack(); else props.onClose();
+        }}>{failedExit.back ? "放弃未保存更改并返回" : "放弃未保存更改并关闭"}</button>
+      </>}>
+      <p className="text-sm text-muted" role="alert">{failedExit.message}</p>
+    </ModalShell>}
+  </>;
 }

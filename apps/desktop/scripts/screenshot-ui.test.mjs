@@ -327,13 +327,33 @@ try {
   await page.getByRole('button', { name: '复制截图', exact: true }).click();
   assert.equal((await output()).action, 'copy');
   await page.setViewportSize({ width: 800, height: 600 });
-  for (const state of ['empty', 'input', 'drawing', 'loading']) {
+  for (const state of ['empty', 'input', 'drawing', 'polyline', 'loading']) {
     await page.goto(url); await page.waitForFunction(() => window.calls?.some(c => c.command === 'screenshot_show'));
-    if (state === 'input' || state === 'drawing') {
+    const editing = ['input', 'drawing', 'polyline'].includes(state);
+    if (editing) {
       await drag(100, 80, 500, 380);
-      await page.getByRole('button', { name: state === 'input' ? '文字' : '画笔', exact: true }).click();
-      await page.mouse.move(160, 190); await page.mouse.down();
-      if (state === 'input') { await page.mouse.up(); await page.getByLabel('标注文字').fill('输入中'); }
+      await page.getByRole('button', { name: '矩形', exact: true }).click();
+      await drag(120, 110, 150, 140);
+      const tool = { input: '文字', drawing: '画笔', polyline: '直线／折线' }[state];
+      await page.getByRole('button', { name: tool, exact: true }).click();
+      await page.mouse.move(160, 190);
+      await page.mouse.down();
+      if (state !== 'drawing') await page.mouse.up();
+      if (state === 'input') {
+        const input = page.getByLabel('标注文字');
+        await input.fill('输入中');
+        await input.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
+        assert.equal(await input.inputValue(), '输入中', 'IME Escape keeps the active text box');
+      } else {
+        await page.waitForFunction(() => document.querySelector('.snip-draft').width > 0);
+      }
+      await page.keyboard.down('Escape');
+      if (state === 'input') await page.getByLabel('标注文字').waitFor({ state: 'detached' });
+      else await page.waitForFunction(() => document.querySelector('.snip-draft').width === 0);
+      await page.keyboard.down('Escape');
+      await page.keyboard.up('Escape');
+      assert.equal(await page.evaluate(() => window.calls.some(c => c.command === 'screenshot_cancel')), false, `Esc only cancels ${state}, including key repeats`);
+      assert.equal(await page.getByRole('button', { name: '撤销', exact: true }).isEnabled(), true, 'the previous annotation survives');
     }
     if (state === 'loading') { await page.evaluate(async () => { window.imageDelay = 300; await window.nextSession('loading'); }); }
     await page.keyboard.press('Escape');

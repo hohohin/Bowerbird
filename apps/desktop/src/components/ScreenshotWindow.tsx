@@ -227,7 +227,15 @@ export function ScreenshotWindow({ pinned = false }: { pinned?: boolean }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (historyOpen) return;
-      if (event.key === "Escape" && !isImeKeyEvent(event)) { event.preventDefault(); event.stopPropagation(); void close(); return; }
+      if (event.key === "Escape" && !isImeKeyEvent(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.repeat) return;
+        if (textEdit) setTextEdit(null);
+        else if (polyline.current || draft || gesture.current?.kind === "draw") cancelGesture();
+        else void close();
+        return;
+      }
       if (busyRef.current || isEditableKeyTarget(event)) return;
       const mod = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();

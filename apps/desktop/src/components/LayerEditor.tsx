@@ -21,7 +21,7 @@ const resizeCorners = ["bottom-right", "top-left", "top-right", "bottom-left"] a
 type ResizeCorner = typeof resizeCorners[number];
 type LayerGeometryField = "x" | "y" | "width" | "height";
 type LayerOperation = LayerRequest["layer_options"]["operation"];
-type ConfirmLayerAction = { kind: "resplit" } | { kind: "compress"; operation: LayerOperation };
+type ConfirmLayerAction = { kind: "resplit" } | { kind: "compress"; operation: LayerOperation } | { kind: "discard" };
 type LayerPrice = NonNullable<Awaited<ReturnType<typeof api.layerCloudRequest>>["services"]>[number];
 
 function pushHistory(history: LayerDocument[], document: LayerDocument) {
@@ -636,7 +636,7 @@ function LayerEditorPanel({ assetId, projectId }: { assetId: string; projectId: 
       panelProps={{ ...(convertLayer || confirmation ? { inert: "" } : {}), onKeyDownCapture: panelKeyDown }}
       showCloseButton={false}
       onClose={() => void temporarilyExit()}
-      headerActions={<><span className="text-xs text-muted" aria-live="polite">{dirty ? "有未保存的修改" : ""}</span><button className="app-modal-button" disabled={loading || busy} onClick={close}>舍弃修改</button><button className="app-modal-button" data-modal-autofocus disabled={loading || (busy && !cloudWaiting)} onClick={() => void temporarilyExit()}>暂时退出</button></>}
+      headerActions={<><span className="text-xs text-muted" aria-live="polite">{dirty ? "有未保存的修改" : ""}</span><button className="app-modal-button" disabled={loading || busy} onClick={() => dirty ? setConfirmation({ kind: "discard" }) : close()}>舍弃修改</button><button className="app-modal-button" data-modal-autofocus disabled={loading || (busy && !cloudWaiting)} onClick={() => void temporarilyExit()}>暂时退出</button></>}
       description="拆出独立图层，自由调整后重新组合。图层工程保存在本机。"
       footer={<><button className="app-button" disabled={locked || !doc} onClick={() => void exportProject("psd")}>导出 PSD</button>{canExportAi && <button className="app-button" disabled={locked || !doc} title="需要 Windows 本机安装 Adobe Illustrator" onClick={() => void exportProject("ai")}>导出 AI（需 Illustrator）</button>}<button className="app-button" disabled={busy || !doc} onClick={() => void save()}>保存图层工程</button><button className="app-button-primary" disabled={locked || !doc} onClick={() => void exportImage()}>合成图片入库</button></>}>
       <div className="layer-layout">
@@ -720,7 +720,11 @@ function LayerEditorPanel({ assetId, projectId }: { assetId: string; projectId: 
         </aside>
       </div>
     </ModalShell>
-    {confirmation && <ModalShell title={confirmation.kind === "resplit" ? "重新拆分原图？" : "压缩后上传？"} className="layer-convert-confirm" onClose={() => setConfirmation(null)}
+    {confirmation?.kind === "discard" && <ModalShell title="舍弃未保存的修改？" className="layer-convert-confirm" onClose={() => setConfirmation(null)}
+      footer={<><button className="app-modal-button" data-modal-autofocus onClick={() => setConfirmation(null)}>继续编辑</button><button className="app-modal-button is-danger" onClick={close}>确认舍弃</button></>}>
+      <p className="text-sm text-muted">关闭后会舍弃本次未保存的图层修改，保留上次保存的工程。</p>
+    </ModalShell>}
+    {confirmation && confirmation.kind !== "discard" && <ModalShell title={confirmation.kind === "resplit" ? "重新拆分原图？" : "压缩后上传？"} className="layer-convert-confirm" onClose={() => setConfirmation(null)}
       footer={<><button className="app-modal-button" data-modal-autofocus onClick={() => setConfirmation(null)}>取消</button><button className="app-modal-button is-primary" onClick={() => { const action = confirmation; setConfirmation(null); void start(action.kind === "resplit" ? "decompose" : action.operation, action.kind === "compress"); }}>{confirmation.kind === "resplit" ? "确认重新拆分" : "安全压缩后上传"}</button></>}>
       <p className="text-sm text-muted">{confirmation.kind === "resplit" ? "结果取回后会替换当前图层。可以撤销，恢复这次拆分前的工程。" : "图片超出云端上传大小限制。上传副本会按需等比缩小并保留透明通道。原件和本地图层保留原始尺寸。"}</p>
     </ModalShell>}

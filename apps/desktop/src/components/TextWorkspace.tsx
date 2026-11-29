@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, ArrowUp, ChevronDown, FileText, Folder, PanelLeft } from "lucide-react";
 import { api } from "../lib/api";
@@ -11,6 +11,7 @@ import { userErrorMessage } from "../lib/userError";
 import { TextPlateEditor, type TextPlateHandle } from "./TextPlateEditor";
 import { TextDocumentStateChoice } from "./TextDocumentStateChoice";
 import { TextWorkspaceLibrary } from "./TextWorkspaceLibrary";
+import { ModalShell } from "./ModalShell";
 import { PortalTargetContext } from "../lib/portalTarget";
 import "./TextDocumentEditor.css";
 import "./TextWorkspace.css";
@@ -173,9 +174,16 @@ function useToolbarHeight(panel: { current: HTMLDivElement | null }, ready: bool
 }
 
 export function TextWorkspace({ initialDocument, projectId, origin, onChange, onClose, onAddToComposer, onPendingInput }: Props) {
-  const document = useRecentTextDocument(initialDocument, origin, onChange, onPendingInput);
+  const discarded = useRef(false);
+  const document = useRecentTextDocument(initialDocument, origin,
+    (next, context) => { if (!discarded.current) onChange?.(next, context); },
+    capture => onPendingInput?.(() => { if (!discarded.current) capture(); }));
   const [library, setLibrary] = useState(true), [menu, setMenu] = useState<WorkspaceSaveMenu>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
+  const [closeError, setCloseError] = useState("");
+  const [savingOnClose, setSavingOnClose] = useState(false);
+  const closing = useRef(false);
+  const savedSource = useRef(initialDocument);
   const [portalTarget, setPortalTarget] = useState<HTMLDivElement | null>(null);
   const mounted = useRef(true), pending = useRef(false), panel = useRef<HTMLDivElement>(null), plate = useRef<TextPlateHandle>(null);
   useEffect(() => {
@@ -186,7 +194,22 @@ export function TextWorkspace({ initialDocument, projectId, origin, onChange, on
   useToolbarHeight(panel, document.ready);
   const { media, resolveMedia } = useWorkspaceMedia(document.value, mounted, setNotice);
   const activity = { current: document.current, mounted, pending, setBusy, setError, setNotice };
-  const close = () => { if (!document.ready) { onClose(document.bound.current.document); return; } void document.flush().then(() => onClose(document.bound.current.document)).catch(() => {}); };
+  useLayoutEffect(() => {
+    if (document.status === "saved") savedSource.current = document.bound.current.document;
+  }, [document.status, document.bound]);
+  const close = () => {
+    if (closing.current || discarded.current) return;
+    if (!document.ready) { onClose(document.bound.current.document); return; }
+    closing.current = true; setSavingOnClose(true);
+    void document.flush().then(() => {
+      if (mounted.current) onClose(document.bound.current.document);
+    }).catch(reason => {
+      if (mounted.current) setCloseError(userErrorMessage(reason, "文档暂时无法保存，请检查本地存储后重试。"));
+    }).finally(() => {
+      closing.current = false;
+      if (mounted.current) setSavingOnClose(false);
+    });
+  };
   const closeTop = () => { if (menu) setMenu(null); else close(); };
   const openLibrary = () => {
     setLibrary(true);
@@ -204,7 +227,8 @@ export function TextWorkspace({ initialDocument, projectId, origin, onChange, on
   };
   const { draft, value, rename, changeValue } = document;
   const keyDown = (event: React.KeyboardEvent) => workspaceKeyDown(event, panel.current!, closeTop);
-  return createPortal(<div className="text-workspace" ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-label="文本编辑器" onKeyDown={keyDown} onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
+  return createPortal(<><div className="text-workspace" ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-label="文本编辑器" onKeyDown={keyDown}
+    {...(closeError ? { inert: "" } : {})} onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
     <PortalTargetContext.Provider value={portalTarget}>
 
     {(error || document.error) && <div className="text-workspace-feedback is-error" role="alert">{error || document.error}{document.error && !document.stateChoice && <><button onClick={() => void document.retry()?.catch(() => {})}>重试自动保存</button>{document.ready && <button onClick={() => void document.copy()}>另存草稿</button>}</>}</div>}{notice && <div className="text-workspace-feedback" role="status">{notice}</div>}
@@ -220,5 +244,18 @@ export function TextWorkspace({ initialDocument, projectId, origin, onChange, on
       </main>
     </div>
     </PortalTargetContext.Provider>
-  </div>, window.document.body);
+  </div>
+  {closeError && <PortalTargetContext.Provider value={null}>
+    <ModalShell title="自动保存失败" className="!z-[1501]" preventClose={savingOnClose} onClose={() => setCloseError("")}
+      footer={<>
+        <button className="app-modal-button is-primary" data-modal-autofocus disabled={savingOnClose} onClick={close}>{savingOnClose ? "正在保存…" : "重试保存"}</button>
+        <button className="app-modal-button is-danger" disabled={savingOnClose} onClick={() => {
+          discarded.current = true;
+          onClose(savedSource.current);
+        }}>放弃未保存更改并关闭</button>
+      </>}>
+      <p className="text-sm text-muted" role="alert">{closeError}</p>
+    </ModalShell>
+  </PortalTargetContext.Provider>}
+  </>, window.document.body);
 }

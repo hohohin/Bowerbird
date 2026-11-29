@@ -12,7 +12,7 @@ import { videoTime } from "../lib/videoFrame";
 import { userErrorMessage } from "../lib/userError";
 import { paintAudioWaveform } from "./AudioWaveform";
 import { MediaTrimTimeline } from "./MediaTrimTimeline";
-import { ModalShell } from "./ModalShell";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { TacticalSelect } from "./TacticalSelect";
 import "./VideoPlayer.css";
 import "./AudioDetailPlayer.css";
@@ -290,11 +290,8 @@ export function AudioDetailPlayer({ asset, path, sourceKey, duration, onDuration
       {playback.error && <p className="video-player-error" role="alert">{playback.error}</p>}
       {status && <p className={status.error ? "video-player-error" : "video-player-saved"} role={status.error ? "alert" : "status"}>{status.message}</p>}
     </div>
-    {confirming && <ModalShell title="覆盖原音频？" onClose={() => setConfirming(false)} footer={<>
-      <button type="button" className="btn" data-modal-autofocus onClick={() => setConfirming(false)}>取消</button>
-      <button type="button" className="btn btn-primary" onClick={() => void saveTrim(true)}>确认覆盖</button>
-    </>}>
-      <p>裁剪会应用到引用此原件的位置。当前版本的转录文稿会失效。</p>
-    </ModalShell>}
+    <ConfirmDialog open={confirming} title="覆盖原音频？" danger confirmLabel="确认覆盖"
+      message="裁剪会应用到引用此原件的位置。当前版本的转录文稿会失效。"
+      confirmDisabled={!!saving} onCancel={() => setConfirming(false)} onConfirm={() => void saveTrim(true)} />
   </section>;
 }
