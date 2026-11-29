@@ -5,7 +5,9 @@ import { useStore, type DraftEditorRequest } from "../store";
 import { api } from "../lib/api";
 import { notifySuccess } from "../lib/notify";
 import { userErrorMessage } from "../lib/userError";
+import { usePortalTarget } from "../lib/portalTarget";
 import { ModalShell } from "./ModalShell";
+import { TacticalSelect } from "./TacticalSelect";
 import { useLayerViewport } from "./useLayerViewport";
 import { DraftBrushStroke, applyPixelPatches, type BrushPoint, type PixelPatch } from "../lib/draftBrush";
 import { fitDraftCropRatio, resizeDraftCrop, setDraftCropSize, type DraftCropHandle } from "../lib/draftCrop";
@@ -32,7 +34,7 @@ const TOOLS = [
   ["eyedropper", "吸管", "I", Pipette], ["select", "选区", "M", Scan], ["lasso", "自由选区", "L", Lasso], ["crop", "裁剪", "C", Crop],
   ["text", "文字", "T", Type], ["rect", "矩形", "U", Square], ["ellipse", "椭圆", "", Circle], ["arrow", "箭头", "", MoveUpRight],
 ] as const;
-const typing = (node: EventTarget | null) => node instanceof HTMLElement && !!node.closest("input,textarea,select,[contenteditable=true],[data-draft-color-panel]");
+const typing = (node: EventTarget | null) => node instanceof HTMLElement && !!node.closest('input,textarea,select,[role="combobox"],[contenteditable=true],[data-draft-color-panel]');
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const metadataBytes = (doc: DraftWorkingDocument) => JSON.stringify(doc, (key, value) => key === "canvas" ? undefined : value).length * 2;
 
@@ -51,6 +53,7 @@ export function DraftEditor() {
 
 function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
   const close = useStore(state => state.closeDraftEditor);
+  const portalContainer = usePortalTarget();
   const [epoch, setEpoch] = useState(0);
   const [initialDocument] = useState(() => request.assetId ? null : newDraftDocument(1600, 1200, false));
   const working = useRef<DraftWorkingDocument | null>(initialDocument);
@@ -84,7 +87,6 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
   const [fonts, setFonts] = useState(["Arial", "PingFang SC", "Microsoft YaHei", "sans-serif"]);
   const preview = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), composite = useRef<HTMLCanvasElement>(null);
   const fileInput = useRef<HTMLInputElement>(null), inlineText = useRef<HTMLTextAreaElement>(null);
-  const closeDialog = useRef<HTMLDivElement>(null);
   const gesture = useRef<Gesture | null>(null), frame = useRef(0);
   const cursorCircle = useRef<SVGCircleElement>(null);
   const damage = useRef<DraftRect | null | undefined>(undefined);
@@ -232,7 +234,6 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
   useEffect(() => { repaint(); }, [!!doc, loading, epoch]);
 
   useEffect(() => { if (editingText) inlineText.current?.focus({ preventScroll: true }); }, [editingText]);
-  useEffect(() => { if (closeConfirm) closeDialog.current?.querySelectorAll<HTMLButtonElement>("button")[1]?.focus(); }, [closeConfirm]);
 
   function finishText() {
     const before = textBefore.current;
@@ -557,33 +558,30 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
 
   useEffect(() => {
     function key(event: KeyboardEvent) {
-      if (closeConfirm && event.key === "Tab") {
-        const buttons = Array.from(closeDialog.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []);
-        const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
-        buttons[(index + (event.shiftKey ? buttons.length - 1 : 1)) % buttons.length]?.focus();
-        event.preventDefault(); event.stopImmediatePropagation(); return;
-      }
+      if (closeConfirm) return;
+      const command = event.ctrlKey || event.metaKey;
+      const saveShortcut = command && event.key.toLowerCase() === "s";
+      const select = event.target instanceof Element ? event.target.closest('[role="combobox"]') : null;
+      if (select && !saveShortcut && (event.key !== "Escape" || select.getAttribute("aria-expanded") === "true")) return;
       if (library.handleKeyDown(event)) {
         if (event.key === "Tab" && !typing(event.target)) { cancelGesture(); finishText(); finishProperty(); }
         return;
       }
-      if (event.target instanceof Element && event.target.closest("[data-draft-color-panel]")
-        && !((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s")) return;
+      if (event.target instanceof Element && event.target.closest("[data-draft-color-panel]") && !saveShortcut) return;
       if (event.key === "Alt") setAltHeld(true);
       if (event.isComposing) return;
       if (event.code === "Space") return; // useLayerViewport owns the temporary Hand.
-      const input = typing(event.target), command = event.ctrlKey || event.metaKey;
+      const input = typing(event.target);
       let handled = true;
       if (event.key === "Escape") {
         if (busyRef.current) { /* Keep the in-flight save and panel. */ }
-        else if (closeConfirm) setCloseConfirm(false);
         else if (gesture.current) cancelGesture();
         else if (editingText) finishText();
         else if (tool === "crop") chooseTool("move");
         else if (selection) setSelection(null);
         else requestClose();
-      } else if (closeConfirm || busyRef.current || loading) handled = false;
-      else if (command && event.key.toLowerCase() === "s") void save();
+      } else if (busyRef.current || loading) handled = false;
+      else if (saveShortcut) void save();
       else if (input) handled = false;
       else if (command && event.key.toLowerCase() === "z") undo(event.shiftKey);
       else if (command && event.key.toLowerCase() === "y") undo(true);
@@ -614,7 +612,7 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
   } : { x: 0, y: 0 };
   const selectedBounds = selected && tool === "move" && selected.visible;
   const rubberRect = rubber && doc ? draftSelection(rubber.a, rubber.b, doc) : null;
-  return <ModalShell title="草稿编辑器" className="draft-editor" width="lg" preventClose showCloseButton={false} onClose={requestClose}
+  return <><ModalShell title="草稿编辑器" className="draft-editor" width="lg" preventClose showCloseButton={false} onClose={requestClose}
     panelProps={{ onKeyDown: event => { if (event.key !== "Tab") event.stopPropagation(); }, onKeyUp: event => event.stopPropagation(), onPaste: event => {
       if (typing(event.target) || library.open || interactionBusy) return; const files = Array.from(event.clipboardData.files); if (files.length) { event.preventDefault(); void importFiles(files); }
     } }} headerActions={<>
@@ -622,15 +620,18 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
       <span className="draft-save-state">{dirty ? "有未保存的修改" : doc ? "本地草稿" : ""}</span>
       <button className="draft-action" disabled={!doc || interactionBusy} onClick={() => void exportPsd()}>导出 PSD</button>
       <button className="draft-primary" disabled={!doc || interactionBusy || loading || (!dirty && !request.assetId)} onClick={() => void save()}><Save size={15} />{interactionBusy ? "正在处理…" : request.saveToCanvas ? "保存到画板" : "保存工程"}</button>
-      <button className="draft-icon" aria-label="关闭草稿" title="关闭草稿" disabled={interactionBusy} onClick={requestClose}><X size={18} /></button>
+      <button className="draft-icon" aria-label="关闭草稿" title="关闭草稿" disabled={interactionBusy} onClick={event => {
+        event.currentTarget.focus({ preventScroll: true }); requestClose();
+      }}><X size={18} /></button>
     </>}>
-    {error && <div role="alert" className="draft-error">{userErrorMessage(error, "草稿操作失败，请重试")}<button aria-label="收起提示" onClick={() => setError("")}><X size={14} /></button></div>}
+    {error && !closeConfirm && <div role="alert" className="draft-error">{userErrorMessage(error, "草稿操作失败，请重试")}<button aria-label="收起提示" onClick={() => setError("")}><X size={14} /></button></div>}
     {loading ? <div className="draft-empty" role="status">正在读取草稿…</div> : !doc ? <div className="draft-empty"><p>草稿未能打开。关闭后重新选择图片。</p></div> : <>
       <div className="draft-options"><div className="draft-history"><button title="撤销 · ⌘/Ctrl Z" aria-label="撤销" disabled={interactionBusy || !history.current.canUndo} onClick={() => undo()}><Undo2 size={17} /></button><button title="重做 · ⌘/Ctrl Shift Z" aria-label="重做" disabled={interactionBusy || !history.current.canRedo} onClick={() => undo(true)}><Redo2 size={17} /></button></div>
         {tool === "crop" && cropRect ? <>
-          <label>比例<select aria-label="裁剪比例" value={cropRatio} disabled={interactionBusy} onChange={e => changeCropRatio(e.target.value)}>
+          <label>比例<TacticalSelect aria-label="裁剪比例" value={cropRatio} disabled={interactionBusy}
+            portalContainer={portalContainer} menuClassName="draft-select-menu" onValueChange={changeCropRatio}>
             <option value="free">自由</option><option value="original">原始比例</option>{["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"].map(ratio => <option key={ratio}>{ratio}</option>)}
-          </select></label>
+          </TacticalSelect></label>
           <label>宽<input aria-label="裁剪宽度" type="number" min="1" max="4096" value={cropRect.width} disabled={interactionBusy} onChange={e => changeCropSize("width", e.currentTarget.valueAsNumber)} />px</label>
           <label>高<input aria-label="裁剪高度" type="number" min="1" max="4096" value={cropRect.height} disabled={interactionBusy} onChange={e => changeCropSize("height", e.currentTarget.valueAsNumber)} />px</label>
           <button className="draft-primary" disabled={interactionBusy} onClick={applyCrop}><Check size={14} />应用裁剪</button>
@@ -695,11 +696,17 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
             <div className="draft-fields">{property("位置 X", selected.x, -100000, 100000, x => patchLayer(selected.id, { x }, false))}{property("位置 Y", selected.y, -100000, 100000, y => patchLayer(selected.id, { y }, false))}
               {property("图层宽度", selected.width, 1, Math.min(4096, 4096 * selected.width / selected.height), width => patchLayer(selected.id, { width, height: selected.height * width / selected.width }, false))}{property("图层高度", selected.height, 1, Math.min(4096, 4096 * selected.height / selected.width), height => patchLayer(selected.id, { height, width: selected.width * height / selected.height }, false))}</div>
             {selected.text && <div className="draft-text-properties"><button className="draft-action" onClick={() => startText(selected)}>编辑画布文字</button>
-              <label>字体<select aria-label="文字字体" value={selected.text.fontFamily} onChange={e => patchLayer(selected.id, { text: { ...selected.text!, fontFamily: e.target.value } })}>{Array.from(new Set([selected.text.fontFamily, ...fonts])).map(font => <option key={font}>{font}</option>)}</select></label>
+              <label>字体<TacticalSelect aria-label="文字字体" value={selected.text.fontFamily}
+                portalContainer={portalContainer} menuClassName="draft-select-menu" onValueChange={fontFamily => patchLayer(selected.id, { text: { ...selected.text!, fontFamily } })}>
+                {Array.from(new Set([selected.text.fontFamily, ...fonts])).map(font => <option key={font} value={font}>{font}</option>)}
+              </TacticalSelect></label>
               {property("字号", selected.text.fontSize, 1, 2000, fontSize => patchText({ fontSize }))}
               <label>文字颜色<input type="color" aria-label="文字颜色" value={selected.text.color} onChange={e => patchLayer(selected.id, { text: { ...selected.text!, color: e.target.value } })} /></label>
               <label className="draft-check"><input type="checkbox" checked={selected.text.bold} onChange={e => patchLayer(selected.id, { text: { ...selected.text!, bold: e.target.checked } })} />粗体</label>
-              <label>对齐<select aria-label="文字对齐" value={selected.text.align} onChange={e => patchLayer(selected.id, { text: { ...selected.text!, align: e.target.value as LayerText["align"] } })}><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select></label>
+              <label>对齐<TacticalSelect aria-label="文字对齐" value={selected.text.align}
+                portalContainer={portalContainer} menuClassName="draft-select-menu" onValueChange={align => patchLayer(selected.id, { text: { ...selected.text!, align: align as LayerText["align"] } })}>
+                <option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option>
+              </TacticalSelect></label>
             </div>}
           </fieldset>}
         </aside>}
@@ -708,6 +715,15 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
     </>}
     {library.panel}
     <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" multiple hidden onChange={e => { void importFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
-    {closeConfirm && <div ref={closeDialog} className="draft-close-confirm" role="alertdialog" aria-modal="true" aria-label="保存草稿修改"><div><h3>保存草稿修改？</h3><p>保存后可再次打开并继续编辑图层。</p><div><button className="draft-action" disabled={interactionBusy} onClick={close}>放弃修改</button><button className="draft-action" disabled={interactionBusy} onClick={() => setCloseConfirm(false)}>继续编辑</button><button className="draft-primary" disabled={interactionBusy} onClick={() => void save()}>保存并退出</button></div></div></div>}
-  </ModalShell>;
+  </ModalShell>
+    {closeConfirm && <ModalShell title="保存草稿修改？" className="draft-close-dialog" preventClose={interactionBusy}
+      onClose={() => setCloseConfirm(false)} footer={<>
+        <button type="button" className="app-modal-button is-danger" disabled={interactionBusy} onClick={close}>放弃修改</button>
+        <button type="button" className="app-modal-button" data-modal-autofocus disabled={interactionBusy} onClick={() => setCloseConfirm(false)}>继续编辑</button>
+        <button type="button" className="app-modal-button is-primary" disabled={interactionBusy} onClick={() => void save()}>保存并退出</button>
+      </>}>
+      <p className="text-[13px] leading-6 text-muted">保存后可再次打开并继续编辑图层。</p>
+      {error && <p role="alert" className="draft-error">{userErrorMessage(error, "草稿操作失败，请重试")}</p>}
+    </ModalShell>}
+  </>;
 }

@@ -11,7 +11,7 @@ export function QuickTransferReceiveDestination({ destinations, active, locked, 
   locked: boolean;
   disabled: boolean;
 }) {
-  const { options, selected, selectedKey, location, saving, error, select, saveDefault } = destinations;
+  const { options, selected, selectedKey, location, saving, loadError, actionError, select, saveDefault, reload } = destinations;
   const shown = locked ? active : location;
   const saved = options?.defaults.savedFolder;
   const warning = !locked && options?.defaults.warning;
@@ -55,7 +55,7 @@ export function QuickTransferReceiveDestination({ destinations, active, locked, 
                 {folder.id === saved?.folderId ? `${label}（默认）` : label}
               </option>)}
             </optgroup>}
-          </> : <option value="">{error ? "暂时无法读取" : "正在读取…"}</option>}
+          </> : <option value="">{loadError ? "暂时无法读取" : "正在读取…"}</option>}
         </TacticalSelect>
         {!locked && shown?.kind === "folder" && selected.kind === "folder" && selected.folderId !== saved?.folderId &&
           <button type="button" disabled={disabled || saving} onClick={() => void saveDefault(selected.folderId)}>设为默认</button>}
@@ -63,7 +63,11 @@ export function QuickTransferReceiveDestination({ destinations, active, locked, 
       </div>
       {shown && <p className="quick-transfer-destination-path" title={shown.directory}>{shown.directory}</p>}
       {warning && <p id="quick-transfer-default-warning" className="quick-transfer-notice" role="status">{warning}</p>}
-      {!locked && error && <p className="quick-transfer-error" role="alert">{error}</p>}
+      {!locked && loadError && <div className="quick-transfer-error">
+        <p role="alert">{loadError}</p>
+        <button type="button" disabled={disabled} onClick={reload}>重新读取</button>
+      </div>}
+      {!locked && actionError && <p className="quick-transfer-error" role="alert">{actionError}</p>}
     </div>
   </div>;
 }
@@ -76,11 +80,12 @@ export function QuickTransferNetwork({ network, activeAddress, active, disabled 
   return <>
     <div className="quick-transfer-network">
       <label htmlFor="quick-transfer-address">局域网地址</label>
-      <select id="quick-transfer-address" value={activeAddress || address} disabled={disabled || active || loading || !shownAddresses.length}
-        onChange={event => network.setAddress(event.target.value)}>
+      <TacticalSelect id="quick-transfer-address" className="min-w-0 flex-1 font-mono" aria-label="局域网地址"
+        value={activeAddress || address} disabled={disabled || active || loading || !shownAddresses.length}
+        onValueChange={network.setAddress}>
         {!shownAddresses.length && <option value="">{loading ? "正在查找…" : "无可用地址"}</option>}
         {shownAddresses.map(ip => <option key={ip} value={ip}>{ip}</option>)}
-      </select>
+      </TacticalSelect>
       {!active && <button type="button" disabled={disabled || loading} onClick={() => void network.refresh()}>刷新地址</button>}
     </div>
     {!active && !loading && !addresses.length && <p className="quick-transfer-notice">未找到可用的局域网地址，请连接 Wi-Fi 或有线网络后刷新。</p>}

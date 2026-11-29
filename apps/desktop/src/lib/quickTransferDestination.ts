@@ -28,6 +28,7 @@ export function useQuickTransferDestinations(enabled: boolean, projectId: string
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const defaultRevision = useRef(0);
   useEffect(() => {
     let disposed = false;
@@ -51,11 +52,11 @@ export function useQuickTransferDestinations(enabled: boolean, projectId: string
         setSelected(initialQuickTransferDestination(projectId, projects, currentDefaults.effective));
         setOptions({ defaults: currentDefaults, projects, folders });
       } catch (error) {
-        if (!disposed) setLoadError(userErrorMessage(error, "暂时无法读取接收落点，请重新打开快传。"));
+        if (!disposed) setLoadError(userErrorMessage(error, "暂时无法读取接收落点，请重新读取。"));
       }
     })();
     return () => { disposed = true; };
-  }, [enabled, projectId]);
+  }, [enabled, projectId, loadAttempt]);
 
   const defaults = options?.defaults;
   const selectedKey = quickTransferDestinationKey(selected);
@@ -100,7 +101,8 @@ export function useQuickTransferDestinations(enabled: boolean, projectId: string
   return {
     options, selected, selectedKey, select, saving, saveDefault,
     location: enabled && options ? fromDefaults ?? (preview && quickTransferDestinationKey(preview) === selectedKey ? preview : null) : null,
-    error: loadError || actionError,
+    loadError, actionError,
+    reload: () => setLoadAttempt(attempt => attempt + 1),
   };
 }
 

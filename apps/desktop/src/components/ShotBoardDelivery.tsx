@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ModalShell } from "./ModalShell";
+import { TacticalSelect } from "./TacticalSelect";
 import { useStore } from "../store";
 import { api } from "../lib/api";
 import { canvasWorkflowController } from "../lib/canvasWorkflowRuntime";
@@ -9,6 +10,7 @@ import { newWorkflowNode, type WorkflowNode } from "../lib/canvasWorkflow";
 import { DEFAULT_VIDEO_OPTIONS, videoDurationRange } from "../lib/videoGeneration";
 import { replicationAnalysisNote } from "../lib/replicationAnalysisNote";
 import { userErrorMessage } from "../lib/userError";
+import { usePortalTarget } from "../lib/portalTarget";
 import type { Asset, NewCanvasNode } from "../lib/types";
 
 export type ShotDeliveryRow = { start: number; end: number; index: number; texts: readonly [string, string, string]; speech: string };
@@ -148,14 +150,17 @@ async function deliver(projectId: string, { mode, assetId, sourceHash, rows }: P
 }
 export function ShotBoardDelivery(props: Props) {
   const projects = useStore((s) => s.projects);
+  const projectFieldId = useId();
+  const portalContainer = usePortalTarget();
   const [projectId, setProjectId] = useState(
     projects.some((p) => p.id === props.currentProjectId) ? props.currentProjectId! : "",
   );
   const [receipt, setReceipt] = useState<{ nodeId: string; existing: boolean }>();
   const [busy, setBusy] = useState(false), lock = useRef(false);
   const [error, setError] = useState("");
+  const projectAvailable = projects.some(project => project.id === projectId);
   async function submit() {
-    if (lock.current || !projectId) return;
+    if (lock.current || !projectAvailable) return;
     lock.current = true;
     setBusy(true);
     setError("");
@@ -200,7 +205,7 @@ export function ShotBoardDelivery(props: Props) {
             <button className="app-modal-button" disabled={busy} onClick={props.onClose}>取消</button>
             <button
               className="app-modal-button is-primary"
-              disabled={!projectId || busy}
+              disabled={!projectAvailable || busy}
               onClick={() => void submit()}
             >
               {busy ? "正在保存…" : "生成到画板"}
@@ -210,15 +215,16 @@ export function ShotBoardDelivery(props: Props) {
     >
       {receipt
         ? <p>{projects.find((p) => p.id === projectId)?.name} · {props.rows.length} 个镜头</p>
-        : (
-          <label className="shot-project-label">
-            目标项目
-            <select value={projectId} disabled={busy} onChange={(e) => setProjectId(e.target.value)}>
+        : projects.length ? (
+          <div className="shot-project-label">
+            <label htmlFor={projectFieldId}>目标项目</label>
+            <TacticalSelect id={projectFieldId} aria-label="目标项目" portalContainer={portalContainer}
+              value={projectAvailable ? projectId : ""} disabled={busy} onValueChange={setProjectId}>
               <option value="">选择项目</option>
               {projects.map((p) => <option value={p.id} key={p.id}>{p.name}</option>)}
-            </select>
-          </label>
-        )}
+            </TacticalSelect>
+          </div>
+        ) : <p role="status">暂无可用项目，请先创建项目后再交付</p>}
       {!receipt && props.mode === "workflow" &&
         props.rows.some((row) => generationSeconds(row) !== (row.end - row.start) / 1000) &&
         (

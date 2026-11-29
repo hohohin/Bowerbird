@@ -13,6 +13,7 @@ import { finishTextDocumentSave, getTextDocumentDraft, keepTextDocumentDraft, su
 import { userErrorMessage } from "../lib/userError";
 import { TextPlateEditor, type TextPlateHandle } from "./TextPlateEditor";
 import { TextDocumentStateChoice } from "./TextDocumentStateChoice";
+import { ConfirmDialog } from "./ConfirmDialog";
 import "./TextDocumentEditor.css";
 
 interface Props { asset: Asset; onSaved?(): void; onDirtyChange?(dirty: boolean): void }
@@ -29,6 +30,7 @@ function DocumentSession({ asset, onSaved, onDirtyChange }: Props) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [saving, setSaving] = useState(false), [inserting, setInserting] = useState(false);
+  const [confirmReload, setConfirmReload] = useState(false);
   const [stateChoice, setStateChoice] = useState<{ draft: TextDocumentDraft; value: DocumentValue; mismatch: DocumentStateMismatch }>();
   const [recovering, setRecovering] = useState(false);
   const current = useRef(draft), mounted = useRef(true), plate = useRef<TextPlateHandle>(null);
@@ -158,7 +160,7 @@ function DocumentSession({ asset, onSaved, onDirtyChange }: Props) {
     } finally { if (mounted.current) setSaving(false); }
   }
   async function reload() {
-    if (saving || (dirty && !window.confirm("重新读取会放弃当前未保存的更改，是否继续？"))) return;
+    if (saving) return;
     captureValue();
     const ticket = ++readEpoch.current;
     try { const base = await textDocuments.read(asset.id); if (mounted.current && ticket === readEpoch.current) { loadDraft({ base, text: base.text, mode: draft?.mode ?? "body" }); setError(""); setNotice(""); } }
@@ -184,14 +186,17 @@ function DocumentSession({ asset, onSaved, onDirtyChange }: Props) {
     finally { insertion?.cancel(); if (mounted.current) setInserting(false); }
   }
 
-  return <section className="text-document-editor" data-text-document-editor onKeyDown={event => {
+  return <><section className="text-document-editor" data-text-document-editor onKeyDown={event => {
     event.stopPropagation();
     if (!event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); void save(); }
   }}>
     <div className="text-document-toolbar">
       {!stateChoice && draft?.base.format === "markdown" && <div className="text-document-modes"><button aria-pressed={draft.mode === "body"} onClick={() => switchMode("body")}>正文</button><button aria-pressed={draft.mode === "source"} onClick={() => switchMode("source")}>源码</button></div>}
       <span className="text-document-save-state">{dirty ? "磁盘原件 · 有未保存更改" : "磁盘原件 · 手动保存"}</span>
-      <button aria-label="重新读取原文件" title="重新读取原文件" disabled={saving || !!stateChoice} onClick={() => void reload()}><RotateCcw size={14}/></button>
+      <button aria-label="重新读取原文件" title="重新读取原文件" disabled={saving || !!stateChoice} onClick={event => {
+        if (dirty) { event.currentTarget.focus({ preventScroll: true }); setConfirmReload(true); }
+        else void reload();
+      }}><RotateCcw size={14}/></button>
       <button disabled={!dirty || saving || !!stateChoice} onClick={() => void save()}><Save size={14}/>{saving ? "保存中…" : "保存"}</button>
     </div>
     {error && <div className="text-document-error" role="alert">{error}</div>}
@@ -202,5 +207,9 @@ function DocumentSession({ asset, onSaved, onDirtyChange }: Props) {
       : draft.mode === "source" ? <textarea className="text-document-source" aria-label="Markdown 源码" value={draft.text} spellCheck={false} onChange={event => changeText(event.target.value)} />
       : <TextPlateEditor ref={plate} value={value} media={media} onChange={changeValue} onDropAssets={attachAssets}
           insertSource={{ label: "从电脑连接素材原件", disabled: inserting, run: () => void insertFiles() }} />}
-  </section>;
+  </section>
+    <ConfirmDialog open={confirmReload} title="重新读取原文件？"
+      message="重新读取会放弃当前未保存的更改，是否继续？" confirmLabel="确认重新读取" danger
+      onConfirm={() => { setConfirmReload(false); void reload(); }} onCancel={() => setConfirmReload(false)} />
+  </>;
 }

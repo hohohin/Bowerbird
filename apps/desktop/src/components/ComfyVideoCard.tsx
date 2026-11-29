@@ -35,15 +35,27 @@ function EnvironmentAction({ label, disabled, hint, onClick }: {
   label: string; disabled: boolean; hint: string; onClick: () => void;
 }) {
   const hintId = useId();
+  const action = useRef<HTMLSpanElement>(null);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const showHint = (hovered || focused) && !dismissed;
-  return <span className="comfy-environment-action" tabIndex={disabled ? 0 : undefined}
+  useEffect(() => {
+    const panel = action.current?.closest("dialog");
+    if (!showHint || !panel) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setDismissed(true);
+    };
+    panel.addEventListener("keydown", dismiss);
+    return () => panel.removeEventListener("keydown", dismiss);
+  }, [showHint]);
+  return <span ref={action} className="comfy-environment-action" tabIndex={disabled ? 0 : undefined}
     role={disabled ? "group" : undefined} aria-label={disabled ? label : undefined} aria-describedby={disabled ? hintId : undefined}
     onMouseEnter={() => { setHovered(true); setDismissed(false); }} onMouseLeave={() => setHovered(false)}
-    onFocus={() => { setFocused(true); setDismissed(false); }} onBlur={() => setFocused(false)}
-    onKeyDown={event => { if (event.key === "Escape" && showHint) { event.preventDefault(); event.stopPropagation(); setDismissed(true); } }}>
+    onFocus={() => { setFocused(true); setDismissed(false); }} onBlur={() => setFocused(false)}>
     <button type="button" disabled={disabled} aria-describedby={hintId} onClick={onClick}>{label}</button>
     <span id={hintId} role="tooltip" className="comfy-environment-tooltip" hidden={!showHint}>{hint}</span>
   </span>;
@@ -69,6 +81,8 @@ export function ComfyEnvironmentControl({ node, disabled, onChange, imageMode, c
   const endpoint = imageMode ? H3_IMAGE_ENDPOINT : options.endpoint;
   const dialog = useRef<HTMLDialogElement>(null);
   const dot = useRef<HTMLButtonElement>(null);
+  const pickingRef = useRef(false);
+  const [picking, setPicking] = useState(false);
   const [directory, setDirectory] = useState<string>();
   const [driverOpening, setDriverOpening] = useState(false);
   const [pickerError, setPickerError] = useState("");
@@ -96,13 +110,13 @@ export function ComfyEnvironmentControl({ node, disabled, onChange, imageMode, c
     : existing.length || environment?.installed ? "无法启动"
     : !environment?.canInstall ? "暂不可安装"
     : failed ? "重试安装" : environment.phase === "cancelled" ? "继续安装" : "安装";
-  const actionDisabled = disabled || checking || acting || preparing || ready || (!recheck && !needsDriver && !canPrepare && !environment?.canInstall);
+  const actionDisabled = disabled || checking || acting || preparing || picking || ready || (!recheck && !needsDriver && !canPrepare && !environment?.canInstall);
   const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
   const message = cancelling ? "正在取消，已下载文件会保留"
     : connectionError ? userErrorMessage(connectionError, "暂时无法检查本地生成环境，请重新检测。") : (checking ? "正在检查本机环境…" : ready && environment?.phase !== "ready" && environment?.phase !== "recoverable"
     ? "环境已就绪，运行卡片时会自动启动" : userErrorMessage(environment?.message, "环境未就绪，请重新检测或检查安装位置。"));
   const busyHint = disabled ? "当前生成任务正在执行，请等待任务结束或停止任务后再调整环境。"
-    : driverOpening ? "正在匹配官方显卡驱动，请稍候，勿重复点击。"
+    : picking ? "正在选择目录，请先完成当前选择。" : driverOpening ? "正在匹配官方显卡驱动，请稍候，勿重复点击。"
     : checking ? "正在检测本机环境，请稍候；检测完成后会自动更新可用操作。"
     : preparing || acting ? `${message}。请等待当前操作完成，无需重复操作；安装期间关闭面板仍会继续。`
     : ready ? "环境已就绪，无需再次安装；可以直接开始生成。" : "";
@@ -112,15 +126,23 @@ export function ComfyEnvironmentControl({ node, disabled, onChange, imageMode, c
     : canPrepare ? `${message}。点击启动已有环境并检查模型，无需重新下载。`
     : `${failed ? `${message}。` : ""}点击下载并安装所需环境，已下载的资源会校验后继续使用。`);
   useEffect(() => { onStatusChange?.({ ready: ready && !checking && !acting, checking, message }); }, [ready, checking, acting, message, onStatusChange]);
-  async function selectExisting() {
+  async function pickDirectory(existing: boolean) {
+    if (pickingRef.current) return;
+    pickingRef.current = true;
+    setPicking(true);
     setPickerError("");
     try {
-      const selected = await open({ directory: true, multiple: false, title: "选择已有 ComfyUI" });
+      const selected = await open({ directory: true, multiple: false, title: existing ? "选择已有 ComfyUI" : "选择本地部署工作流的安装位置" });
       if (typeof selected !== "string") return;
-      await check.run("select_existing", selected);
-      setDirectory(undefined);
+      if (existing) {
+        await check.run("select_existing", selected);
+        setDirectory(undefined);
+      } else setDirectory(selected);
     } catch (error) {
       setPickerError(String(error));
+    } finally {
+      pickingRef.current = false;
+      setPicking(false);
     }
   }
   async function install() {
@@ -135,21 +157,28 @@ export function ComfyEnvironmentControl({ node, disabled, onChange, imageMode, c
     }
   }
   return <>
-    <button ref={dot} type="button" className={`comfy-environment-dot${imageMode ? " h3-image-environment" : ""}${ready ? " is-ready" : ""}${composer ? " composer-environment" : ""}`}
+    <button ref={dot} id={`${panelId}-dot`} type="button" className={`comfy-environment-dot${imageMode ? " h3-image-environment" : ""}${ready ? " is-ready" : ""}${composer ? " composer-environment" : ""}`}
       aria-label={imageMode && checking ? "本地部署工作流：正在检测环境" : ready ? "本地部署工作流：环境就绪" : "本地部署工作流：环境未就绪，打开环境设置"}
-      aria-haspopup="dialog" aria-controls={panelId} title={message} onClick={() => { if (!ready) {
+      aria-haspopup={ready ? undefined : "dialog"} aria-controls={ready ? undefined : panelId} title={message} onClick={() => { if (!ready) {
         dialog.current?.showModal();
         if (!acting && !preparing) { setPickerError(""); void check.refresh(); }
       } }}>
       {imageMode ? (checking ? <Ellipsis size={14} aria-hidden="true" /> : ready ? <Check size={14} aria-hidden="true" /> : <CircleAlert size={14} aria-hidden="true" />) : composer && (!ready || checking) ? <><CircleAlert size={13} aria-hidden="true" /><span className="environment-full">{checking ? "正在检测环境…" : "环境未就绪，点击配置"}</span><span className="environment-short">{checking ? "检测中…" : "配置环境"}</span></> : <span aria-hidden="true" />}
     </button>
     {createPortal(<dialog ref={dialog} id={panelId} className="comfy-environment-panel" aria-label="本地部署工作流环境设置"
-      onClose={() => dot.current?.focus()} onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}
+      style={{ borderRadius: 0, borderColor: "var(--bb-line)", boxShadow: "8px 8px 0 -1px var(--bb-surface), 8px 8px 0 0 var(--bb-line)" }}
+      onClose={() => dot.current?.focus({ preventScroll: true })} onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}
       onClick={event => { event.stopPropagation(); if (event.target === event.currentTarget) {
         const bounds = event.currentTarget.getBoundingClientRect();
         if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) event.currentTarget.close();
       } }}>
-      <h2>本地部署工作流</h2>
+      <header className="flex items-start justify-between gap-2">
+        <h2>本地部署工作流</h2>
+        <a href={`#${panelId}-dot`} className="app-modal-close" aria-label="关闭环境设置" title="关闭环境设置"
+          onClick={event => { event.preventDefault(); dialog.current?.close(); }}>
+          <X size={16} aria-hidden="true" />
+        </a>
+      </header>
       <p role="status">{message}</p>
       {environment?.hardware?.gpus.map((gpu, index) => <p key={index} className="comfy-install-path">{gpu.name}
         {gpu.memoryMib != null && ` · 显存 ${(gpu.memoryMib / 1024).toFixed(1)} GB`}
@@ -162,13 +191,10 @@ export function ComfyEnvironmentControl({ node, disabled, onChange, imageMode, c
         <small>{gb(environment.completedBytes)} / {gb(environment.downloadBytes)} · 关闭面板后继续安装</small>
       </>}
       <div className="comfy-environment-actions">
-        <EnvironmentAction label="选择已有 ComfyUI" disabled={disabled || checking || acting || preparing}
-          hint={busyHint || "保存已有 ComfyUI 的位置，供下次检测和启动使用。"} onClick={() => void selectExisting()} />
-        <EnvironmentAction label="安装位置" disabled={disabled || checking || acting || preparing || ready}
-          hint={busyHint || "选择安装位置后，应用会创建独立目录并检查磁盘空间。"} onClick={async () => {
-          try { const selected = await open({ directory: true, multiple: false, title: "选择本地部署工作流的安装位置" }); if (typeof selected === "string") { setPickerError(""); setDirectory(selected); } }
-          catch (error) { setPickerError(String(error)); }
-        }} />
+        <EnvironmentAction label="选择已有 ComfyUI" disabled={disabled || checking || acting || preparing || picking}
+          hint={busyHint || "保存已有 ComfyUI 的位置，供下次检测和启动使用。"} onClick={() => void pickDirectory(true)} />
+        <EnvironmentAction label="安装位置" disabled={disabled || checking || acting || preparing || ready || picking}
+          hint={busyHint || "选择安装位置后，应用会创建独立目录并检查磁盘空间。"} onClick={() => void pickDirectory(false)} />
         <EnvironmentAction label={actionLabel} disabled={actionDisabled} hint={actionHint} onClick={() => void install()} />
         {preparing && <EnvironmentAction label={environment?.phase === "starting" ? "取消启动" : "暂停安装"}
           disabled={!canCancel || cancelling} hint="已下载文件会保留，可以稍后继续安装。" onClick={() => void check.run("cancel")} />}

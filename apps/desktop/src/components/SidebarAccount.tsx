@@ -7,6 +7,7 @@ import type { SettingsRequest, SettingsSection } from "../lib/types";
 import { updateDownloadPercent, useAppUpdater } from "../lib/appUpdater";
 import { NotificationBell } from "./NotificationBell";
 import { AccountLogoutConfirmation } from "./AccountLogoutConfirmation";
+import { ContextMenu } from "./ContextMenu";
 
 /**
  * 顶栏头像进入账号管理，余额直达积分明细。旧侧栏保留菜单。
@@ -35,7 +36,6 @@ export function SidebarAccount({ collapsed = false, onInteractionChange, placeme
   const request = useStore(s => s.settingsRequest);
   const [settingsOrigin, setSettingsOrigin] = useState<{ request: SettingsRequest; trigger: "gear" | "account" | "credits" | "update" } | null>(null);
   const settingsOpen = request !== null && settingsOrigin?.request === request;
-  const rootRef = useRef<HTMLDivElement>(null);
 
   const loggedIn = cloudAuth?.logged_in === true;
   const current = accountEntitlement(cloudEntitlement, loggedIn ? cloudAuth?.user_id : null);
@@ -70,30 +70,13 @@ export function SidebarAccount({ collapsed = false, onInteractionChange, placeme
   }
 
   function openAccountDetail() {
+    if (!topbar) triggerRef.current?.focus({ preventScroll: true });
     setOpen(false);
     setAccountOnboardingForceOpen(true);
   }
 
-  useEffect(() => {
-    if (!open) return;
-    const frame = topbar ? requestAnimationFrame(() => rootRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()) : null;
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") { event.preventDefault(); setOpen(false); triggerRef.current?.focus(); }
-    }
-    function onMouseDown(event: MouseEvent) {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
-    }
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("mousedown", onMouseDown);
-    return () => {
-      if (frame !== null) cancelAnimationFrame(frame);
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("mousedown", onMouseDown);
-    };
-  }, [open, topbar]);
-
   return (
-    <div ref={rootRef} className={topbar ? "topbar-account" : `relative border-t border-edge px-1 pb-1 pt-2 ${collapsed ? "mt-auto w-full" : "mt-2"}`}>
+    <div className={topbar ? "topbar-account" : `relative border-t border-edge px-1 pb-1 pt-2 ${collapsed ? "mt-auto w-full" : "mt-2"}`}>
       {topbar && updateVersion && <span className="topbar-update-slot">
         <button type="button" className="topbar-update-button" data-install-icon={installIcon || undefined}
           title={updateLabel} aria-label={updateLabel} aria-haspopup={installIcon ? undefined : "dialog"} aria-disabled={updatePhase === "installing" || undefined}
@@ -109,8 +92,8 @@ export function SidebarAccount({ collapsed = false, onInteractionChange, placeme
         </button>
       </span>}
       {topbar && <NotificationBell />}
-      {open && (
-        <div className={`app-popover mb-1.5 flex flex-col gap-0.5 ${topbar ? "topbar-account-menu" : collapsed ? "absolute bottom-full left-1 z-[60] w-56" : "relative"}`} role="menu" aria-label="账号与设置">
+      {!topbar && open && triggerRef.current && (
+        <ContextMenu anchor={triggerRef.current} label="账号与设置" onClose={() => setOpen(false)}>
           {loggedIn ? (
             <>
               <div className="px-2 py-1 text-[11px] text-muted">
@@ -180,7 +163,7 @@ export function SidebarAccount({ collapsed = false, onInteractionChange, placeme
               </button>
             </>
           )}
-        </div>
+        </ContextMenu>
       )}
 
       {topbar && <button type="button" className="app-button-dark relative" title={gearLabel} aria-label={gearLabel}

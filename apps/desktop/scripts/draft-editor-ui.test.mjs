@@ -11,12 +11,19 @@ const errors = []; page.on("pageerror", e => errors.push(e.message));
 const dialog = page.getByRole("dialog", { name: "草稿编辑器", exact: true });
 const button = name => dialog.getByRole("button", { name, exact: true });
 const field = name => dialog.getByLabel(name, { exact: true });
+const confirm = page.getByRole("dialog", { name: "保存草稿修改？", exact: true });
 const canvas = () => dialog.locator("[data-draft-canvas]");
 const png = () => canvas().evaluate(c => c.toDataURL());
 const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+async function chooseOption(name, option) {
+  const select = dialog.getByRole("combobox", { name, exact: true });
+  await select.click();
+  await page.getByRole("listbox", { name, exact: true }).getByRole("option", { name: option, exact: true }).click();
+  assert.equal(await select.innerText(), option);
+}
 async function configureCanvas(width, height, transparent) {
   await button("裁剪").click();
-  await field("裁剪比例").selectOption("free");
+  await chooseOption("裁剪比例", "自由");
   await field("裁剪宽度").fill(String(width)); await field("裁剪高度").fill(String(height));
   await button("应用裁剪").click(); await settle();
   const toggle = button(`${transparent ? "隐藏" : "显示"} 背景`);
@@ -51,13 +58,17 @@ async function draw(tool, x1, y1, x2, y2) {
 async function pixel(x, y) { await settle(); return canvas().evaluate((c, [x,y]) => Array.from(c.getContext("2d").getImageData(x,y,1,1).data), [x,y]); }
 async function discard() {
   await button("关闭草稿").click();
-  const confirm = page.getByRole("alertdialog");
   if (await confirm.count()) await confirm.getByRole("button", { name: "放弃修改" }).click();
   await dialog.waitFor({ state: "hidden" });
 }
 try {
   await page.goto("http://127.0.0.1:1564/scripts/fixtures/draft-editor/preview.html");
   await openDefault();
+  await button("裁剪").click();
+  await chooseOption("裁剪比例", "1:1");
+  assert.equal(await field("裁剪宽度").inputValue(), await field("裁剪高度").inputValue());
+  await chooseOption("裁剪比例", "自由");
+  await button("取消裁剪").click();
   await draw("画笔", 120, 120, 300, 120);
   assert.deepEqual(await pixel(200, 120), [34, 34, 34, 255], "default document draws immediately without opening settings");
   const defaultPainted = await png();
@@ -102,9 +113,10 @@ try {
   assert.ok((await pixel(190,293))[3]>0,"thin arrows keep the entire arrowhead");
   await button("撤销").click(); await settle(); assert.equal(await png(),blank);
 
-  await field("前景颜色").fill("#e63322"); await field("画笔大小").fill("30");
+  // Channel endpoints keep antialiased pixels stable through the saved PNG round trip.
+  await field("前景颜色").fill("#ff0000"); await field("画笔大小").fill("30");
   await draw("画笔", 80,100,540,100);
-  assert.deepEqual((await pixel(250,100)).slice(0,3), [230,51,34]);
+  assert.deepEqual((await pixel(250,100)).slice(0,3), [255,0,0]);
   const painted = await png();
   await button("撤销").click(); await settle(); assert.equal(await png(), blank);
   await button("重做").click(); await settle(); assert.equal(await png(), painted);
@@ -125,7 +137,7 @@ try {
   assert.equal((await pixel(100,250))[3],0,"Delete first cancels the active stroke then clears selection");
   await button("撤销").click(); await settle(); assert.equal(await png(),filled,"clear undo excludes half-finished stroke");
   await button("撤销").click(); await settle(); assert.equal(await png(),painted,"second undo reaches the pre-fill document");
-  await button("重做").click(); await field("前景颜色").fill("#e63322");
+  await button("重做").click(); await field("前景颜色").fill("#ff0000");
   await draw("选区",50,200,180,300);
   await draw("画笔",30,250,220,250); assert.equal((await pixel(200,250))[3],0,"brush clips to selection");
   await dialog.locator(".draft-preview").focus(); await page.keyboard.press("Delete"); assert.equal((await pixel(100,250))[3],0);
@@ -160,15 +172,39 @@ try {
   assert.equal(await field("画布文字").count(),1,"IME Escape cannot exit text editing");
   await field("画布文字").press("Escape"); assert.equal(await field("画布文字").count(),0);
   await field("字号").fill("36"); await field("图层名称").click();
-  await field("文字字体").selectOption("Arial"); await field("文字对齐").selectOption("center");
+  await chooseOption("文字字体", "PingFang SC");
+  await chooseOption("文字字体", "Arial");
+  const align = dialog.getByRole("combobox", { name: "文字对齐", exact: true });
+  await align.scrollIntoViewIfNeeded();
+  await align.focus();
+  await settle();
+  await page.keyboard.press("ArrowDown");
+  const alignment = page.getByRole("listbox", { name: "文字对齐" });
+  await alignment.waitFor();
+  assert.equal(await align.getAttribute("aria-expanded"), "true");
+  await page.keyboard.press("Escape");
+  await alignment.waitFor({ state: "hidden" });
+  assert.equal(await confirm.count(), 0, "Escape closes the selector before the editor");
+  assert.equal(await align.evaluate(el => el === document.activeElement), true);
+  await chooseOption("文字对齐", "居中");
   await button("导出 PSD").click();
   await page.waitForFunction(() => window.exports.length === 1);
   const exported = await page.evaluate(() => window.exports[0]);
   assert.equal(Buffer.from(exported.base64,"base64").subarray(0,4).toString(),"8BPS");
-  await button("关闭草稿").click(); const confirm = page.getByRole("alertdialog");
-  await confirm.waitFor(); assert.equal(await page.evaluate(() => document.activeElement.textContent),"继续编辑");
-  for(let i=0;i<6;i++) { await page.keyboard.press("Tab"); assert.equal(await page.evaluate(() => !!document.activeElement.closest('[role="alertdialog"]')),true); }
+  await button("关闭草稿").click();
+  await confirm.waitFor();
+  await page.waitForFunction(() => document.activeElement?.textContent === "继续编辑");
+  assert.equal(await confirm.locator(".app-modal").evaluate(el => getComputedStyle(el).borderRadius), "0px");
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press("Tab");
+    assert.equal(await confirm.evaluate(el => el.contains(document.activeElement)), true);
+  }
+  await page.keyboard.press("Escape");
+  await confirm.waitFor({ state: "hidden" });
+  assert.equal(await button("关闭草稿").evaluate(el => el === document.activeElement), true);
+  await button("关闭草稿").click();
   await confirm.getByRole("button",{name:"继续编辑"}).click();
+  assert.equal(await button("关闭草稿").evaluate(el => el === document.activeElement), true);
   await page.evaluate(() => { window.failSave = true; }); await button("保存工程").click();
   await dialog.getByRole("alert").waitFor();
   const attempts = await page.evaluate(() => window.calls.filter(c=>c.command==="draft_workspace_save"));
