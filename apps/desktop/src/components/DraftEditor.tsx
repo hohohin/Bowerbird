@@ -22,7 +22,7 @@ import { DraftBrushSizeInput } from "./DraftBrushSizeInput";
 import { stepDraftBrushSize } from "../lib/draftBrushSize";
 import { DraftColorPanel } from "./DraftColorPanel";
 import { DraftHistory } from "../lib/draftHistory";
-import { DRAFT_BLEND_MODES, applyDraftLayerMask, checkDraftBudget, createDraftLayerMask, docToLayerPoint, draftCanvas, draftHit, draftLayerDamageBounds, draftLayerDocumentBounds, draftLayerInverseTransform, draftLayerSelection, draftLayerTransform, draftPng, draftSelection, duplicateDraftLayer, importedDraftLayer, layerSurface, layerToDocPoint, newDraftDocument, openDraftDocument, paintDraft, rasterLayer, cropDraftDocument, serializeDraft, type DraftBlendMode, type DraftRect, type DraftSurface, type DraftWorkingDocument } from "../lib/draftDocument";
+import { DRAFT_BLEND_MODES, applyDraftLayerMask, checkDraftBudget, createDraftLayerMask, docToLayerPoint, draftCanvas, draftHit, draftLayerDamageBounds, draftLayerDocumentBounds, draftLayerInverseTransform, draftLayerSelection, draftLayerTransform, draftPng, draftSelection, duplicateDraftLayer, importedDraftLayer, layerSurface, layerToDocPoint, newDraftDocument, openDraftDocument, paintDraft, paintDraftLayerPixels, rasterLayer, cropDraftDocument, serializeDraft, type DraftBlendMode, type DraftRect, type DraftSurface, type DraftWorkingDocument } from "../lib/draftDocument";
 import { exportBytesBase64, exportDraftPsd } from "../lib/layerExport";
 import { decodeLayerImage, type LayerText } from "../lib/layerDocument";
 import "./DraftEditor.css";
@@ -413,13 +413,14 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
         const height = Math.min(current.height, Math.ceil(bounds.y + bounds.height)) - y;
         if (width <= 0 || height <= 0) return;
         const context = scratchContext(width, height);
-        const [a, b, c, d, e, f] = draftLayerTransform(layer);
-        context.save(); context.setTransform(a, b, c, d, e - x, f - y);
-        context.drawImage(backing, 0, 0); context.restore();
+        context.save();
+        context.translate(-x, -y);
+        paintDraftLayerPixels(context, layer, { x, y, width, height });
+        context.restore();
         image = context.getImageData(0, 0, width, height);
         // Exclude pixels whose centres only fall inside the transformed layer's bounding box.
         const [ix, iy, jx, jy, tx, ty] = draftLayerInverseTransform(layer);
-        if (b !== 0 || c !== 0 || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isInteger)) inside = (px, py) => {
+        if (iy !== 0 || jx !== 0 || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isInteger)) inside = (px, py) => {
           const docX = x + px + .5, docY = y + py + .5;
           const layerX = ix * docX + jx * docY + tx, layerY = iy * docX + jy * docY + ty;
           return layerX >= 0 && layerY >= 0 && layerX < backing.width && layerY < backing.height;

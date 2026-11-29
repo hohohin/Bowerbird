@@ -138,6 +138,18 @@ try {
   assert.equal((await outline()).match(/M/g)?.length, 1, "continuity selects only the clicked island");
   await field("连续").uncheck(); await clickCanvas(52.5, 52.5);
   assert.equal((await outline()).match(/M/g)?.length, 2, "noncontinuous wand selects both color matches");
+  await rect(20.5, 20.5, 80.5, 80.5);
+  await button("添加蒙版").click();
+  await button("取消选区").click();
+  await button("魔棒").click();
+  await clickCanvas(52.5, 52.5);
+  assert.equal((await outline()).match(/M/g)?.length, 1, "single-layer wand respects the enabled mask and selects only the visible color island");
+  await button("蒙版操作 魔棒测试层").click();
+  await page.getByRole("menuitem", { name: "停用蒙版", exact: true }).click();
+  await clickCanvas(52.5, 52.5);
+  assert.equal((await outline()).match(/M/g)?.length, 2, "disabling the mask makes both same-color islands available for sampling");
+  await button("撤销").click();
+  await button("撤销").click();
   await field("连续").check(); await field("对所有图层取样").check(); await clickCanvas(48.5, 100.5);
   await field("前景颜色").fill("#e63322"); await button("填充选区").click();
   assert.deepEqual(await pixel(60, 100), red);

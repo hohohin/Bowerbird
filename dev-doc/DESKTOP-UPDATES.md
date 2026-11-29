@@ -75,6 +75,8 @@ TypeScript、Vite 生产构建（含扩展 0.5.3 与 Cloud 路由契约 2/2）�
 
 官网和 Windows 自动更新已切换至 `/opt/bowerbird/website-releases/20261129-windows-26.11.2902`（仅改 5 个 Windows 文件，其余 90 个文件、Mac 清单、网关与 Nginx 原样保留；回滚目标 `/opt/bowerbird/website-releases/20261129-windows-26.11.2901`）。候选（4174）、现役（4173）及公网（`https://bowerbird.cn`）三轮核验（含 14 项 Cloud 路由检查）全部通过。CDN 安装包完整回读并通过 Tauri 验签，安装包 `109,378,988` 字节，SHA-256 为 `e35a6da93189a4b1daba21380bec20c9dec28e65f999020f33a5bb53c9e72c52`。按授权跳过 Authenticode。旧版应用内安装及重启待实机验证。回执见 `.tmp/release-windows-26.11.2902/`。[Windows 安装包](https://cdn.bowerbird.cn/windows_package/Bowerbird_26.11.2902_x64-setup.exe)
 
+2026-11-30 复核与 CDN 回读 SHA-256 一致的 26.11.2902 x64 正式 NSIS 安装包。包内未发现 VC++ Redistributable 或 `MSVCP140.dll`，发布标签的依赖引导只处理 WebView2。解包后的 `bowerbird-desktop.exe` 直接导入 `MSVCP140.dll`。普通安装的安装后钩子会调用主程序完成 `--reset-install-auth`，因此 VC++ v14 x64 运行库须在调用前可用。干净系统的运行库交付仍是 Windows 打包待办。[安装模板](../apps/desktop/src-tauri/windows/installer.nsi) · [安装后钩子](../apps/desktop/src-tauri/windows/installer-hooks.nsh) · [微软运行库部署说明](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170)
+
 ## Windows 26.11.2901 已公开发布（2026-11-29）
 
 北京时间 08:56:17 公网核验通过，发布源码 `7926a60ea`（`v26.11.2901`，`main` 已 `--ff-only` 同步），SQLite 0065。包含 H3 图片提示词 `<Picture N>` 对齐与「自动优化提示词」扩展至触发器/整条工作流/循环、触发器卡多态形态与拖轮定时、画板悬停高亮关联连线、以及角色声音脚本标题/语言选择/IME 输入修复。配套 VPS 挂载文本 Skill `/opt/bowerbird/agent-worker/src/skills/text/h3-image-prompt/SKILL.md` 及 `agent-worker-generation-worker-1` 容器内读回 SHA-256 均为 `1d5a242de028eb064899c01235af535ba22d9cb244a9a88f96b6935f0062f604`（10,044 字节），与冻结源码逐字节一致。
