@@ -67,6 +67,14 @@ macOS 的双架构回执单独维护。[macOS 全量发布验收](../macOS/RELEA
 
 自 2026-11-21 起，Windows 官网发布按用户授权在缺少 Authenticode 时继续，保留 Tauri 更新签名和公网安装包完整回读验签。下文可信发布者签名验收用于接入该能力时。
 
+## Windows 26.11.2901 已公开发布（2026-11-29）
+
+北京时间 08:56:17 公网核验通过，发布源码 `7926a60ea`（`v26.11.2901`，`main` 已 `--ff-only` 同步），SQLite 0065。包含 H3 图片提示词 `<Picture N>` 对齐与「自动优化提示词」扩展至触发器/整条工作流/循环、触发器卡多态形态与拖轮定时、画板悬停高亮关联连线、以及角色声音脚本标题/语言选择/IME 输入修复。配套 VPS 挂载文本 Skill `/opt/bowerbird/agent-worker/src/skills/text/h3-image-prompt/SKILL.md` 及 `agent-worker-generation-worker-1` 容器内读回 SHA-256 均为 `1d5a242de028eb064899c01235af535ba22d9cb244a9a88f96b6935f0062f604`（10,044 字节），与冻结源码逐字节一致。
+
+TypeScript、Vite 生产构建（含扩展 0.5.3 与 Cloud 路由契约）、安装器静态校验、2 组桌面逻辑单测（`workflow-auto-connect` 27/27、`voice-card` 4/4）、4 组桌面 Chromium UI 回归（H3 提示词优化、触发器与定时、连线悬停高亮、角色声音与 IME）及 Worker H3 Skill 专项（10/10）通过。Rust 原生单元测试在隔离 `APPDATA`（含 `cli-runtime/26.11.2901`）下累计 **1573 通过、0 实际失败、73 按配置忽略**（外置工作树 CRLF 检出仅影响 `document_state` 夹具测试，正式打包由 `git -c core.autocrlf=false archive` 冻结 LF 源码）。
+
+官网和 Windows 自动更新已切换至 `/opt/bowerbird/website-releases/20261129-windows-26.11.2901`（仅改 5 个 Windows 文件，其余 90 个文件、Mac 清单、网关与 Nginx 原样保留；回滚目标 `/opt/bowerbird/website-releases/20261127-windows-26.11.2702`）。候选（4174）、现役（4173）及公网（`https://bowerbird.cn`）三轮核验（含 14 项 Cloud 路由检查）全部通过。CDN 安装包完整回读并通过 Tauri 验签，安装包 `109,368,637` 字节，SHA-256 为 `e3b306ae0556dfdb9f0fe976a41985cefd84086f065afb75267e5123802d33fc`。按授权跳过 Authenticode。旧版应用内安装及重启待实机验证。回执见 `.tmp/release-windows-26.11.2901/`。[Windows 安装包](https://cdn.bowerbird.cn/windows_package/Bowerbird_26.11.2901_x64-setup.exe)
+
 ## Windows 26.11.2702 已公开发布（2026-11-27）
 
 北京时间 14:23:04 公网核验通过，发布源码 `d4e06ed32`（`v26.11.2702`，`main` 已 `--ff-only` 同步），SQLite 0065。包含画板拆分与对齐/撤销重做/剪贴板（`0065_canvas_workflow_runs.sql`）、局域网快传目标与状态改进、视频逐镜复刻与画面分析（配套官网网关 `visual-input.mp4` 路由，SHA-256 `83f05052b959cb080fd9004ba6b9a337debe52990495a89f53657046be289d3c` 已在线生效），以及 26.11.2701 候选的本机角色声音与 H3 环境准备增量。
