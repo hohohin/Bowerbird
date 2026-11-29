@@ -80,6 +80,7 @@ export function ExploreWorkspace({ url, open, navigationId = 0, layout = "canvas
   const [workspaceWidth, setWorkspaceWidth] = useState(1280);
   const [directoryWidth, setDirectoryWidth] = useState(0);
   const root = useRef<HTMLDivElement>(null);
+  const internalDragRef = useRef(false);
   const handle = useRef<HTMLDivElement>(null);
   const focusHandle = useRef(false);
   const resizeStart = useRef<{ pointer: number; x: number; width: number } | null>(null);
@@ -149,8 +150,18 @@ export function ExploreWorkspace({ url, open, navigationId = 0, layout = "canvas
   useEffect(() => { sequence.current += 1; setFeedback(null); setNativeDragging(false); }, [open, activeProjectId, layout]);
   useLayoutEffect(() => { setClassifications([]); }, [activeProjectId, projectRouteRevision]);
   useLayoutEffect(clearDropFeedback, [open, clearDropFeedback]);
+  const clearInternalDrag = useCallback(() => { internalDragRef.current = false; }, []);
+  useEffect(() => {
+    if (!open) return;
+    window.addEventListener("dragend", clearInternalDrag, true);
+    return () => {
+      window.removeEventListener("dragend", clearInternalDrag, true);
+      clearInternalDrag();
+    };
+  }, [open, clearInternalDrag]);
 
   async function drop(event: DragEvent) {
+    if (!open || internalDragRef.current) return;
     endDrag();
     if (getDragAssets()?.length) return;
     const image = parseExplorerImage(event.dataTransfer);
@@ -341,7 +352,12 @@ export function ExploreWorkspace({ url, open, navigationId = 0, layout = "canvas
     style={{ "--explore-middle-width": `${displayedMiddleWidth}px` } as CSSProperties}>
     <section className="explore-main" aria-label="探索采集素材"
       data-explore-feedback-only={feedbackOnly || undefined}
+      onDragStartCapture={event => {
+        if (open && event.currentTarget.contains(event.target as Node)) internalDragRef.current = true;
+      }}
+      onDragEndCapture={clearInternalDrag}
       onDragOverCapture={event => {
+        if (!open || internalDragRef.current) return;
         const state = useStore.getState();
         const types = event.dataTransfer.types;
         const text = event.dataTransfer.getData("text/plain");

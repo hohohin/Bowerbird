@@ -52,23 +52,26 @@ export function ProjectContextMenu() {
     }
   }
 
-  if (!menu) return <>{confirmation}{renaming && <ProjectRenameDialog
-    projectId={renaming.id} currentName={renaming.name} onClose={() => setRenaming(null)}
-  />}</>;
+  return <>
+    {confirmation}
+    {renaming && <ProjectRenameDialog projectId={renaming.id} currentName={renaming.name} onClose={() => setRenaming(null)} />}
+    {menu && renderMenu(menu)}
+  </>;
 
-  const projectId = menu.projectId;
-  const project = projects.find((p) => p.id === projectId);
-  const actions: Record<ProjectMenuAction, () => void> = {
-    rename: () => {
-      if (!project) return;
-      setRenaming({ id: project.id, name: project.name });
-      close();
-    },
-    refresh: () => void refresh(projectId),
-    delete: () => void prepareDelete(projectId),
-  };
+  function renderMenu({ projectId, x, y }: NonNullable<typeof menu>) {
+    const project = projects.find((p) => p.id === projectId);
+    const actions: Record<ProjectMenuAction, () => void> = {
+      rename: () => {
+        if (!project) return;
+        setRenaming({ id: project.id, name: project.name });
+        close();
+      },
+      refresh: () => void refresh(projectId),
+      delete: () => void prepareDelete(projectId),
+    };
 
-  return <ContextMenu key={`${projectId}:${menu.x}:${menu.y}`} x={menu.x} y={menu.y} label="项目操作" onClose={close}>
-    <ContextMenuItems items={buildProjectMenu(project?.kind, busy, deleting)} icons={PROJECT_MENU_ICONS} onSelect={id => actions[id]()} />
-  </ContextMenu>;
+    return <ContextMenu key={`${projectId}:${x}:${y}`} x={x} y={y} label="项目操作" onClose={close}>
+      <ContextMenuItems items={buildProjectMenu(project?.kind, busy, deleting)} icons={PROJECT_MENU_ICONS} onSelect={id => actions[id]()} />
+    </ContextMenu>;
+  }
 }
