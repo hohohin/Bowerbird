@@ -32,7 +32,7 @@ function PendingPlan({ approval }: { approval: CloudAgentApproval }) {
   if (!plan) return <p className="text-xs text-muted">计划正文正在同步，请稍候。</p>;
   return (
     <div className="cloud-agent-plan space-y-3">
-      <div className="rounded-lg bg-black/20 p-3 ring-1 ring-white/8">
+      <div className="rounded-lg bg-panel2 p-3 ring-1 ring-edge">
         <div className="mb-1 flex items-center justify-between gap-3">
           <span className="text-xs font-semibold text-ink">{plan.title}</span>
           <span className="rounded bg-accent/15 px-2 py-0.5 text-[10px] text-accent">
@@ -563,8 +563,8 @@ export function CloudAgentSession({
                 </div>
 
                 {pendingClarification?.question && (
-                  <div className="rounded-lg border border-amber-400/30 bg-amber-400/8 p-4">
-                    <div className="mb-1 text-xs font-semibold text-amber-100">Agent 需要你确认一个关键点</div>
+                  <div className="rounded-lg border border-[color:color-mix(in_srgb,var(--bb-warning)_30%,transparent)] bg-panel2 p-4">
+                    <div className="mb-1 text-xs font-semibold text-[var(--bb-warning)]">Agent 需要你确认一个关键点</div>
                     <p className="text-xs leading-5 text-ink">{pendingClarification.question.question}</p>
                     <p className="mt-1 text-[10px] leading-4 text-muted">{pendingClarification.question.rationale}</p>
                     <div className="mt-3 flex flex-wrap gap-2">
@@ -597,13 +597,13 @@ export function CloudAgentSession({
                         <h3 className="text-xs font-semibold text-ink">
                           {approval.kind === "controlled_image_edit_revision" ? `修订计划 ${index + 1}` : "执行计划"}
                         </h3>
-                        <span className={`text-[10px] ${isPending ? "text-amber-300" : approval.status === "approved" ? "text-lime" : "text-muted"}`}>
+                        <span className={`text-[10px] ${isPending ? "text-[var(--bb-warning)]" : approval.status === "approved" ? "text-lime" : "text-muted"}`}>
                           {isPending ? automaticApproval && !skillVersionMismatch ? "等待自行批准" : "等待批准" : approval.status === "approved" ? "已批准" : approval.status === "rejected" ? "已拒绝" : "已过期"}
                         </span>
                       </div>
                       <PendingPlan approval={approval} />
                       {isPending && skillVersionMismatch && (
-                        <div className="mt-3 rounded-md border border-amber-400/30 bg-amber-400/8 p-3 text-[11px] leading-5 text-amber-200">
+                        <div className="mt-3 rounded-md border border-[color:color-mix(in_srgb,var(--bb-warning)_30%,transparent)] bg-panel2 p-3 text-[11px] leading-5 text-[var(--bb-warning)]">
                           这份计划由旧版 Skill {run.snapshot.run.skill_version} 创建，当前版本为 {currentSkillVersion}。为避免用不同规则执行旧计划，请拒绝并重新发起。
                         </div>
                       )}
@@ -660,7 +660,7 @@ export function CloudAgentSession({
                         )}
                       </div>
                       {run.snapshot.renderManifest && (
-                        <span className="max-w-64 truncate rounded bg-black/20 px-2 py-1 text-[9px] text-muted" title={run.snapshot.renderManifest.rendererFingerprint}>
+                        <span className="max-w-64 truncate rounded bg-panel2 px-2 py-1 text-[9px] text-muted" title={run.snapshot.renderManifest.rendererFingerprint}>
                           {run.snapshot.renderManifest.rendererFingerprint}
                         </span>
                       )}
@@ -675,7 +675,7 @@ export function CloudAgentSession({
                             type="button"
                             disabled={!preview}
                             onClick={() => preview && setLightbox({ images: generatedArtifacts.map((item) => artifactPreviews[item.id]?.path).filter((path): path is string => !!path), index: Math.max(0, generatedArtifacts.filter((item) => !!artifactPreviews[item.id]).findIndex((item) => item.id === artifact.id)) })}
-                            className="overflow-hidden rounded-md border border-edge bg-black/20 text-left disabled:opacity-60"
+                            className="overflow-hidden rounded-md border border-edge bg-panel2 text-left disabled:opacity-60"
                           >
                             {preview ? <img src={convertFileSrc(preview.path)} alt={artifactRoleLabel(artifact.role)} className="h-36 w-full object-contain" /> : <div className="flex h-36 items-center justify-center text-[10px] text-muted">校验下载中…</div>}
                             <div className="border-t border-edge px-2 py-1.5 text-[10px] text-muted">
@@ -689,13 +689,13 @@ export function CloudAgentSession({
                   </div>
                 )}
                 {renderedDocumentRun && ["awaiting_result_feedback", "succeeded"].includes(run.status) && generatedArtifacts.length === 0 && (
-                  <div className="rounded-lg border border-amber-400/30 bg-amber-400/8 p-3 text-xs text-amber-200">
+                  <div className="rounded-lg border border-[color:color-mix(in_srgb,var(--bb-warning)_30%,transparent)] bg-panel2 p-3 text-xs text-[var(--bb-warning)]">
                     云端截图内容已过期或清理；若此前已接受，仍可在本地素材库查看已入库副本。
                   </div>
                 )}
 
                 {run.status === "failed" && (
-                  <div className="rounded-lg border border-red-500/30 bg-red-500/8 p-3 text-xs text-red-300">
+                  <div className="rounded-lg border border-[color:color-mix(in_srgb,var(--bb-danger-strong)_35%,transparent)] bg-panel2 p-3 text-xs text-[var(--bb-danger-strong)]">
                     {userErrorMessage(cloudAgentFailureMessage(run.snapshot.run.safe_message), "助手任务未完成，请稍后重试。")}
                   </div>
                 )}
@@ -723,7 +723,7 @@ export function CloudAgentSession({
                   <span>最大预算 {run.snapshot.run.budget_credits} 积分</span>
                   {run.snapshot.run.actual_credits != null && <span>实际结算 {run.snapshot.run.actual_credits} 积分</span>}
                 </div>
-                {visibleError && <div className="rounded-lg bg-red-500/10 p-3 text-xs text-red-300">{userErrorMessage(visibleError, "助手操作未完成，请稍后重试。")}</div>}
+                {visibleError && <div className="rounded-lg bg-panel2 p-3 text-xs text-[var(--bb-danger-strong)]">{userErrorMessage(visibleError, "助手操作未完成，请稍后重试。")}</div>}
               </div>
             </div>
           </div>
@@ -765,7 +765,7 @@ export function CloudAgentSession({
             <div className="mx-auto flex max-w-3xl items-center justify-between">
               <span className="text-[10px] text-muted">收起会话不会中断任务；可从侧栏生成会话列表重新打开。</span>
               {canCancel && (
-                <button disabled={busy} onClick={() => void cancel()} className="flex items-center gap-1.5 text-xs text-muted hover:text-red-300 disabled:opacity-50">
+                <button disabled={busy} onClick={() => void cancel()} className="flex items-center gap-1.5 text-xs text-muted hover:text-[var(--bb-danger-strong)] disabled:opacity-50">
                   <XCircle size={13} /> 取消任务
                 </button>
               )}

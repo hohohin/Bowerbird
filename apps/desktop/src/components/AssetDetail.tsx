@@ -208,6 +208,8 @@ export function AssetDetail({ onExploreSource = (url) => { void open(url); }, se
   const groupPos = detailGroup.findIndex(item => item.id === id);
 
   const [analyses, setAnalyses] = useState<Analysis[]>([]);
+  const [savingPromptId, setSavingPromptId] = useState<string | null>(null);
+  const savingPromptRef = useRef(false);
   const [editingPrompt, setEditingPrompt] = useState(false);
   const [describePrompt, setDescribePrompt] = useState(loadDescribePrompt);
   const [describePromptHistory, setDescribePromptHistory] = useState(
@@ -522,13 +524,19 @@ export function AssetDetail({ onExploreSource = (url) => { void open(url); }, se
   }
 
   // 反推面板 P2：把这条反推正文登记为这张图的提示词（desc 角色，搜提示词正文可命中）。
-  async function saveCaptionAsPrompt(assetId: string, assetName: string, text: string) {
+  async function saveCaptionAsPrompt(assetId: string, assetName: string, text: string, analysisId: string) {
+    if (savingPromptRef.current) return;
+    savingPromptRef.current = true;
+    setSavingPromptId(analysisId);
     try {
       const promptId = await api.createPrompt(text, `${assetName} · 反推`, "desc");
       await api.linkPrompt(assetId, promptId, "desc");
       notifySuccess("已存为这张图的提示词");
     } catch (e) {
       notifyError(e, "存为提示词失败");
+    } finally {
+      savingPromptRef.current = false;
+      setSavingPromptId(null);
     }
   }
 
@@ -1265,13 +1273,13 @@ export function AssetDetail({ onExploreSource = (url) => { void open(url); }, se
                       <div className="flex items-center justify-end gap-3 pt-1 text-[10px]">
                         <button
                           onClick={() =>
-                            void saveCaptionAsPrompt(a.id, asset?.name ?? "素材", caption.text)
+                            void saveCaptionAsPrompt(asset.id, asset.name, caption.text, a.id)
                           }
-                          disabled={describing || queued}
+                          disabled={describing || queued || savingPromptId !== null}
                           className="text-accent hover:underline disabled:opacity-50"
                           title="将反推结果保存为提示词"
                         >
-                          存为提示词
+                          {savingPromptId === a.id ? "保存中…" : "存为提示词"}
                         </button>
                         <button
                           onClick={() => sendCaptionToBoard(caption.text)}

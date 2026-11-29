@@ -251,7 +251,7 @@ export function LocalAgentPanel({
 
       {stage && <div className="text-xs text-muted">{stage}</div>}
       {refineIssue && <ProviderIssueNotice issue={refineIssue} />}
-      {error && <div className="rounded-lg border border-red-400/30 bg-red-400/5 p-2 text-xs text-red-300">{userErrorMessage(error, "智能精修未完成，请稍后继续。")}</div>}
+      {error && <div className="rounded-lg border border-[color:color-mix(in_srgb,var(--bb-danger-strong)_35%,transparent)] bg-panel2 p-2 text-xs text-[var(--bb-danger-strong)]">{userErrorMessage(error, "智能精修未完成，请稍后继续。")}</div>}
 
       <div className="flex justify-end gap-2">
         {run?.status === "awaiting_approval" ? (

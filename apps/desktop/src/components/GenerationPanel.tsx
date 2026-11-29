@@ -104,7 +104,6 @@ export function GenerationPanel({
   const cancelGeneration = useStore((s) => s.cancelGeneration);
   const startGeneration = useStore((s) => s.startGeneration);
   const sendGenRevise = useStore((s) => s.sendGenRevise);
-  const retryLastGenTurn = useStore((s) => s.retryLastGenTurn);
   const reusePromptToBoard = useStore((s) => s.reusePromptToBoard);
   const armBoardAgent = useStore((s) => s.armBoardAgent);
   const reloadPresets = useStore((s) => s.reloadPresets);
@@ -257,9 +256,7 @@ export function GenerationPanel({
     setGenEditing("revise");
   }
 
-  // 续轮气泡的「重试」（与首轮同款：原样重发该轮组稿，旧结果保留）。失败末轮走既有
-  // retryLastGenTurn（保留失败历史并追加续轮）；其余轮同样追加重发——参考图**精确重放**该轮
-  // 当时实际下发的完整列表（含当时的基图，非会话最新产出），prompt 原样。
+  // 续轮和失败末轮重试均追加新轮，保留旧结果，并重放该轮实际下发的完整参考图和提示词。
   function historicalCloudVideoFailure(turn: GenTurn | undefined): boolean {
     return !!activeJob && !!turn?.error && (turn.media ?? activeJob.media) === "video"
       && (turn.provider ?? activeJob.provider).startsWith("bowerbird-cloud")
@@ -280,11 +277,6 @@ export function GenerationPanel({
       void api.recoverCloudVideo(activeJob.id).catch(error => notifyError(error, "原视频取回失败"));
       return;
     }
-    const isLast = activeJob.turns[activeJob.turns.length - 1]?.id === turn.id;
-    if (turn.error && isLast) {
-      retryLastGenTurn(assets);
-      return;
-    }
     const provider = normalizeGenerationProvider(turn.provider || activeJob.provider);
     const parent = generationParentLocator(activeJob.id, activeJob.turns, assets, { beforeTurnId: turn.id });
     void sendGenRevise(activeJob.id, turn.prompt, provider, {
@@ -303,7 +295,7 @@ export function GenerationPanel({
       retryAnchorNodeId: turn.error && turn.turnKey
         ? generationPromptNodeId(activeJob.id, turn.turnKey)
         : null,
-    }).catch(console.error);
+    }).catch((error) => notifyError(error, "重试生成未能启动"));
   }
 
   // 「重试」（首轮气泡 icon）：等价于「重新编辑」后不改内容直接发送——首轮组稿（完整 prompt +
@@ -344,7 +336,7 @@ export function GenerationPanel({
         : undefined,
       false,
       { media: first?.media ?? activeJob.media, videoOptions: first?.videoOptions ?? activeJob.videoOptions },
-    ).catch(console.error);
+    ).catch((error) => notifyError(error, "重试生成未能启动"));
   }
 
   // 出图气泡底部「开启 Agent 模式再试一次」链接：回主界面（关会话面板/编辑坞/详情页），
@@ -676,7 +668,7 @@ export function GenerationPanel({
         ) : running ? (
           <button
             onClick={() => cancelGeneration()}
-            className="w-full rounded-md border border-edge bg-panel2 px-3 py-2 text-sm font-semibold text-ink hover:text-red-300"
+            className="w-full rounded-md border border-edge bg-panel2 px-3 py-2 text-sm font-semibold text-ink hover:text-[var(--bb-danger-strong)]"
           >
             {activeJob?.media === "video" ? "停止本地查询（远端可能仍在生成并已扣费）" : "取消生成"}
           </button>
@@ -1020,9 +1012,9 @@ function TurnView({
               )}
             </>
           ) : failure ? (
-            <div className="space-y-1.5 rounded border border-red-500/40 bg-red-500/10 p-2">
-              <div className="text-[11px] font-semibold text-red-300">❌ 生成失败</div>
-              <pre role="alert" className="select-text whitespace-pre-wrap break-all text-[11px] text-red-200/90">{failure.message}</pre>
+            <div className="space-y-1.5 rounded border border-[color:color-mix(in_srgb,var(--bb-danger-strong)_35%,transparent)] bg-panel2 p-2 text-[var(--bb-danger-strong)]">
+              <div className="text-[11px] font-semibold">❌ 生成失败</div>
+              <pre role="alert" className="select-text whitespace-pre-wrap break-all text-[11px]">{failure.message}</pre>
               {failureSettings && <button type="button" className="text-xs text-ink underline" onClick={() => openProviderSettings(failureSettings)}>配置自有订阅</button>}
               {turn.media === "video" && turn.provider === "jimeng" && <DreaminaTaskDiagnostics submitId={turn.submitId} />}
               <button
@@ -1071,7 +1063,7 @@ function GenerationControlDetails({
   }> = [
     { label: "必须", values: profile.must, tone: "text-lime" },
     { label: "倾向", values: profile.prefer, tone: "text-accent" },
-    { label: "避免", values: profile.avoid, tone: "text-red-300" },
+    { label: "避免", values: profile.avoid, tone: "text-[var(--bb-danger-strong)]" },
   ];
 
   return (
@@ -1359,11 +1351,11 @@ function GenEditComposer({
       notifyError(issueAtSubmission.message, "生成方式暂不可用");
       return;
     }
-    // 点发送立即回会话视图：生成后台跑，结果/错误由会话内对应轮展示。
-    // 发送即退出创作模式（boardOpen 置 false）：关面板回瀑布流后左键恢复开详情；
-    // 取消编辑不退（onExit 另有取消入口共用，创作模式保留可继续挑图）。
-    setBoardActive(false);
-    onExit();
+    const submissionCount = () => {
+      const { genJobs, genJobOrder } = useStore.getState();
+      return isRevise ? genJobs[job.id]?.turns.length ?? 0 : genJobOrder.length;
+    };
+    const beforeSubmission = submissionCount();
     if (isRevise) {
       // 会话下方追加一轮对话（resume 同一 session）；新挑参考图随 opts 传给续轮路径。
       // 轮级「编辑」预载的发送 = 精确重放：基图固定为该轮**当时**自动带入的参考图
@@ -1395,7 +1387,7 @@ function GenEditComposer({
         parentNodeId: parent.nodeId,
         parentAssetPath: parent.storePath,
         creativeRelation: preloadTurn ? "branch" : "continued",
-      }).catch(console.error);
+      }).catch((error) => notifyError(error, "未能发起生成"));
     } else {
       // 归入同一会话：conversationId 传源会话 → 新版本分支可与会话内 ←/→ 切换；
       // anchorSessionId = 源会话 session（旧版生成 / 回看历史的根 session 补映射用）。
@@ -1429,7 +1421,12 @@ function GenEditComposer({
           : undefined,
         false,
         { media: isVideo ? "video" : "image", videoOptions: isVideo ? videoOptions : null, videoChannel },
-      ).catch(console.error);
+      ).catch((error) => notifyError(error, "未能发起生成"));
+    }
+    // Store 通过预校验后同步写入新任务或轮次。生成在后台继续，校验失败时保留草稿。
+    if (submissionCount() > beforeSubmission) {
+      setBoardActive(false);
+      onExit();
     }
   }
 
@@ -1529,7 +1526,7 @@ function GenEditComposer({
       </div>
       {/* 编辑框内 chip 的交互浮层（hover 放大图/维度正文 + 点击定位瀑布流） */}
       <BoardChipPreview hostRef={hostRef} />
-      {referenceError && <p role="alert" className="px-3 py-1 text-xs text-red-400">{referenceError}</p>}
+      {referenceError && <p role="alert" className="px-3 py-1 text-xs text-[var(--bb-danger-strong)]">{referenceError}</p>}
       <div className="generation-toolbar flex flex-wrap items-center gap-2">
           {isVideo ? <VideoControls channel={videoChannel} options={videoOptions} onChange={(options, channel) => { if (channel) setVideoChannel(channel); setVideoOptions(options); }} ratio={ratio} onRatioChange={setRatio} /> : <>
           <RatioSelect value={ratio} onChange={setRatio} />
@@ -1592,7 +1589,7 @@ function GenEditComposer({
           <div className="ml-auto flex items-center gap-1.5">
             {issue && <ProviderIssueNotice issue={issue} className="max-w-52 text-xs text-muted" />}
             {annotationWarning && (
-              <span className="flex shrink-0 items-center text-red-400" title="该模型不支持标注参数，标注图可以被发送，但控制效果可能不及预期。">
+              <span className="flex shrink-0 items-center text-[var(--bb-warning)]" title="该模型不支持标注参数，标注图可以被发送，但控制效果可能不及预期。">
                 <Info size={14} aria-label="该模型不支持标注参数，标注图可以被发送，但控制效果可能不及预期。" />
               </span>
             )}

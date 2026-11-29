@@ -43,6 +43,11 @@ export function AccountBilling({ loggedIn, entitlement }: {
     && Number.isSafeInteger(customAmount * 100) && Number.isSafeInteger(customAmount * 20);
   const amount = topup === "custom" ? (validCustom ? customAmount : null) : topup;
   const customError = customTouched && !validCustom;
+  const planProduct = `pro_${plan}`;
+  const topupProduct = topup === "custom" ? "bcoin_custom" : `bcoin_${topup * 20}`;
+  const topupCustomAmount = topup === "custom" ? amount ?? undefined : undefined;
+  const planMatchesPending = checkout.matchesPending(planProduct);
+  const topupMatchesPending = checkout.matchesPending(topupProduct, topupCustomAmount);
 
   return (
     <div className="account-billing">
@@ -73,7 +78,7 @@ export function AccountBilling({ loggedIn, entitlement }: {
         </fieldset>
         <div className="account-billing-checkout">
           <div className="account-billing-summary" aria-live="polite"><span>Pro {selectedPlan.title}</span><strong>¥{selectedPlan.price}</strong></div>
-          <button type="button" className="app-modal-button" disabled={!checkout.enabled || checkout.busy || checkout.restoring || checkout.recoveryFailed || current?.tier === "studio"} onClick={() => void checkout.begin(`pro_${plan}`)} aria-describedby={`${id}-plan-payment`}>{checkout.busy ? "正在处理…" : !loggedIn ? "登录后购买" : checkout.enabled ? `微信支付 ¥${selectedPlan.price}` : "购买暂未开放"}</button>
+          <button type="button" className="app-modal-button" disabled={!checkout.enabled || checkout.busy || checkout.restoring || checkout.recoveryFailed || current?.tier === "studio" || (checkout.hasAttempt && !planMatchesPending)} onClick={() => void checkout.begin(planProduct)} aria-describedby={`${id}-plan-payment`}>{checkout.busy ? "正在处理…" : !loggedIn ? "登录后购买" : checkout.enabled ? planMatchesPending ? "继续处理原单" : `微信支付 ¥${selectedPlan.price}` : "购买暂未开放"}</button>
         </div>
         <p id={`${id}-plan-payment`} className="account-billing-note">
           {current?.tier === "studio" && "当前 Studio 权益继续保留。"}
@@ -115,7 +120,7 @@ export function AccountBilling({ loggedIn, entitlement }: {
             <span>支付 <strong>{amount === null ? "—" : `¥${formatNumber(amount)}`}</strong></span>
             <span>到账 <output aria-label="充值到账 Bcoin">{amount === null ? "—" : formatNumber(amount * 20)}</output> Bcoin</span>
           </div>
-          <button type="button" className="app-modal-button" disabled={!checkout.enabled || checkout.busy || checkout.restoring || checkout.recoveryFailed || amount === null} onClick={() => void checkout.begin(topup === "custom" ? "bcoin_custom" : `bcoin_${topup * 20}`, topup === "custom" ? amount! : undefined)} aria-describedby={`${id}-topup-payment`}>{checkout.busy ? "正在处理…" : !loggedIn ? "登录后充值" : checkout.enabled ? amount === null ? "请输入充值金额" : `微信充值 ¥${formatNumber(amount)}` : "充值暂未开放"}</button>
+          <button type="button" className="app-modal-button" disabled={!checkout.enabled || checkout.busy || checkout.restoring || checkout.recoveryFailed || amount === null || (checkout.hasAttempt && !topupMatchesPending)} onClick={() => void checkout.begin(topupProduct, topupCustomAmount)} aria-describedby={`${id}-topup-payment`}>{checkout.busy ? "正在处理…" : !loggedIn ? "登录后充值" : checkout.enabled ? amount === null ? "请输入充值金额" : topupMatchesPending ? "继续处理原单" : `微信充值 ¥${formatNumber(amount)}` : "充值暂未开放"}</button>
         </div>
         {!checkout.enabled && <p id={`${id}-topup-payment`} className="account-billing-note">{loggedIn ? "微信充值暂不可用。" : "登录后可使用微信充值。"}</p>}
       </section>
@@ -127,6 +132,7 @@ export function AccountBilling({ loggedIn, entitlement }: {
           {checkout.busy ? "查询中…" : checkout.hasAttempt || checkout.enabled || checkout.error ? "重试查询订单" : "查询待支付订单"}
         </button>
       </div>}
+      {!checkout.recoveryFailed && checkout.hasAttempt && checkout.enabled && <p className="account-billing-note">更换套餐或充值金额前，请先处理待支付订单。</p>}
       {!checkout.recoveryFailed && checkout.hasAttempt && <button className="app-modal-button" disabled={checkout.busy || checkout.restoring}
         onClick={() => { checkout.setOpen(true); void checkout.query(); }}>查看待支付订单</button>}
       {checkout.open && <CheckoutDialog order={checkout.order} account={auth?.display_name || auth?.email || auth?.user_id || ""} busy={checkout.busy} error={checkout.error} onClose={() => checkout.setOpen(false)} onQuery={() => void checkout.query()} onRetry={checkout.canRetry ? () => void checkout.retry() : undefined} />}

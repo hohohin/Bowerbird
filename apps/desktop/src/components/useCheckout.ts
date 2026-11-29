@@ -15,6 +15,10 @@ function readAttempt(userId: string): Attempt | null {
   } catch { return null; }
 }
 
+function matchesAttempt(attempt: Attempt, product: string, customAmount?: number) {
+  return attempt.product === product && attempt.custom_amount_yuan === customAmount;
+}
+
 export function useCheckout(userId: string | null) {
   const [enabled, setEnabled] = useState(false);
   const [maxAmount, setMaxAmount] = useState(21474836);
@@ -24,7 +28,7 @@ export function useCheckout(userId: string | null) {
   const [restoring, setRestoring] = useState(true);
   const [recoveryFailed, setRecoveryFailed] = useState(false);
   const [error, setError] = useState("");
-  const [hasAttempt, setHasAttempt] = useState(false);
+  const [pendingAttempt, setPendingAttempt] = useState<Attempt | null>(null);
   const attempt = useRef<Attempt | null>(null);
   const currentOrder = useRef<CheckoutOrder | null>(null);
   const running = useRef(false);
@@ -36,7 +40,7 @@ export function useCheckout(userId: string | null) {
   }, [userId]);
   const save = useCallback((value: Attempt | null) => {
     attempt.current = value;
-    setHasAttempt(!!value);
+    setPendingAttempt(value);
     if (!userId) return;
     try { if (value) localStorage.setItem(storageKey(userId), JSON.stringify(value)); else localStorage.removeItem(storageKey(userId)); }
     catch { /* Server-side recovery still finds accepted orders. */ }
@@ -46,8 +50,12 @@ export function useCheckout(userId: string | null) {
     currentOrder.current = value;
     setOrder(value);
     if (value.status === "pending") {
-      if (attempt.current) save({ ...attempt.current, order_id: value.order_id });
-      else save({ product: value.product, idempotency_key: crypto.randomUUID(), order_id: value.order_id });
+      save({
+        product: value.product,
+        custom_amount_yuan: value.product === "bcoin_custom" ? value.amount_minor / 100 : undefined,
+        idempotency_key: attempt.current?.idempotency_key ?? crypto.randomUUID(),
+        order_id: value.order_id,
+      });
     } else save(null);
     if (value.status === "paid" && !refreshed.current.has(value.order_id)) {
       refreshed.current.add(value.order_id);
@@ -65,7 +73,7 @@ export function useCheckout(userId: string | null) {
     setEnabled(false); setOrder(null); currentOrder.current = null; setOpen(false); setError("");
     running.current = false; setBusy(false); setRestoring(!!userId); setRecoveryFailed(false);
     attempt.current = userId ? readAttempt(userId) : null;
-    setHasAttempt(!!attempt.current);
+    setPendingAttempt(attempt.current);
     if (!userId) return;
     void api.cloudCheckoutCapability(userId).then(capability => {
       if (isCurrent(version)) {
@@ -117,13 +125,23 @@ export function useCheckout(userId: string | null) {
       if (isCurrent(version)) setError(userErrorMessage(error, "订单状态暂未确认，请使用原请求重试。"));
     } finally { if (isCurrent(version)) { running.current = false; setBusy(false); } }
   };
-  const begin = (product: string, customAmount?: number) => submit(attempt.current ?? {
-    product, idempotency_key: crypto.randomUUID(), custom_amount_yuan: customAmount,
-  });
+  const begin = (product: string, customAmount?: number) => {
+    const pending = attempt.current;
+    if (pending && !matchesAttempt(pending, product, customAmount)) {
+      setError("已有待支付订单，请先查看或完成当前订单。");
+      return;
+    }
+    return submit(pending ?? {
+      product, idempotency_key: crypto.randomUUID(), custom_amount_yuan: customAmount,
+    });
+  };
   const retry = () => {
     const request = attempt.current;
     return request ? submit(request) : query();
   };
-  const canRetry = hasAttempt && !!attempt.current && !attempt.current.order_id;
-  return { enabled, maxAmount, order, open, setOpen, busy, restoring, recoveryFailed, error, hasAttempt, canRetry, begin, query, retry };
+  const hasAttempt = pendingAttempt !== null;
+  const canRetry = hasAttempt && !pendingAttempt.order_id;
+  const matchesPending = (product: string, customAmount?: number) =>
+    pendingAttempt !== null && matchesAttempt(pendingAttempt, product, customAmount);
+  return { enabled, maxAmount, order, open, setOpen, busy, restoring, recoveryFailed, error, hasAttempt, canRetry, matchesPending, begin, query, retry };
 }

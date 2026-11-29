@@ -9,7 +9,7 @@ import type { CreativePromptLoad } from "../../lib/creativeLaunch";
 import type { CaptionSection, PromptedAsset } from "../../lib/types";
 import { creationSchema, imageAttrs } from "./schema";
 import { agentPromptReferencesFromDoc, graphSourcesFromDoc, serializeDoc } from "./serialize";
-import { parsePromptToDoc, parsePromptToInline } from "./parse";
+import { buildAssetByName, parsePromptToDoc, parsePromptToInline } from "./parse";
 import { buildPlugins } from "./plugins";
 
 export type BoardAssetPick = string | { assetId: string; canvasNodeId?: string | null; focus?: boolean };
@@ -204,11 +204,12 @@ export function useCreationEditor(opts?: {
         // 粘贴也走 @图名 解析：按换行分段，每段 parsePromptToInline。单段返回 inline slice
         // （首尾是 text 时开放以融入相邻文字），多段返回 block slice。
         const schema = $context.parent.type.schema;
+        const assetByName = buildAssetByName(assetByIdRef.current);
         const lines = text.replace(/\r\n/g, "\n").split("\n");
         const blocks: PmNode[] = lines.map((line) =>
           schema.nodes.paragraph.create(
             null,
-            parsePromptToInline(line, assetByIdRef.current, schema)
+            parsePromptToInline(line, assetByName, schema)
           )
         );
         if (blocks.length === 1) {
