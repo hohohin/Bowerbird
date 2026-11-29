@@ -3,7 +3,7 @@ use std::{
     ffi::OsStr,
     fs::{self, File, Metadata},
     io::{self, Read, Seek, SeekFrom},
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::{atomic::{AtomicBool, Ordering}, Arc},
     time::{Duration, Instant},
@@ -19,6 +19,30 @@ use super::install_download::wait_cancel;
 mod windows_process;
 #[cfg(windows)]
 pub(super) use windows_process::{spawn_managed, ManagedChild};
+
+#[cfg(windows)]
+pub(super) fn ordinary_path(path: &Path) -> PathBuf {
+    use std::{ffi::OsString, os::windows::ffi::{OsStrExt, OsStringExt}};
+
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let (prefix_len, replacement) = if bytes.starts_with(br"\\?\UNC\") {
+        (br"\\?\UNC\".len(), r"\\")
+    } else if bytes.strip_prefix(br"\\?\")
+        .is_some_and(|rest| matches!(rest, [letter, b':', ..] if letter.is_ascii_alphabetic()))
+    {
+        (br"\\?\".len(), "")
+    } else {
+        return path.to_path_buf();
+    };
+    let wide: Vec<u16> = replacement.encode_utf16()
+        .chain(path.as_os_str().encode_wide().skip(prefix_len)).collect();
+    OsString::from_wide(&wide).into()
+}
+
+#[cfg(not(windows))]
+pub(super) fn ordinary_path(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
 
 pub(super) fn command(program: impl AsRef<OsStr>) -> Command {
     let program = program.as_ref();
@@ -207,6 +231,28 @@ pub(super) fn remember_verified(path: &Path, stamp: Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn ordinary_path_converts_drive_and_unc_prefixes_only() {
+        for (input, expected) in [
+            (r"\\?\D:\ComfyUI\models", r"D:\ComfyUI\models"),
+            (r"\\?\UNC\server\share\models", r"\\server\share\models"),
+            (r"\\?\Volume{1234}\models", r"\\?\Volume{1234}\models"),
+            (r"D:\ComfyUI\models", r"D:\ComfyUI\models"),
+            (r"\\server\share\models", r"\\server\share\models"),
+        ] {
+            assert_eq!(ordinary_path(Path::new(input)).as_os_str(), OsStr::new(expected));
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn ordinary_path_preserves_non_windows_paths() {
+        for input in ["/tmp/ComfyUI/models", r"\\?\D:\ComfyUI\models"] {
+            assert_eq!(ordinary_path(Path::new(input)), Path::new(input));
+        }
+    }
 
     #[tokio::test]
     async fn hash_verification_records_progress_and_invalidates_an_old_stamp() {

@@ -2,6 +2,7 @@
 use std::{fs, path::{Path, PathBuf}};
 use serde::Serialize;
 use serde_json::Value;
+use super::local_install::ordinary_path;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,7 +69,7 @@ pub(super) fn discover(config_dirs: &[PathBuf], selected: Option<&Path>, names: 
                 if per_instance.is_file() { configs = vec![per_instance]; }
             }
             configs.retain(|p| p.is_file());
-            if let Some(mut instance) = inspect(&path, &model_dirs, configs, names) {
+            if let Some(mut instance) = inspect(&ordinary_path(&path), &model_dirs, configs, names) {
                 if let Some(name) = entry["name"].as_str() { instance.name = name.into(); }
                 let args: Vec<&str> = entry["launchArgs"].as_str().unwrap_or("").split_whitespace().collect();
                 // Preserve known resource/performance options, never shell strings or arbitrary script arguments.
@@ -91,7 +92,7 @@ pub(super) fn discover(config_dirs: &[PathBuf], selected: Option<&Path>, names: 
         }
         // Older official Desktop stores its selected base directory in config.json.
         if let Some(base) = read_json(&config.join("config.json"))["basePath"].as_str() {
-            if let Some(instance) = inspect(Path::new(base), &model_dirs, vec![], names) { found.push(instance); }
+            if let Some(instance) = inspect(&ordinary_path(Path::new(base)), &model_dirs, vec![], names) { found.push(instance); }
         }
     }
     if let Some(selected) = selected {
@@ -101,6 +102,7 @@ pub(super) fn discover(config_dirs: &[PathBuf], selected: Option<&Path>, names: 
         let matching: Vec<_> = found.iter().filter(|i| same(&i.path).starts_with(&selected) || same(&i.main).starts_with(&selected)
             || selected == same(i.main.parent().unwrap())).cloned().collect();
         if !matching.is_empty() { return matching; }
+        let selected = ordinary_path(&selected);
         let mut candidates = vec![selected.clone(), selected.join("ComfyUI_windows_portable")];
         if let Some(parent) = selected.parent() { candidates.push(parent.to_path_buf()); }
         candidates.extend(children(&selected.join("ComfyUI-Installs")));
@@ -119,6 +121,40 @@ pub(super) fn discover(config_dirs: &[PathBuf], selected: Option<&Path>, names: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn h3_discovery_selected_drive_paths_are_ordinary() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let ordinary = ordinary_path(&root);
+        assert!(root.as_os_str().as_encoded_bytes().starts_with(br"\\?\"));
+        assert!(!ordinary.as_os_str().as_encoded_bytes().starts_with(br"\\?\"));
+
+        let config = root.join("config");
+        for dir in [root.join("ComfyUI"), root.join("python_embeded"), config.clone()] {
+            fs::create_dir(&dir).unwrap();
+        }
+        for file in ["ComfyUI/main.py", "ComfyUI/folder_paths.py", "python_embeded/python.exe"] {
+            fs::write(root.join(file), "fixture").unwrap();
+        }
+        fs::write(config.join("installations.json"), serde_json::to_vec(&serde_json::json!([
+            {"installPath": root, "name": "Desktop fixture"}
+        ])).unwrap()).unwrap();
+
+        for selected in [&root, &ordinary] {
+            for (configs, name) in [(&[][..], None), (std::slice::from_ref(&config), Some("Desktop fixture"))] {
+                let found = discover(configs, Some(selected), &[]);
+                assert_eq!(found.len(), 1);
+                let instance = &found[0];
+                assert_eq!(instance.name, name.unwrap_or_else(|| ordinary.file_name().unwrap().to_str().unwrap()));
+                assert_eq!(instance.path, ordinary);
+                assert_eq!(instance.main, ordinary.join("ComfyUI/main.py"));
+                assert_eq!(instance.python.as_deref(), Some(ordinary.join("python_embeded/python.exe").as_path()));
+            }
+        }
+    }
+
     #[test]
     fn h3_discovery_desktop_shared_models_selected_parent_and_custom_port() {
         let root = std::env::temp_dir().join(format!("h3-discovery-{}", uuid::Uuid::new_v4()));

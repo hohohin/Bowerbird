@@ -8,7 +8,7 @@ use super::comfy_video::Mode as VideoMode;
 use crate::codex::h3_image;
 use super::comfy_discovery::{self, Installation};
 use super::install_download::{transfer, wait_cancel, TransferProgress};
-use super::local_install::{command, free_bytes, hash, log_tail, metadata_stamp, remember_verified,
+use super::local_install::{command, free_bytes, hash, log_tail, metadata_stamp, ordinary_path, remember_verified,
     spawn_managed, verification_stamp, verified, watch_install_account, ManagedChild};
 use super::comfy_driver as driver;
 
@@ -239,19 +239,19 @@ fn location(app: &AppHandle, directory: Option<String>, mode: Mode) -> AppResult
     if let Some(directory) = directory {
         let parent = PathBuf::from(directory).canonicalize().map_err(|error| err(format!("无法访问所选安装位置：{error}。请确认磁盘已连接，并通过“安装位置”选择可访问的文件夹。")))?;
         if !parent.is_dir() { return Err(err("请选择安装文件夹")); }
-        return Ok(parent.join(if mode.image() { "Bowerbird-ComfyUI-Image" } else { "Bowerbird-ComfyUI" }));
+        return Ok(ordinary_path(&parent).join(if mode.image() { "Bowerbird-ComfyUI-Image" } else { "Bowerbird-ComfyUI" }));
     }
     if let Ok(data) = std::fs::read(config(app, mode)?) {
         let path: PathBuf = serde_json::from_slice(&data)?;
-        if path.is_absolute() { return Ok(path); }
+        if path.is_absolute() { return Ok(ordinary_path(&path)); }
     }
     Ok(app.path().app_local_data_dir().map_err(|e| err(e.to_string()))?.join(if mode.image() { "Bowerbird-ComfyUI-Image" } else { "Bowerbird-ComfyUI" }))
 }
 fn portable(root: &Path) -> PathBuf { root.join("ComfyUI_windows_portable") }
 fn runtime_installed(root: &Path, mode: Mode) -> bool {
+    // The model configuration is regenerated at launch if needed.
     std::fs::read_to_string(root.join("ready.txt")).ok().as_deref() == Some(mode.version())
         && portable(root).join("python_embeded/python.exe").is_file() && portable(root).join("ComfyUI/main.py").is_file()
-        && root.join("models.yaml").is_file()
 }
 fn installed(root: &Path, mode: Mode) -> bool {
     runtime_installed(root, mode) && downloads(mode).iter().filter(|item| item.file != "portable.7z").all(|item| std::fs::metadata(root.join(item.file)).is_ok_and(|m| m.len() == item.size))
@@ -553,6 +553,8 @@ async fn write_licenses(root: &Path) -> AppResult<()> {
     Ok(())
 }
 async fn install(app: &AppHandle, root: &Path, cancel: &AtomicBool, owner: &str, mode: Mode, allow_download: bool, exact: Option<&str>) -> AppResult<String> {
+    let root = ordinary_path(root);
+    let root = root.as_path();
     let check_owner = || -> AppResult<()> {
         cancelled(cancel)?;
         let login = app.state::<AuthClient>().snapshot();
@@ -639,15 +641,23 @@ async fn install(app: &AppHandle, root: &Path, cancel: &AtomicBool, owner: &str,
         check_owner()?;
         return Ok(endpoint);
     }
+    ensure_models_yaml(root)?;
     installation_stage("正在启动本机环境并检查模型…", true);
     let endpoint = launch_endpoint(app, root, default, exact)?;
     let port = endpoint_port(&endpoint).expect("selected loopback port").to_string();
-    let mut cmd = command(portable(root).join("python_embeded/python.exe"));
-    cmd.current_dir(portable(root)).args(["-s", "ComfyUI/main.py", "--windows-standalone-build", "--listen", "127.0.0.1", "--port", &port, "--disable-auto-launch", "--extra-model-paths-config"])
-        .arg(root.join("models.yaml"))
-        .args(comfy_memory_args(&portable(root).join("ComfyUI/main.py"), &[]));
+    let cmd = managed_command(root, &port);
     launch(app, cmd, &endpoint, root, &root.join("startup.log"), cancel, owner, mode, default).await?;
     Ok(endpoint)
+}
+
+fn managed_command(root: &Path, port: &str) -> std::process::Command {
+    let root = ordinary_path(root);
+    let runtime = portable(&root);
+    let mut cmd = command(runtime.join("python_embeded/python.exe"));
+    cmd.current_dir(&runtime).args(["-s", "ComfyUI/main.py", "--windows-standalone-build", "--listen", "127.0.0.1", "--port", port, "--disable-auto-launch", "--extra-model-paths-config"])
+        .arg(root.join("models.yaml"))
+        .args(comfy_memory_args(&runtime.join("ComfyUI/main.py"), &[]));
+    cmd
 }
 
 fn owned_portable(root: &Path, mode: Mode) -> AppResult<Option<PathBuf>> {
@@ -675,6 +685,34 @@ async fn cleanup_archive(root: &Path) {
             }
         }
     }
+}
+
+fn write_models_yaml(root: &Path) -> AppResult<()> {
+    // JSON is valid YAML. Replace the managed file without following any links at its destination.
+    let model_config = serde_json::json!({"bowerbird": {
+        "base_path": ordinary_path(&root.join("models")),
+        "diffusion_models": "diffusion_models", "text_encoders": "text_encoders", "vae": "vae", "loras": "loras"
+    }});
+    let mut temp = tempfile::NamedTempFile::new_in(root)?;
+    serde_json::to_writer_pretty(&mut temp, &model_config)?;
+    temp.persist(root.join("models.yaml")).map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn ensure_models_yaml(root: &Path) -> AppResult<()> {
+    let data = match std::fs::read(root.join("models.yaml")) {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return write_models_yaml(root),
+        Err(error) => return Err(error.into()),
+    };
+    let expected = ordinary_path(&root.join("models"));
+    if expected.to_str().is_some_and(|expected| {
+        serde_json::from_slice::<serde_json::Value>(&data)
+            .is_ok_and(|config| config["bowerbird"]["base_path"].as_str() == Some(expected))
+    }) {
+        return Ok(());
+    }
+    write_models_yaml(root)
 }
 
 async fn extract_portable(
@@ -712,9 +750,7 @@ async fn extract_portable(
         return Err(err(format!("解压失败：{detail}。请检查磁盘空间与 Windows tar 版本。日志：{}", log_path.display())));
     }
     check_owner()?;
-    // JSON is valid YAML; a separate configuration never overwrites an existing user's config.
-    let model_config = serde_json::json!({"bowerbird": {"base_path":root.join("models"),"diffusion_models":"diffusion_models","text_encoders":"text_encoders","vae":"vae","loras":"loras"}});
-    tokio::fs::write(root.join("models.yaml"), serde_json::to_vec_pretty(&model_config)?).await?;
+    write_models_yaml(root)?;
     tokio::fs::write(root.join("ready.txt"), mode.version()).await?;
     cleanup_archive(root).await;
     Ok(())
@@ -944,14 +980,22 @@ async fn start_existing(app: &AppHandle, instance: &Installation, cancel: &Atomi
     let port = endpoint_port(&endpoint).expect("selected loopback port").to_string();
     let logs = app.path().app_local_data_dir().map_err(|e| err(e.to_string()))?.join("comfy-existing");
     tokio::fs::create_dir_all(&logs).await?;
-    let mut cmd = command(python);
-    cmd.current_dir(instance.main.parent().unwrap()).arg("-s").arg(&instance.main)
-        .args(["--listen", "127.0.0.1", "--port", &port, "--disable-auto-launch"])
-        .args(existing_launch_args(&instance.launch_args, mode))
-        .args(comfy_memory_args(&instance.main, &instance.launch_args));
-    if !instance.model_configs.is_empty() { cmd.arg("--extra-model-paths-config").args(&instance.model_configs); }
+    let cmd = existing_command(instance, python, &port, mode);
     launch(app, cmd, &endpoint, &instance.path, &logs.join(if mode.image() { "image-startup.log" } else { "startup.log" }), cancel, owner, mode, default).await?;
     Ok(endpoint)
+}
+
+fn existing_command(instance: &Installation, python: &Path, port: &str, mode: Mode) -> std::process::Command {
+    let main = ordinary_path(&instance.main);
+    let mut cmd = command(ordinary_path(python));
+    cmd.current_dir(ordinary_path(instance.main.parent().unwrap())).arg("-s").arg(&main)
+        .args(["--listen", "127.0.0.1", "--port", port, "--disable-auto-launch"])
+        .args(existing_launch_args(&instance.launch_args, mode))
+        .args(comfy_memory_args(&main, &instance.launch_args));
+    if !instance.model_configs.is_empty() {
+        cmd.arg("--extra-model-paths-config").args(instance.model_configs.iter().map(|path| ordinary_path(path)));
+    }
+    cmd
 }
 
 fn comfy_memory_args(main: &Path, args: &[String]) -> Option<&'static str> {
@@ -1044,7 +1088,8 @@ pub async fn comfy_video_environment(app: AppHandle, auth: State<'_, AuthClient>
         }
     }
     let selection_file = config(&app, mode)?.with_file_name(if mode.image() { "comfy-image-existing-location.json" } else { "comfy-existing-location.json" });
-    let saved: Option<PathBuf> = std::fs::read(&selection_file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let saved = std::fs::read(&selection_file).ok()
+        .and_then(|bytes| serde_json::from_slice::<PathBuf>(&bytes).ok()).map(|path| ordinary_path(&path));
     let selected = requested.clone().or(saved);
     let config_dirs = comfy_discovery::desktop_config_dirs();
     let names = mode.names();
@@ -1070,7 +1115,7 @@ pub async fn comfy_video_environment(app: AppHandle, auth: State<'_, AuthClient>
         }
     }
     let pinned = !mode.image() && selected.is_some() && (directory.is_none() || action == "prepare") && !original_managed;
-    let root = if original_managed { original.clone().unwrap() } else { location(&app, directory, mode)? };
+    let root = if original_managed { ordinary_path(original.as_deref().unwrap()) } else { location(&app, directory, mode)? };
     if pinned && existing.is_empty() {
         let path = selected.as_deref().unwrap();
         let mut state = plan(&root, mode);
@@ -1215,6 +1260,93 @@ mod tests {
     use super::*;
     use axum::{Router, routing::get, http::{HeaderMap, StatusCode}, response::IntoResponse};
     use sha2::{Digest, Sha256};
+
+    #[cfg(windows)]
+    #[test]
+    fn h3_setup_repairs_a_legacy_verbatim_models_yaml() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let old_base = root.join("models");
+        let expected = ordinary_path(&old_base);
+        assert_ne!(expected, old_base);
+        let config = root.join("models.yaml");
+        std::fs::write(&config, serde_json::to_vec(&serde_json::json!({
+            "bowerbird": {"base_path": old_base}
+        })).unwrap()).unwrap();
+
+        ensure_models_yaml(&root).unwrap();
+
+        let repaired: serde_json::Value = serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();
+        assert_eq!(repaired["bowerbird"]["base_path"], serde_json::json!(expected));
+        for category in ["diffusion_models", "text_encoders", "vae", "loras"] {
+            assert_eq!(repaired["bowerbird"][category], category);
+        }
+    }
+
+    #[test]
+    fn h3_setup_recreates_missing_or_invalid_models_yaml() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let config = root.join("models.yaml");
+        for old in [None, Some("invalid JSON"), Some(r#"{"bowerbird": {}}"#)] {
+            if let Some(old) = old { std::fs::write(&config, old).unwrap(); }
+            ensure_models_yaml(root).unwrap();
+            let contents: serde_json::Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+            assert_eq!(contents["bowerbird"]["base_path"], serde_json::json!(ordinary_path(&root.join("models"))));
+        }
+    }
+
+    #[test]
+    fn h3_setup_preserves_models_yaml_with_the_current_base_path() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let config = root.join("models.yaml");
+        let base = serde_json::to_string(&ordinary_path(&root.join("models"))).unwrap();
+        let original = format!("{{\"bowerbird\":{{\"base_path\":{base},\"vae\":\"vae\"}}}}\n");
+        std::fs::write(&config, &original).unwrap();
+
+        ensure_models_yaml(root).unwrap();
+
+        assert_eq!(std::fs::read_to_string(config).unwrap(), original);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn h3_setup_managed_command_uses_ordinary_paths() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let ordinary = ordinary_path(&root);
+        assert_ne!(root, ordinary);
+        let runtime = portable(&ordinary);
+        let command = managed_command(&root, "18190");
+
+        assert_eq!(Path::new(command.get_program()), runtime.join("python_embeded/python.exe"));
+        assert_eq!(command.get_current_dir(), Some(runtime.as_path()));
+        let configs = command.get_args().skip_while(|arg| *arg != "--extra-model-paths-config").skip(1);
+        assert_eq!(configs.map(Path::new).collect::<Vec<_>>(), [ordinary.join("models.yaml")]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn h3_setup_existing_command_uses_ordinary_paths() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let ordinary = ordinary_path(&root);
+        assert_ne!(root, ordinary);
+        let instance = Installation { path: root.clone(), name: "Desktop fixture".into(),
+            endpoint: "http://127.0.0.1:8188".into(), can_start: true, models_found: 0,
+            python: Some(root.join("python.exe")), main: root.join("ComfyUI/main.py"),
+            model_configs: vec![root.join("extra_model_paths.yaml"), root.join("shared_model_paths.yaml")],
+            launch_args: Vec::new() };
+        let command = existing_command(&instance, instance.python.as_deref().unwrap(), "18191", Mode::Image);
+
+        assert_eq!(Path::new(command.get_program()), ordinary.join("python.exe"));
+        assert_eq!(command.get_current_dir(), Some(ordinary.join("ComfyUI").as_path()));
+        assert_eq!(command.get_args().nth(1).map(Path::new), Some(ordinary.join("ComfyUI/main.py").as_path()));
+        let configs = command.get_args().skip_while(|arg| *arg != "--extra-model-paths-config").skip(1);
+        assert_eq!(configs.map(Path::new).collect::<Vec<_>>(), [ordinary.join("extra_model_paths.yaml"), ordinary.join("shared_model_paths.yaml")]);
+    }
+
     #[tokio::test]
     async fn h3_setup_oversized_partial_restarts_without_a_range() {
         let root = tempfile::tempdir().unwrap();
@@ -1573,14 +1705,15 @@ mod tests {
     }
     #[test]
     fn h3_setup_existing_runtime_does_not_need_portable_redownload_for_new_mode() {
-        let root = scratch();
-        for file in ["ready.txt", "models.yaml", "ComfyUI_windows_portable/python_embeded/python.exe", "ComfyUI_windows_portable/ComfyUI/main.py"] {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        for file in ["ready.txt", "ComfyUI_windows_portable/python_embeded/python.exe", "ComfyUI_windows_portable/ComfyUI/main.py"] {
             let path = root.join(file); std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, if file == "ready.txt" { VERSION } else { "fixture" }).unwrap();
         }
-        assert!(runtime_installed(&root, Mode::Frames));
+        assert!(runtime_installed(root, Mode::Frames));
         assert!(!root.join("portable.7z").exists());
-        assert_eq!(plan(&root, Mode::Reference).download_bytes, 65_018_858_889 - DOWNLOADS[0].size);
+        assert_eq!(plan(root, Mode::Reference).download_bytes, 65_018_858_889 - DOWNLOADS[0].size);
         assert_eq!(DOWNLOADS.iter().map(|d| d.size).sum::<u64>() - DOWNLOADS[..6].iter().map(|d| d.size).sum::<u64>(), 20_970_379_616);
     }
     #[tokio::test]
