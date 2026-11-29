@@ -46,9 +46,9 @@ import { assertWorkflowAcyclic, normalizeWorkflowInputSlots, workflowBindingKey,
 import { readDismissedNotices, dismissNotices } from "./dismissedNotices";
 import { ConfirmedDshTurnFailure, WorkflowNodeError, workflowDiagnostic, type WorkflowDiagnostic } from "./workflowDiagnostics";
 import { canUseComfyVideo, comfyEnvironment, comfyEnvironmentReady, comfyVideo, comfyVideoMode, DEFAULT_COMFY_VIDEO, h3R2VInputError, type ComfyVideoInput } from "./comfyVideo";
-import { H3_IMAGE, isCloudProvider } from "./genProviders";
+import { isCloudProvider } from "./genProviders";
 import { prepareH3ImageOptimizationSource, restoreImageOptimization, restoreH3VideoAudioReference, restoreH3R2VReferences, h3R2VPromptReferences, cleanH3OptimizedPrompt, h3OptimizationInstruction, type H3R2VPromptReferences } from "./h3PromptOptimization";
-import { renderGenerationDraft, generationInputNode, emptyWorkflow, newWorkflowNode, invalidateWorkflow, workflowExecutionNodes, workflowExecutionInputs, workflowDependencies, workflowWriteNodes, workflowAccessConflict, workflowNodeRun, workflowRuns, workflowRunActive, workflowInputProducers, workflowOrder, workflowPhaseReachable, H3_VIDEO_AUDIO_PORT, H3_R2V_INPUT_PORTS, type CanvasWorkflow, type H3ImageGenerationInput, type WorkflowInput, type WorkflowRun, type WorkflowNode, type WorkflowStep, type WorkflowValue } from "./canvasWorkflow";
+import { renderGenerationDraft, generationInputNode, emptyWorkflow, newWorkflowNode, invalidateWorkflow, workflowExecutionNodes, workflowExecutionInputs, workflowDependencies, workflowWriteNodes, workflowAccessConflict, workflowNodeRun, workflowRuns, workflowRunActive, workflowInputProducers, workflowOrder, workflowPhaseReachable, H3_VIDEO_AUDIO_PORT, H3_R2V_INPUT_PORTS, type CanvasWorkflow, type H3ImageGenerationInput, type WorkflowInput, type WorkflowRun as SavedWorkflowRun, type WorkflowNode, type WorkflowStep, type WorkflowValue } from "./canvasWorkflow";
 
 export { filterAutomaticMediaValues } from "./canvasWorkflowMediaInputs";
 
@@ -62,6 +62,7 @@ const automaticChatPaymentRequired = "定时或完成触发无法授权云端 DS
 class WorkflowChatPaymentRejected extends WorkflowNodeError {}
 
 type PrepareAgentConversation = (options: ChatCodexOptions | undefined) => Promise<void>;
+type WorkflowRun = SavedWorkflowRun & { h3AutoOptimizeOverride?: boolean };
 let activeCanvasProject: string | null | undefined;
 export function canvasWorkflowController(projectId: string) {
   let controller = controllers.get(projectId);
@@ -268,7 +269,7 @@ export class CanvasWorkflowController {
   canEditCompletionSources(id: string) {
     return this.document.nodes.some(node => node.id === id && node.kind === "trigger" && workflowTriggerMode(node) === "completion");
   }
-  private run(id: string) { return workflowRuns(this.document).find(run => run.id === id)!; }
+  private run(id: string): WorkflowRun { return workflowRuns(this.document).find(run => run.id === id)!; }
   private executionStopped(runId: string, owner: symbol | undefined) {
     return this.discarded || this.stopped.has(runId) || this.executing.get(runId) !== owner;
   }
@@ -1243,12 +1244,23 @@ export class CanvasWorkflowController {
       }
     }
   }
+  private h3AutoOptimizeEnabled(override?: boolean) {
+    return override ?? this.host.getState().settings?.h3_auto_optimize_prompt === true;
+  }
+  private h3DispatchNodes(nodes: WorkflowNode[], enabled: boolean) {
+    return enabled
+      ? nodes.map(node => (node.kind === "comfy-video" || isH3ImageCard(node)) && node.h3Prompt ? { ...node, prompt: h3OriginalPrompt(node) } : node)
+      : nodes;
+  }
+  private pendingWorkflowStep(node: WorkflowNode | undefined, enabled: boolean, extra?: Partial<WorkflowStep>): WorkflowStep {
+    return { status: "pending", ...extra, ...(enabled && !!node && (node.kind === "comfy-video" || isH3ImageCard(node)) ? { comfyAutoGeneration: {} } : {}) };
+  }
   private async startRun(startId: string, single = false, completionSessionId?: string, background = false, scheduleId?: string, start?: CardStart, optimizeOnce?: boolean, prepareAgentConversation?: PrepareAgentConversation) {
     if (this.discarded) return;
-    const { cloudAuth, settings } = this.host.getState();
+    const { cloudAuth } = this.host.getState();
     const accountId = cloudAuth?.user_id ?? null;
     const automatic = background || !!(completionSessionId || scheduleId);
-    const optimizeOnManualRun = !background && (optimizeOnce ?? settings?.h3_auto_optimize_prompt === true);
+    const autoOptimizeEnabled = this.h3AutoOptimizeEnabled(optimizeOnce);
     if (start && !start.current()) return;
     if (this.encapsulating) throw new Error("正在封装卡片，请稍后再运行");
     if (!this.ready) throw new Error("工作流尚未载入");
@@ -1273,8 +1285,7 @@ export class CanvasWorkflowController {
     // Output writers can survive deletion of a table or an individual cell.
     // Include sibling writers covered by the table's write lock, not just direct image wires.
     const plannedNodes = this.document.nodes;
-    const forDispatch = (nodes: WorkflowNode[]) => single && optimizeOnManualRun && source?.h3Prompt
-      ? nodes.map(node => node.id === startId ? { ...node, prompt: h3OriginalPrompt(node) } : node) : nodes;
+    const forDispatch = (nodes: WorkflowNode[]) => this.h3DispatchNodes(nodes, autoOptimizeEnabled);
     const plannedInputs = forDispatch(plannedNodes);
     const plannedOrder = workflowOrder(plannedInputs, startId, single);
     const plannedExecution = workflowExecutionNodes(plannedInputs, startId);
@@ -1294,8 +1305,7 @@ export class CanvasWorkflowController {
     const order = inputs === plannedInputs ? plannedOrder : workflowOrder(inputs, startId, single);
     const startNode = this.document.nodes.find(node => node.id === startId);
     if (!startNode) throw new Error("卡片不存在");
-    const autoOptimize = single && optimizeOnManualRun
-      && (startNode.kind === "comfy-video" || startNode.kind === "generation" && workflowGenerationProvider(startNode) === H3_IMAGE);
+    const autoOptimizeStart = single && autoOptimizeEnabled && (startNode.kind === "comfy-video" || isH3ImageCard(startNode));
     const executionNodes = inputs === plannedInputs ? plannedExecution : workflowExecutionNodes(inputs, startId);
     const lockedNodeIds = workflowDependencies(executionNodes, order);
     const writeNodeIds = workflowWriteNodes(executionNodes, order);
@@ -1370,12 +1380,13 @@ export class CanvasWorkflowController {
       ...(Object.keys(chatPayments).length ? { chatPayments } : {}),
       ...(scheduleId ? { scheduleId } : {}),
       ...(phase.loop ? { loop: phase.loop } : {}),
+      ...(optimizeOnce !== undefined ? { h3AutoOptimizeOverride: optimizeOnce } : {}),
       accountId,
-      steps: Object.fromEntries(phase.order.map(id => [id, { status: "pending" as const,
-        ...(id === startId && autoOptimize ? { comfyAutoGeneration: {} } : {}) }])) }, nodes);
+      steps: Object.fromEntries(phase.order.map(id => [id,
+        this.pendingWorkflowStep(phase.nodes.find(node => node.id === id), autoOptimizeEnabled)])) }, nodes);
     } finally { this.reservations.delete(runId); this.emit(); }
     if (start && !start.current()) { await this.stopBeforeDispatch(runId); return; }
-    const h3Start = (single && source?.kind === "comfy-video" || autoOptimize) ? start : undefined;
+    const h3Start = (single && source?.kind === "comfy-video" || autoOptimizeStart) ? start : undefined;
     if (!h3Start) start?.release();
     const execution = this.continue(runId, h3Start);
     if (background) void execution.catch(error => { this.runtimeError = String(error); this.emit(); });
@@ -1538,8 +1549,9 @@ export class CanvasWorkflowController {
         throw new Error("工作流连接已改变，请重新运行并确认费用。");
       }
       // Explicitly restart the interrupted item, keeping frozen input and completed items.
+      const autoOptimizeEnabled = this.h3AutoOptimizeEnabled(run.h3AutoOptimizeOverride);
       const steps = { ...run.steps };
-      for (const id of loop.bodyIds) steps[id] = { status: "pending" };
+      for (const id of loop.bodyIds) steps[id] = this.pendingWorkflowStep(this.document.nodes.find(node => node.id === id), autoOptimizeEnabled);
       if (!loop.items) steps[loop.nodeId] = { status: "pending" };
       this.stopped.delete(runId);
       await this.saveRun({ ...run, status: "waiting", automatic: undefined, chatPayments, steps, lockedNodeIds: access, writeNodeIds: writes }, this.document.nodes.map(node =>
@@ -1575,6 +1587,7 @@ export class CanvasWorkflowController {
     const steps = { ...run.steps };
     if (confirmedRequestIds?.some(key => !Object.values(steps).some(step => step.status === "failed" && step.chatInput?.requestId === key))) return;
     const requestIds: string[] = [], cardNames: string[] = [];
+    const autoOptimizeEnabled = this.h3AutoOptimizeEnabled(run.h3AutoOptimizeOverride);
     let retriesPaidStep = false;
     for (const [id, step] of Object.entries(steps)) {
       if (step.status !== "failed") continue;
@@ -1620,8 +1633,10 @@ export class CanvasWorkflowController {
         const node = this.document.nodes.find(node => node.id === id)!;
         retriesPaidStep ||= workflowNodeRequiresPro(node);
         await this.checkNewSubmission(node);
+        steps[id] = this.pendingWorkflowStep(node, autoOptimizeEnabled, step.contentTarget ? { contentTarget: step.contentTarget } : undefined);
+      } else {
+        steps[id] = { ...step, status: "waiting", error: undefined, diagnostic: undefined };
       }
-      steps[id] = retry ? { status: "pending", ...(step.contentTarget ? { contentTarget: step.contentTarget } : {}) } : { ...step, status: "waiting", error: undefined, diagnostic: undefined };
     }
     if (this.run(runId) !== run || this.discarded || this.stopping.has(runId) || this.executing.has(runId)) return;
     if (requestIds.some(key => !confirmedRequestIds?.includes(key))) return { requestIds, cardNames };
@@ -2547,7 +2562,8 @@ export class CanvasWorkflowController {
           }
           const latest = this.run(runId);
           const steps = { ...latest.steps, [loop.nodeId]: { status: "done" as const, detail: next ? `第 ${index + 1} / ${loop.items.length} 项` : `已完成 ${completed.length} / ${loop.items.length - (loop.startIndex ?? 0)} 项` } };
-          if (next) for (const id of loop.bodyIds) steps[id] = { status: "pending" };
+          const autoOptimizeEnabled = this.h3AutoOptimizeEnabled(latest.h3AutoOptimizeOverride);
+          if (next) for (const id of loop.bodyIds) steps[id] = this.pendingWorkflowStep(this.document.nodes.find(node => node.id === id), autoOptimizeEnabled);
           const completedTriggers = triggers();
           // Persist the completed item and the next cursor together, before any new submission.
           const inputOutputs = next && latest.inputOutputs ? Object.fromEntries(Object.entries(latest.inputOutputs).filter(([id]) => id !== loop.nodeId && !loop.bodyIds.includes(id))) : latest.inputOutputs;
@@ -2586,14 +2602,16 @@ export class CanvasWorkflowController {
           }
           currentId = triggerId;
           try {
+            const autoOptimizeEnabled = this.h3AutoOptimizeEnabled(completed.h3AutoOptimizeOverride);
+            const forDispatch = (nodes: WorkflowNode[]) => this.h3DispatchNodes(nodes, autoOptimizeEnabled);
             let next;
             try {
-              const order = workflowOrder(this.document.nodes, triggerId);
+              const order = workflowOrder(forDispatch(this.document.nodes), triggerId);
               if (order.length < 2) throw new WorkflowNodeError("触发器还没有连接下游卡片，请从「触发」端口连接", trigger);
               let snapshot: Promise<ProjectCanvasSnapshot> | undefined;
               const authorized = this.document.nodes.some(node => workflowNodeRequiresPro(node) && completed.steps[node.id]?.status === "done");
               next = await this.preparePlannedPhase(runId, triggerId, order, false,
-                () => snapshot ??= api.projectCanvasGet(this.projectId), undefined, halted, authorized);
+                () => snapshot ??= api.projectCanvasGet(this.projectId), forDispatch, halted, authorized);
               if (!next) return;
               if (next.order.length < 2) throw new WorkflowNodeError("触发器还没有连接下游卡片，请从「触发」端口连接", trigger);
             } catch (error) {
@@ -2612,7 +2630,8 @@ export class CanvasWorkflowController {
             // One save commits the event, decremented budget and fresh task steps before submission.
             await this.saveRun({ ...this.run(runId), automatic: true, chatPayments: undefined, startId: triggerId, order, loop, triggerQueue: this.run(runId).triggerQueue?.slice(1), lockedNodeIds, writeNodeIds, cellTexts, cellValues,
               inputOutputs: undefined,
-              steps: { ...completed.steps, ...Object.fromEntries(order.map(id => [id, { status: "pending" as const }])) } },
+              steps: { ...completed.steps, ...Object.fromEntries(order.map(id => [id,
+                this.pendingWorkflowStep(next.nodes.find(node => node.id === id), autoOptimizeEnabled)])) } },
               this.document.nodes.map(node => ({ ...node,
                 ...(node.id === triggerId ? { triggerCount: Math.max(0, (node.triggerCount ?? 0) - 1) } : {}),
                 ...(order.includes(node.id) ? { inputs: freezeInputs(node), outputs: {}, ...(node.kind === "generation" ? { activeSessionNodeId: null } : {}) } : {}),

@@ -523,7 +523,7 @@ dependencies = [
 
 [[package]]
 name = "bowerbird-desktop"
-version = "26.11.2702"
+version = "26.11.2901"
 dependencies = [
  "anyhow",
  "arboard",

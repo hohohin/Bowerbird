@@ -282,17 +282,82 @@ try {
     const wholeWorkflow = await controller();
     const beforeWorkflow = starts.length;
     await wholeWorkflow.start('h3');
-    check(starts.length === beforeWorkflow && calls.at(-1).input.prompt === original,
-      'only an opted-in explicit card Run starts paid optimization');
+    check(wholeWorkflow.document.run.status === 'done' && starts.length === beforeWorkflow + 1 && calls.at(-1).input.prompt === optimized,
+      'an opted-in workflow run optimizes the H3 video card before generation');
+
+    const triggerVideo = await controller();
+    const triggerNode = { ...newWorkflowNode('trigger', 120, 60, 'codex'), id: 'trig-v' };
+    const wiredVideo = { ...node, id: 'h3', inputs: { signal: [{ nodeId: triggerNode.id, portId: 'signal' }] } };
+    await triggerVideo.edit([triggerNode, wiredVideo]);
+    const beforeTrigger = [starts.length, calls.length];
+    await triggerVideo.start(triggerNode.id);
+    check(triggerVideo.document.run.status === 'done' && starts.length === beforeTrigger[0] + 1
+      && calls.length === beforeTrigger[1] + 1 && calls.at(-1).input.prompt === optimized,
+      'manual trigger optimizes downstream H3 video when auto-optimize is checked');
+
+    const scheduledTrigger = { ...triggerNode, triggerMode: 'once', triggerSchedule: { id: 'sched-1', at: Date.now() + 20, status: 'armed' } };
+    const beforeScheduled = [starts.length, calls.length];
+    await triggerVideo.edit([scheduledTrigger, wiredVideo]);
+    for (let attempt = 0; (calls.length === beforeScheduled[1] || triggerVideo.document.run?.status === 'running') && attempt < 200; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    check(triggerVideo.document.run.status === 'done' && starts.length === beforeScheduled[0] + 1
+      && calls.length === beforeScheduled[1] + 1 && calls.at(-1).input.prompt === optimized,
+      'scheduled trigger optimizes downstream H3 video when auto-optimize is checked');
+    triggerVideo.discard();
+
+    const chainedFirst = { ...node, id: 'h3-first' };
+    const completionTrigger = { ...newWorkflowNode('trigger', 600, 60, 'codex'), id: 'trig-done', triggerMode: 'completion', triggerCount: 1,
+      inputs: { completion: [{ nodeId: chainedFirst.id, portId: 'image' }] } };
+    const chainedSecond = { ...node, id: 'h3-second', inputs: { signal: [{ nodeId: completionTrigger.id, portId: 'signal' }] } };
+    const chained = await controller();
+    await chained.edit([chainedFirst, completionTrigger, chainedSecond]);
+    const beforeChained = [starts.length, calls.length];
+    await chained.start(chainedFirst.id);
+    check(chained.document.run.status === 'done' && starts.length === beforeChained[0] + 2
+      && calls.slice(beforeChained[1]).length === 2 && calls.slice(beforeChained[1]).every(call => call.input.prompt === optimized),
+      'chained completion trigger optimizes downstream H3 video when auto-optimize is checked');
+    chained.discard();
+
+    const loopNode = { ...newWorkflowNode('loop', 120, 60, 'codex'), id: 'loop-v', loopMode: 'count', loopCount: 2 };
+    const loopedVideo = { ...node, id: 'h3-loop', inputs: { signal: [{ nodeId: loopNode.id, portId: 'signal' }] } };
+    for (const [setting, override] of [[true, undefined], [false, true], [true, false]]) {
+      setAutoOptimize(setting);
+      const enabled = override ?? setting;
+      const looped = await controller();
+      await looped.edit([loopNode, loopedVideo]);
+      const beforeLoop = [starts.length, calls.length];
+      await looped.start(loopNode.id, false, false, override);
+      const loopCalls = calls.slice(beforeLoop[1]);
+      const loopStarts = starts.slice(beforeLoop[0]);
+      check(looped.document.run.status === 'done' && loopStarts.length === (enabled ? 2 : 0)
+        && loopStarts.every(request => request.textRewrite.source === original)
+        && loopCalls.length === 2 && loopCalls.every(call => call.input.prompt === (enabled ? optimized : original)),
+      `each H3 video loop iteration honors auto-optimize (global ${setting}, override ${override})`);
+      looped.discard();
+    }
+
+    setAutoOptimize(false);
+    const triggerVideoOff = await controller();
+    await triggerVideoOff.edit([triggerNode, wiredVideo]);
+    const beforeTriggerOff = [starts.length, calls.length];
+    await triggerVideoOff.start(triggerNode.id);
+    check(triggerVideoOff.document.run.status === 'done' && starts.length === beforeTriggerOff[0]
+      && calls.length === beforeTriggerOff[1] + 1 && calls.at(-1).input.prompt === original,
+      'trigger skips optimization when auto-optimize is unchecked');
+    triggerVideoOff.discard();
+    setAutoOptimize(true);
+
     const environmentAuto = await controller();
     const beforeEnvironment = calls.length;
+    const beforeEnvironmentCloud = starts.length;
     window.h3PrepareFails = true;
     try { await environmentAuto.start('h3', true); }
     finally { window.h3PrepareFails = false; }
     check(environmentAuto.document.run.status === 'waiting' && environmentAuto.document.run.steps.h3.comfyOptimization.result === optimized &&
       calls.length === beforeEnvironment, 'local startup failure preserves the paid result for recovery');
     await environmentAuto.continue();
-    check(environmentAuto.document.run.status === 'done' && starts.length === beforeWorkflow + 1 &&
+    check(environmentAuto.document.run.status === 'done' && starts.length === beforeEnvironmentCloud + 1 &&
       calls.length === beforeEnvironment + 1 && calls.at(-1).input.prompt === optimized, 'retrying local startup never repeats the Cloud request');
 
     const sourceImage = { ...newWorkflowNode('generation', 400, 60, 'minimax-h3-image'), id: 'source-image',
@@ -338,14 +403,26 @@ try {
       checkImageSubmit(imageSource, 'direct H3 image receives the compiled prompt and ordered reference origins');
       const workflowImage = await imageController(true);
       await workflowImage.start(image.id);
-      check(starts.length === imageCloudBefore && imageCalls.length === 2, 'a whole workflow never starts paid H3 image optimization');
+      check(workflowImage.document.run.status === 'done' && starts.length === imageCloudBefore + 1 && imageCalls.length === 2,
+        'an opted-in workflow run optimizes H3 image before generation');
+      checkImageSubmit(optimizedImage + imageContext, 'workflow H3 image preserves picture tags, linked text and ordered reference origins');
+
+      const triggeredImage = await imageController(true);
+      const imageTrigger = { ...newWorkflowNode('trigger', 120, 60, 'codex'), id: 'trig-img' };
+      await triggeredImage.edit([sourceImage, imageTrigger, { ...image, inputs: { ...image.inputs, signal: [{ nodeId: imageTrigger.id, portId: 'signal' }] } }]);
+      await triggeredImage.start(imageTrigger.id);
+      check(triggeredImage.document.run.status === 'done' && starts.length === imageCloudBefore + 2 && imageCalls.length === 3,
+        'triggered H3 image optimizes before generation when auto-optimize is checked');
+      checkImageSubmit(optimizedImage + imageContext, 'triggered H3 image preserves picture tags, linked text and ordered reference origins');
+      triggeredImage.discard();
+      const imageCloudAfterWorkflow = starts.length;
 
       for (const mode of ['image', 'edit']) {
         missingImageMode = mode;
         const missingImage = mode === 'edit' ? await imageController(true) : await controller({ ...image,
           prompt: '画一只玻璃杯', inputs: {}, promptReferences: [] });
         await missingImage.start(image.id, true);
-        check(missingImage.document.run.status === 'failed' && starts.length === imageCloudBefore && imageCalls.length === 2,
+        check(missingImage.document.run.status === 'failed' && starts.length === imageCloudAfterWorkflow && imageCalls.length === 3,
           `missing H3 ${mode} environment prevents paid optimization and local generation`);
       }
       missingImageMode = undefined;
@@ -354,8 +431,8 @@ try {
       resultMode = 'offline';
       await pausedImage.start(image.id, true);
       const pendingImage = pausedImage.document.run.steps[image.id];
-      check(pausedImage.document.run.status === 'waiting' && pendingImage.agentRunId && starts.length === imageCloudBefore + 1
-        && imageCalls.length === 2, `H3 image waits on the original paid request before local submission (${pendingImage.status}: ${pendingImage.error ?? ''})`);
+      check(pausedImage.document.run.status === 'waiting' && pendingImage.agentRunId && starts.length === imageCloudAfterWorkflow + 1
+        && imageCalls.length === 3, `H3 image waits on the original paid request before local submission (${pendingImage.status}: ${pendingImage.error ?? ''})`);
       const brief = starts.at(-1);
       const skill = JSON.parse(brief.intentPrompt.split('\n')[1]);
       check(skill.id === 'h3-image-prompt' && skill.parameters.referenceCount === 2 && skill.parameters.ratio === '4:3'
@@ -375,7 +452,7 @@ try {
       await reopenedImage.continue();
       await reopenedImage.continue();
       check(reopenedImage.document.run.status === 'done' && reopenedImage.document.run.steps[image.id].agentRunId === pendingImage.agentRunId
-        && starts.length === imageCloudBefore + 1 && imageCalls.length === 3, 'reopen queries the same optimization and submits the local image exactly once');
+        && starts.length === imageCloudAfterWorkflow + 1 && imageCalls.length === 4, 'reopen queries the same optimization and submits the local image exactly once');
       checkImageSubmit(optimizedImage + imageContext, 'recovered H3 image submits repeated picture tags along with the reference text and compiled original');
       const reopenedCard = reopenedImage.document.nodes.find(node => node.id === image.id);
       check(reopenedCard.prompt === optimizedImage && reopenedCard.h3Prompt.result === optimizedImage && reopenedCard.h3Prompt.original === image.prompt,
@@ -441,13 +518,15 @@ try {
         'stopping an H3 image run cancels a late Cloud receipt without submitting local generation');
 
       api.cloudAgentStart = start;
+      api.cloudAgentGet = getImageResult;
       const backgroundImage = await imageController(true), beforeBackground = starts.length;
       await backgroundImage.start(image.id, true, true);
       for (let attempt = 0; backgroundImage.document.run.status === 'running' && attempt < 100; attempt++) {
         await new Promise(resolve => setTimeout(resolve, 10));
       }
-      check(backgroundImage.document.run.status === 'done' && starts.length === beforeBackground && imageCalls.length === beforeInvalid + 1,
-        'a single image card started in the background bypasses paid optimization');
+      check(backgroundImage.document.run.status === 'done' && starts.length === beforeBackground + 1 && imageCalls.length === beforeInvalid + 1,
+        'a background H3 image run also optimizes when auto-optimize is checked');
+      checkImageSubmit(optimizedImage + imageContext, 'background H3 image preserves picture tags, linked text and ordered reference origins');
     } finally {
       missingImageMode = undefined;
       api.cloudAgentStart = start;
@@ -653,6 +732,7 @@ try {
         await api.projectCanvasNodeUpdate(node.id, { hiddenAt: Date.now() });
       }
       await emit('creative://changed', { projectId: 'p' });
+      await new Promise(resolve => setTimeout(resolve, 60));
     });
   }
   async function reopenVideoCard() {
