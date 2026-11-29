@@ -73,6 +73,14 @@ macOS 的双架构回执单独维护。[macOS 全量发布验收](../macOS/RELEA
 
 发布模式本地候选在断网的干净 Windows 11 Sandbox 通过安装及首次启动验证。沙盒先就绪微软独立版 WebView2，Bowerbird 安装器随后自行安装 VC++ x64 14.44.35211，并成功启动加载系统运行库的桌面窗口。[验收回执](../project_logs/2026-11-30-windows-nsis-vcredist.md) · [打包说明](../Windows/README.md#构建安装包)
 
+## Windows 26.11.3001 已公开发布（2026-11-30）
+
+冻结源码 `b830ed0a9`，标签 `v26.11.3001`，SQLite 0065。草稿编辑器加入图层变换、混合模式、蒙版、魔棒、选区羽化和笔尖倾斜。修复单图层魔棒取样、画板触发卡与定时调度，以及本机 H3 的 Windows 路径。安装器内置微软 VC++ x64 运行库。
+
+TypeScript、Vite 生产构建、草稿与触发调度定向回归、安装器静态校验通过。Rust 原生 1583 项通过，73 项按配置忽略。宿主环境受权限限制的即梦 CLI、Agent Z 用例用同一测试程序在禁网 Windows Sandbox 中复测通过。快传用例改用独立截图目录后复测通过。此前本地候选已通过干净 Windows 11 Sandbox 的离线安装及首启。真实数位笔、长时间绘画负载和旧版应用内升级仍待实机验证。
+
+官网和 Windows 自动更新已切换。CDN 完整回读及 Tauri 验签通过。安装包 SHA-256 为 `b8bebbbf34e0f448f68d42a59e18c7f992f1953252b698a0deb24c6c78541831`。按授权跳过应用安装器的 Authenticode，内置 VC++ 运行库的微软签名已校验。回滚目标为 26.11.2902。回执在 `.tmp/release-windows-26.11.3001/`。[Windows 安装包](https://cdn.bowerbird.cn/windows_package/Bowerbird_26.11.3001_x64-setup.exe)
+
 ## Windows 26.11.2902 已公开发布（2026-11-29）
 
 北京时间 19:41:53 公网核验通过，发布源码 `f55732749`（`v26.11.2902`，`main` 已 `--ff-only` 同步），SQLite 0065。包含 9 项桌面端体验、交互与性能优化提交：Toast/弹层/菜单/z-index 层级治理、编辑器丢弃/覆盖确认与截图 Esc 顺序、画板 Space/滚轮/Esc 边界、ModalShell IME/滚动条/快捷键收口、原生 confirm/select 替换、高频回流与空闲轮询清理、以及无障碍焦点/减少动态与 Bcoin 术语一致。未涉及 Rust、SQLite、Cloud、Worker、扩展或官网网关变更。
