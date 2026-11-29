@@ -37,6 +37,8 @@ powershell -ExecutionPolicy Bypass -File .\Windows\dev.ps1
 
 后续 NSIS 安装包必须保留 `src-tauri/windows/installer-hooks.nsh`。2026-10-09 新约定：应用内 `/UPDATE` 保留 Bowerbird 账号、权益缓存及独立 CLI 登录；普通手动安装/同版本重装（含静默安装）仍重置。重置失败时安装报错并保留待重置标记；更新不删除此前失败标记，下次启动在恢复账号和启动后台任务前重试。系统 Codex/Dreamina 原登录保留。此调整已通过隔离 NSIS 夹具并随 26.10.904 签名包发布；应用内更新到本版即可生效。
 
+x64 NSIS 包内置构建机 Visual Studio Build Tools 提供的微软签名 VC++ v14 x64 Redistributable。Tauri 打包前自动暂存该文件，正式包校验从生成的安装包解出它并核对微软签名。安装器先核对系统注册信息与 DLL 版本。缺少所需版本时，只对微软运行库安装程序请求管理员授权，离线安装并复查后再写入应用文件和执行登录状态重置。运行库安装失败时，请按安装提示授权或重启后重试。[微软部署说明](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files)
+
 Dreamina Windows 凭据保存在其进程的私有注册表空间 `HKCU\Software\Bowerbird\CliAuth\Dreamina`。启动器仅对自己创建的 CLI 子进程重映射 HKCU，使用 Job Object 管理生命周期；隔离失败即拒绝执行，不回退共享凭据。重装先结束应用私有运行目录中的 CLI 启动器，避免旧 OAuth 进程迟到写回登录。只重置登录及权益缓存，素材、项目、settings 与 CLI 历史文件保留。此注册表适配与安装钩子针对 Windows x64；不能把设置 HOME 等同于其他平台的原生凭据隔离。
 
 验证命令（隔离脚本使用 PowerShell 7；仅使用临时目录、测试注册表分支及假凭据）：

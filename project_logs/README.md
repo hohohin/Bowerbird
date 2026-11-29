@@ -4,6 +4,8 @@
 
 ## 查阅
 
+- [2026-11-30 Windows NSIS 运行库](2026-11-30-windows-nsis-vcredist.md) 记录打包入口、干净 Windows 11 Sandbox 安装和首次启动回执。
+
 - [2026-11-30 草稿编辑器阶段一存档](2026-11-30-draft-editor-phase1.md) 记录源码合入、回归、Windows QA 包与待验项。
 - [2026-11-25 素材库逐镜复刻关闭态部署](2026-11-25-library-shot-deployment.md) 记录生产组件、积分核验与回退入口。
 - [2026-11-25 两轮画板改动合入 dev](2026-11-25-canvas-dev-integration.md) 记录两条开发线的冲突决议和合入回归。

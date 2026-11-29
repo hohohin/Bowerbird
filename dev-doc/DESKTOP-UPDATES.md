@@ -67,6 +67,12 @@ macOS 的双架构回执单独维护。[macOS 全量发布验收](../macOS/RELEA
 
 自 2026-11-21 起，Windows 官网发布按用户授权在缺少 Authenticode 时继续，保留 Tauri 更新签名和公网安装包完整回读验签。下文可信发布者签名验收用于接入该能力时。
 
+## Windows x64 NSIS 运行库
+
+2026-11-30 的源码修复在 x64 NSIS 中内置 Visual Studio Build Tools 提供的微软签名 VC++ v14 Redistributable。安装器先检查已注册的 x64 运行库和系统 DLL 版本，缺少所需版本时安装随包运行库。复查通过后才复制应用文件和执行普通安装的登录重置。应用内更新复用运行库检查，并继续保留登录。
+
+发布模式本地候选在断网的干净 Windows 11 Sandbox 通过安装及首次启动验证。沙盒先就绪微软独立版 WebView2，Bowerbird 安装器随后自行安装 VC++ x64 14.44.35211，并成功启动加载系统运行库的桌面窗口。[验收回执](../project_logs/2026-11-30-windows-nsis-vcredist.md) · [打包说明](../Windows/README.md#构建安装包)
+
 ## Windows 26.11.2902 已公开发布（2026-11-29）
 
 北京时间 19:41:53 公网核验通过，发布源码 `f55732749`（`v26.11.2902`，`main` 已 `--ff-only` 同步），SQLite 0065。包含 9 项桌面端体验、交互与性能优化提交：Toast/弹层/菜单/z-index 层级治理、编辑器丢弃/覆盖确认与截图 Esc 顺序、画板 Space/滚轮/Esc 边界、ModalShell IME/滚动条/快捷键收口、原生 confirm/select 替换、高频回流与空闲轮询清理、以及无障碍焦点/减少动态与 Bcoin 术语一致。未涉及 Rust、SQLite、Cloud、Worker、扩展或官网网关变更。
@@ -75,7 +81,7 @@ TypeScript、Vite 生产构建（含扩展 0.5.3 与 Cloud 路由契约 2/2）�
 
 官网和 Windows 自动更新已切换至 `/opt/bowerbird/website-releases/20261129-windows-26.11.2902`（仅改 5 个 Windows 文件，其余 90 个文件、Mac 清单、网关与 Nginx 原样保留；回滚目标 `/opt/bowerbird/website-releases/20261129-windows-26.11.2901`）。候选（4174）、现役（4173）及公网（`https://bowerbird.cn`）三轮核验（含 14 项 Cloud 路由检查）全部通过。CDN 安装包完整回读并通过 Tauri 验签，安装包 `109,378,988` 字节，SHA-256 为 `e35a6da93189a4b1daba21380bec20c9dec28e65f999020f33a5bb53c9e72c52`。按授权跳过 Authenticode。旧版应用内安装及重启待实机验证。回执见 `.tmp/release-windows-26.11.2902/`。[Windows 安装包](https://cdn.bowerbird.cn/windows_package/Bowerbird_26.11.2902_x64-setup.exe)
 
-2026-11-30 复核与 CDN 回读 SHA-256 一致的 26.11.2902 x64 正式 NSIS 安装包。包内未发现 VC++ Redistributable 或 `MSVCP140.dll`，发布标签的依赖引导只处理 WebView2。解包后的 `bowerbird-desktop.exe` 直接导入 `MSVCP140.dll`。普通安装的安装后钩子会调用主程序完成 `--reset-install-auth`，因此 VC++ v14 x64 运行库须在调用前可用。干净系统的运行库交付仍是 Windows 打包待办。[安装模板](../apps/desktop/src-tauri/windows/installer.nsi) · [安装后钩子](../apps/desktop/src-tauri/windows/installer-hooks.nsh) · [微软运行库部署说明](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170)
+2026-11-30 复核与 CDN 回读 SHA-256 一致的 26.11.2902 x64 正式 NSIS 安装包。包内未发现 VC++ Redistributable 或 `MSVCP140.dll`，发布标签的依赖引导只处理 WebView2。解包后的 `bowerbird-desktop.exe` 直接导入 `MSVCP140.dll`。普通安装的安装后钩子会调用主程序完成 `--reset-install-auth`，因此 VC++ v14 x64 运行库须在调用前可用。对应的源码修复与沙盒回执见本轮验收。[运行库验收](#windows-x64-nsis-运行库)[安装模板](../apps/desktop/src-tauri/windows/installer.nsi) · [安装后钩子](../apps/desktop/src-tauri/windows/installer-hooks.nsh) · [微软运行库部署说明](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170)
 
 ## Windows 26.11.2901 已公开发布（2026-11-29）
 
