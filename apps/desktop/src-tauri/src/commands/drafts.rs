@@ -30,6 +30,10 @@ fn number(value: &Value, min: f64, max: f64) -> AppResult<f64> {
 }
 
 fn png(url: &str) -> AppResult<(Vec<u8>, image::DynamicImage)> {
+    decode_png(url, None, MAX_LAYER_PIXELS)
+}
+
+fn decode_png(url: &str, expected: Option<(u32, u32)>, remaining_pixels: u64) -> AppResult<(Vec<u8>, image::DynamicImage)> {
     let encoded = url.strip_prefix("data:image/png;base64,").ok_or_else(invalid)?;
     if encoded.len() > MAX_PNG.div_ceil(3) * 4 { return Err(invalid()); }
     let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| invalid())?;
@@ -37,7 +41,10 @@ fn png(url: &str) -> AppResult<(Vec<u8>, image::DynamicImage)> {
         return Err(invalid());
     }
     let (width, height) = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png).into_dimensions()?;
-    if width == 0 || height == 0 || u64::from(width.max(height)) > MAX_EDGE { return Err(invalid()); }
+    if width == 0 || height == 0 || u64::from(width.max(height)) > MAX_EDGE
+        || expected.is_some_and(|size| size != (width, height)) || u64::from(width) * u64::from(height) > remaining_pixels {
+        return Err(invalid());
+    }
     // Dimensions alone do not establish that a truncated PNG is usable after reopening.
     let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)?;
     Ok((bytes, decoded))
@@ -83,12 +90,30 @@ fn validate_document(document: &Value) -> AppResult<Vec<u8>> {
         number(&layer["width"], f64::EPSILON, MAX_EDGE as f64)?;
         number(&layer["height"], f64::EPSILON, MAX_EDGE as f64)?;
         number(&layer["opacity"], 0.0, 1.0)?;
-        pixels += match layer["kind"].as_str() {
+        if let Some(rotation) = layer.get("rotation") { number(rotation, -360.0, 360.0)?; }
+        if ["flipX", "flipY", "maskEnabled"].iter().any(|field| layer.get(*field).is_some_and(|value| !value.is_boolean())) {
+            return Err(invalid());
+        }
+        if layer.get("blendMode").is_some_and(|mode| !matches!(
+            mode.as_str(), Some("normal" | "multiply" | "screen" | "overlay" | "darken" | "lighten" | "soft-light" | "hard-light")
+        )) { return Err(invalid()); }
+        match layer["kind"].as_str() {
             Some("raster") if layer["text"].is_null() => {
-                let (_, decoded) = png(layer["dataUrl"].as_str().ok_or_else(invalid)?)?;
-                u64::from(decoded.width()) * u64::from(decoded.height())
+                let mask = layer.get("maskDataUrl");
+                let raster_budget = (MAX_LAYER_PIXELS - pixels) / if mask.is_some() { 2 } else { 1 };
+                let (_, decoded) = decode_png(layer["dataUrl"].as_str().ok_or_else(invalid)?, None, raster_budget)?;
+                let dimensions = (decoded.width(), decoded.height());
+                let layer_pixels = u64::from(dimensions.0) * u64::from(dimensions.1);
+                drop(decoded);
+                if let Some(mask) = mask {
+                    decode_png(mask.as_str().ok_or_else(invalid)?, Some(dimensions), layer_pixels)?;
+                    pixels += layer_pixels;
+                }
+                pixels += layer_pixels;
             }
-            Some("text") if layer["dataUrl"].is_null() => validate_text(&layer["text"])? ,
+            Some("text") if layer["dataUrl"].is_null() && layer.get("maskDataUrl").is_none() => {
+                pixels += validate_text(&layer["text"])?;
+            }
             _ => return Err(invalid()),
         };
         if pixels > MAX_LAYER_PIXELS { return Err(invalid()); }
@@ -497,6 +522,67 @@ mod tests {
         empty["backgroundLayerId"]=json!("removed-background"); assert!(validate_document(&empty).is_ok());
         assert!(png(&image_url(4097,1)).is_err());
         let f = Fixture::new(); assert!(f.save(doc, &image_url(9,8), "wrong-size").is_err()); assert_eq!(f.count(),0);
+    }
+
+    #[test]
+    fn layer_options_validate_and_reopen_without_changing_schema_one() {
+        let f = Fixture::new();
+        let url = image_url(8, 8);
+        let legacy = document(&url);
+        let saved_legacy = f.save(legacy.clone(), &url, "legacy-layer-options").unwrap();
+
+        let mut expanded = legacy.clone();
+        let layer = &mut expanded["layers"][0];
+        layer["rotation"] = json!(-360.0);
+        layer["flipX"] = json!(true);
+        layer["flipY"] = json!(false);
+        layer["blendMode"] = json!("multiply");
+        layer["maskDataUrl"] = json!(url);
+        layer["maskEnabled"] = json!(false);
+        expanded["layers"][1]["rotation"] = json!(360.0);
+
+        let saved = f.save(expanded.clone(), &url, "expanded-layer-options").unwrap();
+        let reopened = Database::open(&f.paths.db).unwrap();
+        assert_eq!(load_document(&f.paths, &reopened, &saved_legacy.id).unwrap(), Some(legacy));
+        assert_eq!(load_document(&f.paths, &reopened, &saved.id).unwrap(), Some(expanded.clone()));
+        for mode in ["normal", "multiply", "screen", "overlay", "darken", "lighten", "soft-light", "hard-light"] {
+            expanded["layers"][0]["blendMode"] = json!(mode);
+            assert!(validate_document(&expanded).is_ok(), "{mode}");
+        }
+        for (field, value) in [
+            ("rotation", json!(-360.01)), ("rotation", json!(360.01)), ("rotation", json!("90")), ("rotation", Value::Null),
+            ("flipX", json!(1)), ("flipY", json!("false")), ("maskEnabled", Value::Null),
+            ("blendMode", json!("source-over")), ("blendMode", Value::Null),
+            ("maskDataUrl", Value::Null), ("maskDataUrl", json!(image_url(8, 7))),
+            ("maskDataUrl", json!("data:image/png;base64,eA==")),
+        ] {
+            let mut invalid = expanded.clone();
+            invalid["layers"][0][field] = value;
+            assert!(validate_document(&invalid).is_err(), "{field}");
+        }
+        expanded["layers"][1]["maskDataUrl"] = json!(url);
+        assert!(validate_document(&expanded).is_err());
+    }
+
+    #[test]
+    fn disabled_mask_counts_toward_decoded_pixel_budget() {
+        let url = image_url(2620, 2620);
+        let fixture = document(&url);
+        let mut raster = fixture["layers"][0].clone();
+        let texts = (0..3).map(|i| {
+            let mut layer = fixture["layers"][1].clone();
+            layer["id"] = json!(format!("text-{i}"));
+            layer["text"]["boxWidth"] = json!(4096);
+            layer["text"]["boxHeight"] = json!(4096);
+            layer
+        });
+        let mut expanded = fixture.clone();
+        expanded["layers"] = json!(texts.chain(std::iter::once(raster.clone())).collect::<Vec<_>>());
+        assert!(validate_document(&expanded).is_ok());
+        raster["maskDataUrl"] = json!(url);
+        raster["maskEnabled"] = json!(false);
+        expanded["layers"][3] = raster;
+        assert!(validate_document(&expanded).is_err());
     }
 
     #[test]

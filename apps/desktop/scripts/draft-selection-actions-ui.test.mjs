@@ -14,6 +14,13 @@ const field = name => dialog.getByLabel(name, { exact: true });
 const canvas = dialog.locator("[data-draft-canvas]"), preview = dialog.locator(".draft-preview");
 const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 const png = async () => { await settle(); return canvas.evaluate(c => c.toDataURL()); };
+const pixelHash = async () => {
+  await settle();
+  return canvas.evaluate(async c => {
+    const pixels = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", pixels))).join(",");
+  });
+};
 const pixel = async (x, y) => { await settle(); return canvas.evaluate((c, [x, y]) => [...c.getContext("2d").getImageData(x, y, 1, 1).data], [x, y]); };
 async function point(x, y) {
   const box = await canvas.boundingBox(), [width, height] = await canvas.evaluate(c => [c.width, c.height]);
@@ -100,6 +107,71 @@ try {
   await button("选区").click(); await mode("新选区"); await rect(20, 20, 40, 40); await button("取消选区").click();
   assert.equal(await button("填充选区").isDisabled(), true); await erase();
   assert.equal(await dialog.locator("[data-draft-layer]").count(), layers - 1, "deselection retains the existing Delete-layer behavior");
+
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.evaluate(() => {
+    const prepared = (id, name, draw) => {
+      const canvas = document.createElement("canvas"); canvas.width = canvas.height = 320;
+      draw(canvas.getContext("2d"));
+      return { id, name, x: 0, y: 0, width: 320, height: 320, kind: "raster", visible: true, locked: false, opacity: 1, dataUrl: canvas.toDataURL() };
+    };
+    const back = prepared("wand-base", "背景", ctx => {
+      ctx.fillStyle = "#2266cc"; ctx.fillRect(0, 0, 160, 320);
+      ctx.fillStyle = "#22aa44"; ctx.fillRect(160, 0, 160, 320);
+    });
+    const front = prepared("wand-top", "魔棒测试层", ctx => {
+      ctx.fillStyle = "#e63322"; ctx.fillRect(28, 30, 44, 44); ctx.fillRect(200, 30, 44, 44);
+    });
+    window.store.getState().closeDraftEditor();
+    sessionStorage.setItem("draft-fixture", JSON.stringify({ schemaVersion: 1, documentId: "wand", width: 320, height: 320,
+      backgroundLayerId: back.id, layers: [back, front] }));
+    window.openDraft("wand");
+  });
+  await button("隐藏 魔棒测试层").waitFor();
+  await button("魔棒").click();
+  assert.equal(await field("容差").inputValue(), "32"); assert.equal(await field("羽化").inputValue(), "0");
+  assert.equal(await field("连续").isChecked(), true); assert.equal(await field("对所有图层取样").isChecked(), false);
+  await field("容差").fill("0");
+  async function clickCanvas(x, y) { const p = await point(x, y); await page.mouse.click(p.x, p.y); await settle(); }
+  const outline = () => dialog.locator("[data-draft-selection]").getAttribute("d");
+  await clickCanvas(52.5, 52.5);
+  assert.equal((await outline()).match(/M/g)?.length, 1, "continuity selects only the clicked island");
+  await field("连续").uncheck(); await clickCanvas(52.5, 52.5);
+  assert.equal((await outline()).match(/M/g)?.length, 2, "noncontinuous wand selects both color matches");
+  await field("连续").check(); await field("对所有图层取样").check(); await clickCanvas(48.5, 100.5);
+  await field("前景颜色").fill("#e63322"); await button("填充选区").click();
+  assert.deepEqual(await pixel(60, 100), red);
+  assert.deepEqual(await pixel(220, 100), [34, 170, 68, 255], "background colors participate in the all-layer sample");
+  await button("撤销").click();
+  await button("隐藏 背景").click();
+
+  const selectSoftRect = async () => {
+    await button("选区").click(); await field("羽化").fill("12");
+    await rect(128.2, 110.2, 200.2, 208.2);
+  };
+  await selectSoftRect();
+  const softenedOutline = await outline(), beforeSoft = await png();
+  await field("羽化").fill("0"); assert.equal(await outline(), softenedOutline);
+  await field("羽化").fill("12"); await button("填充选区").click();
+  const softFilled = await pixelHash(), soft = (await pixel(123, 154))[3];
+  assert.equal((await pixel(151, 154))[3], 255); assert.ok(soft > 0 && soft < 128);
+  assert.equal((await pixel(105, 154))[3], 0);
+  await erase(); assert.equal((await pixel(151, 154))[3], 0);
+  assert.ok((await pixel(123, 154))[3] > 0 && (await pixel(123, 154))[3] < soft, "feathered clear attenuates existing alpha");
+  await button("撤销").click(); assert.equal(await pixelHash(), softFilled, "one undo restores every pixel after feathered clear");
+  await button("撤销").click(); assert.equal(await png(), beforeSoft);
+  await selectSoftRect();
+  await field("画笔大小").fill("6");
+  await gesture("矩形", [[105, 147], [173, 175]]);
+  assert.ok((await pixel(123, 147))[3] > 0 && (await pixel(123, 147))[3] < 128);
+  assert.ok((await pixel(150, 147))[3] > (await pixel(123, 147))[3]);
+  assert.equal((await pixel(109, 147))[3], 0);
+  await button("撤销").click(); assert.equal(await png(), beforeSoft, "feathered shape is one history entry");
+  await selectSoftRect(); await gesture("画笔", [[105, 163], [160, 163]]);
+  const [far, left, right, inside] = await Promise.all([105, 127, 128, 151].map(async x => (await pixel(x, 163))[3]));
+  assert.equal(far, 0); assert.ok(left > 0 && right > left && inside >= 250, `feathered alpha: ${[far, left, right, inside]}`);
+  assert.ok(right - left < 35, "feathered strokes have a continuous falloff across the 128px tile boundary");
+  await button("撤销").click(); assert.equal(await png(), beforeSoft);
   assert.deepEqual(errors, []);
-  console.log("PASS selection actions: rectangle/freehand union and difference, holes/disconnected regions, mode state, Delete and undo/redo, empty selection safety, input focus, cancellation, fill placement and themes/compact layout.");
+  console.log("PASS selection actions: rectangle/freehand union and difference, magic wand modes and composited samples, feathered fill/clear/shape and seam-free brush, history, input focus, cancellation and compact layout.");
 } finally { await browser.close(); await server.close(); }

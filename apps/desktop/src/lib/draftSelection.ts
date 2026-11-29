@@ -1,15 +1,30 @@
 export type DraftSelectionPoint = { x: number; y: number };
 export type DraftSelectionBounds = { x: number; y: number; width: number; height: number };
 /** Coordinates are document pixels until draftSelectionToLayer maps them to backing pixels. */
-type DraftSelectionRegion = {
+export type DraftSelectionRegion = {
   x: number; y: number; pixelWidth: number; pixelHeight: number;
   /** Sorted half-open [left,right] pairs in grid coordinates; disjoint within each row. */
   rows: readonly (readonly number[])[];
 };
-export type DraftSelection = DraftSelectionBounds & { points?: readonly DraftSelectionPoint[]; region?: DraftSelectionRegion };
+/** Canvas affine convention: x' = a*x + c*y + e, y' = b*x + d*y + f. */
+type DraftSelectionTransform = readonly [a: number, b: number, c: number, d: number, e: number, f: number];
+type DraftSelectionProjection = {
+  source: DraftSelection;
+  toLayer: DraftSelectionTransform;
+  toDocument: DraftSelectionTransform;
+};
+export type DraftSelection = DraftSelectionBounds & {
+  points?: readonly DraftSelectionPoint[];
+  region?: DraftSelectionRegion;
+  feather?: number;
+  /** Present on backing-space selections that still need their document-space shape or distance. */
+  projection?: DraftSelectionProjection;
+};
 export type DraftSelectionMode = "replace" | "add" | "subtract";
 export const DRAFT_SELECTION_MAX_POINTS = 2048;
 export const DRAFT_SELECTION_MAX_RUNS = 65536;
+const MAX_SELECTION_SIDE = 4096;
+const MAX_FEATHER = 100;
 const regionOutlines = new WeakMap<DraftSelectionRegion, string>();
 
 const finitePoint = (point: DraftSelectionPoint) => Number.isFinite(point.x) && Number.isFinite(point.y);
@@ -53,15 +68,52 @@ export function createDraftLasso(input: readonly DraftSelectionPoint[]): DraftSe
   return { ...draftSelectionBounds({ x: 0, y: 0, width: 0, height: 0, points }), points };
 }
 
+function mapPoint([a, b, c, d, e, f]: DraftSelectionTransform, x: number, y: number): DraftSelectionPoint {
+  return { x: a * x + c * y + e, y: b * x + d * y + f };
+}
+
+function mapBounds(bounds: DraftSelectionBounds, matrix: DraftSelectionTransform): DraftSelectionBounds {
+  const { x, y, width, height } = bounds;
+  const origin = mapPoint(matrix, x, y);
+  if (width <= 0 || height <= 0) return { ...origin, width: 0, height: 0 };
+  const [a, b, c, d] = matrix;
+  return {
+    x: origin.x + Math.min(0, a * width) + Math.min(0, c * height),
+    y: origin.y + Math.min(0, b * width) + Math.min(0, d * height),
+    width: Math.abs(a * width) + Math.abs(c * height),
+    height: Math.abs(b * width) + Math.abs(d * height),
+  };
+}
+
 export function draftSelectionToLayer(selection: DraftSelection, layer: {
   x: number; y: number; width: number; height: number; canvas: { width: number; height: number };
-}): DraftSelection {
+}, docToLayer?: DraftSelectionTransform): DraftSelection {
   const sx = layer.canvas.width / layer.width, sy = layer.canvas.height / layer.height;
-  return { x: (selection.x - layer.x) * sx, y: (selection.y - layer.y) * sy,
-    width: selection.width * sx, height: selection.height * sy,
-    ...(selection.points ? { points: boundedPoints(selection.points).map(point => ({ x: (point.x - layer.x) * sx, y: (point.y - layer.y) * sy })) } : {}),
-    ...(selection.region ? { region: { ...selection.region, x: (selection.region.x - layer.x) * sx,
-      y: (selection.region.y - layer.y) * sy, pixelWidth: selection.region.pixelWidth * sx, pixelHeight: selection.region.pixelHeight * sy } } : {}) };
+  const toLayer: DraftSelectionTransform = docToLayer ?? [sx, 0, 0, sy, -layer.x * sx, -layer.y * sy];
+  const [a, b, c, d, e, f] = toLayer;
+  const determinant = a * d - b * c;
+  if (!toLayer.every(Number.isFinite) || determinant === 0 || !Number.isFinite(determinant)) throw new Error("选区变换无效");
+  const points = selection.points ? boundedPoints(selection.points).map(point => mapPoint(toLayer, point.x, point.y)) : undefined;
+  const axisAligned = b === 0 && c === 0 && a > 0 && d > 0;
+  const region = axisAligned && selection.region ? {
+    ...selection.region, ...mapPoint(toLayer, selection.region.x, selection.region.y),
+    pixelWidth: selection.region.pixelWidth * a, pixelHeight: selection.region.pixelHeight * d,
+  } : undefined;
+  const result: DraftSelection = {
+    ...mapBounds(selection, toLayer),
+    ...(points ? { points } : {}),
+    ...(region ? { region } : {}),
+    ...(selection.feather !== undefined ? { feather: selection.feather } : {}),
+  };
+  const preservesPixelGrid = axisAligned && a === 1 && d === 1 && Number.isInteger(e) && Number.isInteger(f);
+  if (!preservesPixelGrid && (!axisAligned || (selection.feather ?? 0) > 0)) {
+    result.projection = {
+      source: selection, toLayer,
+      toDocument: [d / determinant, -b / determinant, -c / determinant, a / determinant,
+        (c * f - d * e) / determinant, (b * e - a * f) / determinant],
+    };
+  }
+  return result;
 }
 
 function traceSelection(path: Pick<Path2D, "moveTo" | "lineTo" | "closePath" | "rect">, selection: DraftSelection) {
@@ -81,10 +133,24 @@ function traceSelection(path: Pick<Path2D, "moveTo" | "lineTo" | "closePath" | "
 }
 
 export function draftSelectionPath(selection: DraftSelection): Path2D {
-  const path = new Path2D(); traceSelection(path, selection); return path;
+  const path = new Path2D();
+  if (selection.projection) {
+    const { source, toLayer: [a, b, c, d, e, f] } = selection.projection;
+    path.addPath(draftSelectionPath(source), { a, b, c, d, e, f });
+  } else traceSelection(path, selection);
+  return path;
 }
 
 export function draftSelectionSvgPath(selection: DraftSelection): string {
+  if (selection.projection) {
+    const { source, toLayer } = selection.projection;
+    if (source.region) return regionOutline(source.region, toLayer);
+    if (source.points) return draftSelectionSvgPath({ ...selection, projection: undefined });
+    const { x, y, width, height } = source;
+    const point = (x: number, y: number) => mapPoint(toLayer, x, y);
+    return draftSelectionSvgPath({ ...selection, projection: undefined, points: [point(x, y),
+      point(x + width, y), point(x + width, y + height), point(x, y + height)] });
+  }
   if (selection.region) return regionOutline(selection.region);
   if (selection.points) {
     const points = boundedPoints(selection.points);
@@ -96,17 +162,35 @@ export function draftSelectionSvgPath(selection: DraftSelection): string {
 /** Canvas naturally intersects the path with its backing store; out-of-canvas vertices stay intact. */
 export function clipDraftSelection(context: CanvasRenderingContext2D, selection: DraftSelection | null): void {
   if (!selection) return;
+  if (selection.projection) {
+    context.clip(draftSelectionPath(selection), "evenodd");
+    return;
+  }
   context.beginPath(); traceSelection(context, selection); context.clip("evenodd");
+}
+
+function regionContains(region: DraftSelectionRegion, x: number, y: number): boolean {
+  const row = region.rows[Math.floor((y - region.y) / region.pixelHeight)];
+  if (!row) return false;
+  const column = (x - region.x) / region.pixelWidth;
+  // The parity of boundaries to the left is the even-odd membership of a sorted row.
+  let left = 0, right = row.length;
+  while (left < right) {
+    const middle = (left + right) >>> 1;
+    if (row[middle] <= column) left = middle + 1;
+    else right = middle;
+  }
+  return left % 2 === 1;
 }
 
 /** Half-open edges match the scanline mask: include left/top, exclude right/bottom. */
 export function draftSelectionContains(selection: DraftSelection, x: number, y: number): boolean {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
-  if (selection.region) {
-    const region = selection.region, row = region.rows[Math.floor((y - region.y) / region.pixelHeight)] ?? [];
-    const column = (x - region.x) / region.pixelWidth;
-    return row.some((left, index) => index % 2 === 0 && column >= left && column < row[index + 1]);
+  if (!selection.points && !selection.region && selection.projection) {
+    const { source, toDocument } = selection.projection, point = mapPoint(toDocument, x, y);
+    return draftSelectionContains(source, point.x, point.y);
   }
+  if (selection.region) return regionContains(selection.region, x, y);
   if (!selection.points) return x >= selection.x && y >= selection.y && x < selection.x + selection.width && y < selection.y + selection.height;
   const points = boundedPoints(selection.points);
   let inside = false;
@@ -119,9 +203,31 @@ export function draftSelectionContains(selection: DraftSelection, x: number, y: 
 
 /** Binary pixel-centre mask for a bounded tile/dirty rectangle, row-major with values 0 or 255. */
 export function draftSelectionMask(selection: DraftSelection, bounds: DraftSelectionBounds): Uint8Array {
+  validateMaskBounds(bounds);
+  return binaryMask(selection, bounds);
+}
+
+function validateMaskBounds(bounds: DraftSelectionBounds) {
   if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isSafeInteger)
-    || bounds.width < 0 || bounds.height < 0 || bounds.width > 4096 || bounds.height > 4096) throw new Error("选区像素范围无效");
+    || bounds.width < 0 || bounds.height < 0 || bounds.width > MAX_SELECTION_SIDE || bounds.height > MAX_SELECTION_SIDE
+    || !Number.isSafeInteger(bounds.x + bounds.width) || !Number.isSafeInteger(bounds.y + bounds.height)) {
+    throw new Error("选区像素范围无效");
+  }
+}
+
+function binaryMask(selection: DraftSelection, bounds: DraftSelectionBounds): Uint8Array {
   const mask = new Uint8Array(bounds.width * bounds.height);
+  if (!selection.points && !selection.region && selection.projection) {
+    const { source, toDocument: [a, b, c, d, e, f] } = selection.projection;
+    for (let row = 0; row < bounds.height; row++) {
+      const y = bounds.y + row + .5, offset = row * bounds.width;
+      for (let column = 0; column < bounds.width; column++) {
+        const x = bounds.x + column + .5;
+        if (draftSelectionContains(source, a * x + c * y + e, b * x + d * y + f)) mask[offset + column] = 255;
+      }
+    }
+    return mask;
+  }
   const fill = (row: number, left: number, right: number) => {
     const start = Math.max(0, Math.ceil(left - bounds.x - 0.5));
     const end = Math.min(bounds.width, Math.ceil(right - bounds.x - 0.5));
@@ -130,6 +236,104 @@ export function draftSelectionMask(selection: DraftSelection, bounds: DraftSelec
   for (let row = 0; row < bounds.height; row++) {
     const spans = selectionSpans(selection, bounds.y + row + 0.5);
     for (let index = 0; index + 1 < spans.length; index += 2) fill(row, spans[index], spans[index + 1]);
+  }
+  return mask;
+}
+
+function featherPadding(feather: number): number {
+  if (!Number.isFinite(feather) || feather < 0 || feather > MAX_FEATHER) throw new Error("羽化范围需为 0 到 100 px");
+  return Math.ceil(feather * 1.5);
+}
+
+function padBounds({ x, y, width, height }: DraftSelectionBounds, pad: number): DraftSelectionBounds {
+  return { x: x - pad, y: y - pad, width: width + pad * 2, height: height + pad * 2 };
+}
+
+/** Conservative backing-space bounds include the whole feather, even after a transform. */
+export function draftSelectionFeatherBounds(selection: DraftSelection, feather = selection.feather ?? 0): DraftSelectionBounds {
+  const pad = featherPadding(feather);
+  const sourceBounds = draftSelectionBounds(selection.projection?.source ?? selection);
+  if (!pad || sourceBounds.width <= 0 || sourceBounds.height <= 0) return draftSelectionBounds(selection);
+  if (!selection.projection) return padBounds(sourceBounds, pad);
+  return mapBounds(padBounds(sourceBounds, pad + 1), selection.projection.toLayer);
+}
+
+function boxBlur(input: Uint8Array, output: Uint8Array, width: number, height: number, radius: number) {
+  const divisor = radius * 2 + 1, rounding = radius;
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    let sum = 0;
+    for (let x = 0; x < Math.min(width, radius); x++) sum += input[row + x];
+    for (let x = 0; x < width; x++) {
+      if (x + radius < width) sum += input[row + x + radius];
+      if (x > radius) sum -= input[row + x - radius - 1];
+      output[row + x] = (sum + rounding) / divisor;
+    }
+  }
+  const sums = new Int32Array(width);
+  for (let y = 0; y < Math.min(height, radius); y++) {
+    for (let x = 0; x < width; x++) sums[x] += output[y * width + x];
+  }
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    const added = y + radius < height, removed = y > radius;
+    const addRow = (y + radius) * width, removeRow = (y - radius - 1) * width;
+    for (let x = 0; x < width; x++) {
+      if (added) sums[x] += output[addRow + x];
+      if (removed) sums[x] -= output[removeRow + x];
+      input[row + x] = (sums[x] + rounding) / divisor;
+    }
+  }
+}
+
+function blurSelection(selection: DraftSelection, bounds: DraftSelectionBounds, pad: number): Uint8Array {
+  const padded = padBounds(bounds, pad);
+  const source = binaryMask(selection, padded), scratch = new Uint8Array(source.length);
+  // The three integer radii sum to the padding. No discarded sample can influence the result.
+  for (let pass = 0; pass < 3; pass++) {
+    const radius = Math.ceil((pad - pass) / 3);
+    if (radius) boxBlur(source, scratch, padded.width, padded.height, radius);
+  }
+  const result = new Uint8Array(bounds.width * bounds.height);
+  for (let row = 0; row < bounds.height; row++) {
+    const start = (row + pad) * padded.width + pad;
+    result.set(source.subarray(start, start + bounds.width), row * bounds.width);
+  }
+  return result;
+}
+
+/** Soft weights on the global document pixel grid so independently sampled tiles meet without seams. */
+export function draftSelectionFeatherMask(selection: DraftSelection, bounds: DraftSelectionBounds, feather = selection.feather ?? 0): Uint8Array {
+  validateMaskBounds(bounds);
+  const pad = featherPadding(feather);
+  if (!pad) return binaryMask(selection, bounds);
+  const source = selection.projection?.source ?? selection, extent = draftSelectionBounds(source);
+  if (!bounds.width || !bounds.height || extent.width <= 0 || extent.height <= 0) {
+    return new Uint8Array(bounds.width * bounds.height);
+  }
+  if (!selection.projection) return blurSelection(selection, bounds, pad);
+  const { toDocument } = selection.projection, [a, b, c, d, e, f] = toDocument;
+  const coverage = mapBounds(bounds, toDocument), support = padBounds(extent, pad);
+  // Bilinear sampling needs the neighbouring document pixel centres. Intersect the source
+  // with support first so small or heavily downscaled layers don't allocate off-image masks.
+  const x = Math.max(Math.floor(coverage.x - .5), Math.floor(support.x));
+  const y = Math.max(Math.floor(coverage.y - .5), Math.floor(support.y));
+  const width = Math.min(Math.ceil(coverage.x + coverage.width + 1.5), Math.ceil(support.x + support.width)) - x;
+  const height = Math.min(Math.ceil(coverage.y + coverage.height + 1.5), Math.ceil(support.y + support.height)) - y;
+  const mask = new Uint8Array(bounds.width * bounds.height);
+  if (width <= 0 || height <= 0) return mask;
+  const samples = blurSelection(source, { x, y, width, height }, pad);
+  const sample = (column: number, row: number) =>
+    column >= 0 && row >= 0 && column < width && row < height ? samples[row * width + column] : 0;
+  for (let row = 0; row < bounds.height; row++) {
+    const py = bounds.y + row + .5;
+    for (let column = 0; column < bounds.width; column++) {
+      const px = bounds.x + column + .5;
+      const dx = a * px + c * py + e - .5, dy = b * px + d * py + f - .5;
+      const left = Math.floor(dx) - x, top = Math.floor(dy) - y, wx = dx - Math.floor(dx), wy = dy - Math.floor(dy);
+      mask[row * bounds.width + column] = Math.round((sample(left, top) * (1 - wx) + sample(left + 1, top) * wx) * (1 - wy)
+        + (sample(left, top + 1) * (1 - wx) + sample(left + 1, top + 1) * wx) * wy);
+    }
   }
   return mask;
 }
@@ -185,13 +389,14 @@ export function combineDraftSelection(current: DraftSelection | null, incoming: 
   if (!incoming) return current;
   if (!current && mode === "add") return incoming;
   const empty: DraftSelection = { x: 0, y: 0, width: 0, height: 0, region: { x: 0, y: 0, pixelWidth: 1, pixelHeight: 1, rows: [] } };
-  if (!current) return empty;
+  if (!current) return incoming.feather === undefined ? empty : { ...empty, feather: incoming.feather };
+  const feather = incoming.feather ?? current.feather;
   const x = Math.floor(bounds?.x ?? Math.min(current.x, incoming.x));
   const y = Math.floor(bounds?.y ?? Math.min(current.y, incoming.y));
   const right = Math.ceil(bounds ? bounds.x + bounds.width : Math.max(current.x + current.width, incoming.x + incoming.width));
   const bottom = Math.ceil(bounds ? bounds.y + bounds.height : Math.max(current.y + current.height, incoming.y + incoming.height));
   const width = right - x, height = bottom - y;
-  if (![x, y, width, height].every(Number.isSafeInteger) || width < 0 || height < 0 || width > 4096 || height > 4096)
+  if (![x, y, width, height].every(Number.isSafeInteger) || width < 0 || height < 0 || width > MAX_SELECTION_SIDE || height > MAX_SELECTION_SIDE)
     throw new Error("选区像素范围无效");
   const quantize = (selection: DraftSelection, scanY: number) => {
     const spans = selectionSpans(selection, scanY), result: number[] = [];
@@ -213,8 +418,9 @@ export function combineDraftSelection(current: DraftSelection | null, incoming: 
     rows.push(line);
     if (line.length) { minX = Math.min(minX, line[0]); maxX = Math.max(maxX, line[line.length - 1]); minY = Math.min(minY, row); maxY = row + 1; }
   }
-  if (!maxY) return empty;
+  if (!maxY) return feather === undefined ? empty : { ...empty, feather };
   return { x: x + minX, y: y + minY, width: maxX - minX, height: maxY - minY,
+    ...(feather !== undefined ? { feather } : {}),
     region: { x, y: y + minY, pixelWidth: 1, pixelHeight: 1, rows: rows.slice(minY, maxY) } };
 }
 
@@ -224,8 +430,8 @@ export function invertDraftSelection(current: DraftSelection | null, bounds: Dra
 }
 
 /** Trace directed boundaries with selected pixels on the right, including holes and islands. */
-function regionOutline(region: DraftSelectionRegion): string {
-  const cached = regionOutlines.get(region);
+function regionOutline(region: DraftSelectionRegion, transform?: DraftSelectionTransform): string {
+  const cached = transform ? undefined : regionOutlines.get(region);
   if (cached !== undefined) return cached;
   type Edge = { end: number; direction: number };
   // Region coordinates are integer grid indices, even after document-to-layer scaling.
@@ -257,20 +463,29 @@ function regionOutline(region: DraftSelectionRegion): string {
   };
   const x = (vertex: number) => region.x + vertex % stride * region.pixelWidth;
   const y = (vertex: number) => region.y + Math.floor(vertex / stride) * region.pixelHeight;
+  const coordinates = (vertex: number) => {
+    if (!transform) return `${x(vertex)} ${y(vertex)}`;
+    const point = mapPoint(transform, x(vertex), y(vertex));
+    return `${point.x} ${point.y}`;
+  };
   const commands: string[] = [];
   // Keep one iterator as edges are consumed; restarting it per island rescans deleted entries.
   for (const start of outgoing.keys()) {
     while (outgoing.has(start)) {
-      commands.push(`M${x(start)} ${y(start)}`);
+      commands.push(`M${coordinates(start)}`);
       let edge = takeEdge(start, 0);
       while (edge.end !== start) {
         const next = takeEdge(edge.end, edge.direction);
         // Merge collinear steps without breaking the subpath or resetting its dash phase.
-        if (next.direction !== edge.direction) commands.push(edge.direction % 2 ? `V${y(edge.end)}` : `H${x(edge.end)}`);
+        if (next.direction !== edge.direction) {
+          commands.push(transform ? `L${coordinates(edge.end)}` : edge.direction % 2 ? `V${y(edge.end)}` : `H${x(edge.end)}`);
+        }
         edge = next;
       }
       commands.push("Z");
     }
   }
-  const path = commands.join(" "); regionOutlines.set(region, path); return path;
+  const path = commands.join(" ");
+  if (!transform) regionOutlines.set(region, path);
+  return path;
 }

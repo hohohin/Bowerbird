@@ -27,9 +27,9 @@ async function stroke(tool, points) {
   for (const xy of points.slice(1)) { const next = await point(...xy); await page.mouse.move(next.x, next.y, { steps: 8 }); }
   await page.mouse.up(); await settle();
 }
-async function penDot(x, y, pressure) {
+async function penDot(x, y, pressure, tiltX = 0, tiltY = 0) {
   const p = await point(x, y);
-  await pen.send("Input.dispatchMouseEvent", { type: "mousePressed", ...p, button: "left", buttons: 1, clickCount: 1, pointerType: "pen", force: pressure });
+  await pen.send("Input.dispatchMouseEvent", { type: "mousePressed", ...p, button: "left", buttons: 1, clickCount: 1, pointerType: "pen", force: pressure, tiltX, tiltY });
   await pen.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...p, button: "left", buttons: 0, clickCount: 1, pointerType: "pen", force: 0 });
   await settle();
 }
@@ -121,6 +121,24 @@ try {
   await button("保存工程").click(); await dialog.waitFor({ state: "hidden" });
   await page.evaluate(() => window.openDraft("saved")); await canvas.waitFor(); await settle();
   assert.deepEqual((await pixel(275, 290)).slice(0, 3), [187, 51, 221]);
+  await button("画笔").click();
+  const tip = dialog.getByRole("combobox", { name: "笔尖", exact: true });
+  assert.equal(await tip.innerText(), "圆刷");
+  assert.equal(await button("撤销").isDisabled(), true);
+  await tip.click();
+  await page.getByRole("listbox", { name: "笔尖" }).getByRole("option", { name: "扁平笔尖" }).click();
+  assert.equal(await button("撤销").isDisabled(), true, "tip preferences stay out of document history");
+  await size(40);
+  assert.equal(await field("笔尖倾斜").isChecked(), true);
+  await penDot(260.5, 190.5, 1, 0, 65);
+  assert.ok((await pixel(260, 206))[3] > 100);
+  assert.equal((await pixel(276, 190))[3], 0, "real Chromium pen events rotate the chisel with tilt");
+  await button("撤销").click();
+  assert.equal(await button("撤销").isDisabled(), true, "one pen contact occupies one step");
+  await field("笔尖倾斜").uncheck();
+  await penDot(260.5, 190.5, 1, 0, 65);
+  assert.ok((await pixel(276, 190))[3] > 100);
+  assert.equal((await pixel(260, 206))[3], 0, "disabled tilt uses the default horizontal chisel");
   assert.deepEqual(errors, []);
-  console.log("PASS paint tools: editable half-pixel diameter, lasso fill/clear/brush/erase/shape/cancel, pen force toggle, inertia finish/undo, separate tool settings, palette/eyedropper and save/reopen.");
+  console.log("PASS paint tools: half-pixel diameter, lasso operations, pen force and tilt, tip preference outside undo, inertia finish/undo, separate tool settings, palette/eyedropper and save/reopen.");
 } finally { await browser.close(); await server.close(); }

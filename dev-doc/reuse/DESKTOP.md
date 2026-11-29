@@ -2,6 +2,12 @@
 
 [返回复用地图](../Bowerbird开发计划.md#复用地图)。以下为桌面应用内部复用入口。调用和依赖按当前源码核对，API 与原生边界见 [服务与接口](SERVICES.md)，外观入口见 [UI](UI.md)。
 
+## 草稿编辑器的图层、选区和绘画
+
+- 草稿预览、导出、裁剪和像素命中共用图层坐标映射和合成入口，蒙版与工程预算按同一图层模型核算。[draftDocument.ts](../../apps/desktop/src/lib/draftDocument.ts)
+- 草稿魔棒产生的扫描行区间直接用于选区布尔运算、仿射映射、羽化、填充、轮廓和画笔瓦片。[draftSelection.ts](../../apps/desktop/src/lib/draftSelection.ts) · [draftWand.ts](../../apps/desktop/src/lib/draftWand.ts)
+- 草稿笔画复用压力、倾斜、程序化笔尖和像素／蒙版补丁，按同一历史规则撤销。PSD 写入使用草稿导出入口。[draftBrush.ts](../../apps/desktop/src/lib/draftBrush.ts) · [draftHistory.ts](../../apps/desktop/src/lib/draftHistory.ts) · [layerExport.ts](../../apps/desktop/src/lib/layerExport.ts) · [草稿编辑器](../DRAFT-EDITOR.md)
+
 ## 无限画布的交互性能
 
 - **用途／关键词**：平移、缩放、拖动、分批挂载、可见范围。

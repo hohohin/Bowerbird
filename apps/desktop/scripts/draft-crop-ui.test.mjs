@@ -11,6 +11,11 @@ const errors = []; page.on("pageerror", error => errors.push(error.message));
 const dialog = page.getByRole("dialog", { name: "草稿编辑器", exact: true });
 const button = name => dialog.getByRole("button", { name, exact: true });
 const field = name => dialog.getByLabel(name, { exact: true });
+async function chooseCropRatio(label) {
+  await dialog.getByRole("combobox", { name: "裁剪比例", exact: true }).click();
+  await page.getByRole("listbox", { name: "裁剪比例", exact: true })
+    .getByRole("option", { name: label, exact: true }).click();
+}
 const canvas = dialog.locator("[data-draft-canvas]");
 const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 const png = async () => { await settle(); return canvas.evaluate(c => c.toDataURL()); };
@@ -73,7 +78,7 @@ try {
   await button("撤销").click(); assert.equal(await png(), original, "extension is one reversible operation");
   await button("重做").click(); assert.equal(await png(), expanded);
 
-  await button("裁剪").click(); await field("裁剪比例").selectOption("1:1");
+  await button("裁剪").click(); await chooseCropRatio("1:1");
   assert.equal(await field("裁剪宽度").inputValue(), await field("裁剪高度").inputValue());
   await dragHandle("裁剪右边", -40, 0);
   assert.equal(await field("裁剪宽度").inputValue(), await field("裁剪高度").inputValue(), "edge dragging respects the selected ratio");
@@ -83,7 +88,7 @@ try {
   assert.equal(await dialog.locator("[data-draft-crop-handle]").count(), 0);
   assert.equal(await png(), expanded, "Escape discards the pending crop");
 
-  await button("裁剪").click(); await field("裁剪比例").selectOption("free");
+  await button("裁剪").click(); await chooseCropRatio("自由");
   await button("取消裁剪").click(); await button("裁剪").click();
   await dragHandle("裁剪左上", 32, 24);
   await button("应用裁剪").click(); assert.deepEqual(await dims(), [352, 264]);
@@ -99,7 +104,7 @@ try {
   await page.mouse.move(nw.x + nw.width / 2, nw.y + nw.height / 2); await page.mouse.down(); await page.mouse.move(nw.x + 30, nw.y + 30);
   await page.keyboard.press("Escape"); await page.mouse.up();
   assert.equal(await field("裁剪宽度").inputValue(), "384", "canceling an active handle restores its initial box");
-  await field("裁剪比例").selectOption("4:3");
+  await chooseCropRatio("4:3");
   await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
   await page.screenshot({ path: ".tmp/draft-editor/crop-dark.png" });
   await page.setViewportSize({ width: 900, height: 700 }); await settle();

@@ -61,6 +61,124 @@ async function discard() {
   if (await confirm.count()) await confirm.getByRole("button", { name: "放弃修改" }).click();
   await dialog.waitFor({ state: "hidden" });
 }
+async function targetClick(x, y) {
+  const target = await point(x, y); await page.mouse.click(target.x, target.y); await settle();
+}
+async function dragHandle(handle, dx, dy, shift = false) {
+  const box = await handle.boundingBox();
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  if (shift) await page.keyboard.down("Shift");
+  await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + dx, y + dy, { steps: 6 });
+  await page.mouse.up(); if (shift) await page.keyboard.up("Shift");
+  await settle();
+}
+async function maskAction(name) {
+  await button("蒙版操作 颜色样张").click();
+  await page.getByRole("menuitem", { name, exact: true }).click(); await settle();
+}
+async function phaseOneLayerActions() {
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.evaluate(() => {
+    const png = (width, height, paint) => {
+      const canvas = document.createElement("canvas"); canvas.width = width; canvas.height = height;
+      paint(canvas.getContext("2d")); return canvas.toDataURL();
+    };
+    const base = { x: 0, y: 0, visible: true, locked: false, opacity: 1, kind: "raster" };
+    const background = { ...base, id: "phase1-bg", name: "背景", locked: true, width: 240, height: 200,
+      dataUrl: png(240, 200, ctx => { ctx.fillStyle = "#6496c8"; ctx.fillRect(0, 0, 240, 200); }) };
+    const ink = { ...base, id: "phase1-ink", name: "颜色样张", x: 60, y: 50, width: 100, height: 60,
+      dataUrl: png(100, 60, ctx => {
+        ctx.fillStyle = "#e63322"; ctx.fillRect(12, 8, 20, 20);
+        ctx.fillStyle = "#2266cc"; ctx.fillRect(60, 10, 20, 10);
+      }) };
+    sessionStorage.setItem("draft-fixture", JSON.stringify({ schemaVersion: 1, documentId: "phase1", width: 240, height: 200,
+      backgroundLayerId: background.id, layers: [background, ink] }));
+    window.delaySave = false; window.exports = []; window.saves = []; window.openDraft("phase1");
+  });
+  await canvas().waitFor(); await settle();
+  const red = [230, 51, 34, 255], blue = [34, 102, 204, 255], background = [100, 150, 200, 255];
+  assert.deepEqual(await pixel(82, 68), red);
+  await button("背景").click(); assert.equal(await dialog.getByRole("combobox", { name: "混合模式" }).isDisabled(), true);
+  await button("颜色样张").click();
+  await chooseOption("混合模式", "正片叠底");
+  const multiplied = await pixel(82, 68);
+  for (let i = 0; i < 3; i++) assert.ok(Math.abs(multiplied[i] - red[i] * background[i] / 255) <= 1);
+  await chooseOption("混合模式", "正常");
+
+  await button("移动").click();
+  const angle = field("旋转角度"), rotate = button("旋转图层");
+  assert.equal(await dialog.locator("[data-draft-resize]").count(), 8);
+  const rotateBox = await rotate.boundingBox(), center = await point(110, 80);
+  const radius = center.y - rotateBox.y - rotateBox.height / 2;
+  await dragHandle(rotate, radius * .72, radius * .3, true);
+  assert.equal(await angle.inputValue(), "45", "Shift snaps a rotating handle to 15° increments");
+  await button("撤销").click(); assert.equal(await angle.inputValue(), "0");
+  await button("重做").click(); assert.equal(await angle.inputValue(), "45");
+  await button("撤销").click();
+  const width = field("图层宽度"), height = field("图层高度");
+  const corner = dialog.locator('[data-draft-resize="se"]'), side = dialog.locator('[data-draft-resize="e"]');
+  await dragHandle(corner, 20, 20);
+  assert.ok(Math.abs(Number(await width.inputValue()) / Number(await height.inputValue()) - 100 / 60) < .001);
+  await button("撤销").click();
+  await dragHandle(corner, 20, 30, true);
+  assert.deepEqual(await Promise.all([width.inputValue(), height.inputValue()]), ["120", "90"]);
+  await button("撤销").click();
+  await dragHandle(side, 20, 30);
+  assert.deepEqual(await Promise.all([width.inputValue(), height.inputValue()]), ["120", "60"]);
+  await button("撤销").click();
+  assert.deepEqual(await Promise.all([width.inputValue(), height.inputValue()]), ["100", "60"]);
+
+  await angle.fill("90"); await angle.press("Enter");
+  await button("水平翻转").click();
+  assert.equal(await button("水平翻转").getAttribute("aria-pressed"), "true");
+  assert.deepEqual(await pixel(122, 108), red, "transformed content draws about its display center");
+  assert.deepEqual(await pixel(125, 60), blue);
+  await button("垂直翻转").click(); assert.deepEqual(await pixel(98, 108), red);
+  await button("撤销").click(); assert.deepEqual(await pixel(122, 108), red);
+  const preview = dialog.locator(".draft-preview");
+  await preview.focus(); await page.keyboard.press("w");
+  assert.equal(await button("魔棒").getAttribute("aria-pressed"), "true");
+  await targetClick(122.5, 108.5);
+  await field("前景颜色").fill("#22aa44"); await button("填充选区").click();
+  assert.deepEqual(await pixel(122, 108), [34, 170, 68, 255], "magic wand fill follows a rotated and mirrored layer");
+  assert.deepEqual(await pixel(125, 60), blue, "nonmatching backing pixels are preserved");
+  await button("撤销").click();
+  await targetClick(122.5, 108.5);
+  await field("画笔大小").fill("28");
+  await draw("画笔", 116, 108, 141, 108);
+  assert.deepEqual(await pixel(122, 108), [34, 170, 68, 255], "brush writes through the reverse transform into the selected backing pixels");
+  assert.deepEqual(await pixel(137, 108), background, "the brush remains clipped by the transformed magic wand");
+  await button("撤销").click(); assert.deepEqual(await pixel(122, 108), red);
+
+  await button("魔棒").click(); await targetClick(122.5, 108.5);
+  await button("添加蒙版").click();
+  const mask = button("编辑蒙版 颜色样张");
+  assert.equal(await mask.getAttribute("aria-pressed"), "true");
+  assert.deepEqual(await pixel(122, 108), red); assert.deepEqual(await pixel(125, 60), background, "a mask is seeded from the active selection");
+  await field("前景颜色").fill("#000000"); await draw("画笔", 122.5, 108.5, 122.5, 108.5);
+  assert.deepEqual(await pixel(122, 108), background, "black paint hides content in the alpha mask");
+  await button("撤销").click(); assert.deepEqual(await pixel(122, 108), red);
+  await field("前景颜色").fill("#ffffff"); await field("画笔大小").fill("6");
+  await draw("画笔", 125.5, 60.5, 125.5, 60.5); assert.deepEqual(await pixel(125, 60), blue);
+  await maskAction("停用蒙版"); assert.deepEqual(await pixel(125, 53), blue);
+  await maskAction("启用蒙版"); assert.deepEqual(await pixel(125, 53), background);
+  const enabledPNG = await png();
+  await maskAction("应用蒙版"); assert.equal(await mask.count(), 0); assert.equal(await png(), enabledPNG);
+  await button("撤销").click(); assert.equal(await mask.count(), 1);
+  await maskAction("删除蒙版"); assert.equal(await mask.count(), 0); assert.deepEqual(await pixel(125, 53), blue);
+  await button("撤销").click(); assert.equal(await mask.count(), 1);
+  await button("导出 PSD").click(); await page.waitForFunction(() => window.exports.length === 1);
+  const phasePsd = await page.evaluate(() => window.exports[0].base64);
+  assert.equal(Buffer.from(phasePsd, "base64").subarray(0, 4).toString(), "8BPS");
+  await button("保存工程").click(); await dialog.waitFor({ state: "hidden" });
+  const saved = await page.evaluate(() => window.saves[0]);
+  assert.equal(saved.document.schemaVersion, 1); assert.equal(saved.document.layers[1].rotation, 90);
+  assert.equal(saved.document.layers[1].flipX, true); assert.equal(saved.document.layers[1].maskEnabled, true);
+  assert.match(saved.document.layers[1].maskDataUrl, /^data:image\/png;base64,/);
+  await page.evaluate(() => window.openDraft("phase1")); await mask.waitFor(); await settle();
+  assert.equal(await png(), saved.dataUrl, "reopen preserves the masked and transformed composite exactly");
+  await discard();
+}
 try {
   await page.goto("http://127.0.0.1:1564/scripts/fixtures/draft-editor/preview.html");
   await openDefault();
@@ -238,6 +356,7 @@ try {
   await dialog.locator(".draft-preview").focus(); await page.keyboard.press("Delete"); await settle();
   assert.equal(await png(),busyPixels); assert.equal(await dialog.locator("[data-draft-layer]").count(),busyLayers);
   await page.evaluate(() => window.releaseSave()); await dialog.waitFor({state:"hidden"});
+  await phaseOneLayerActions();
   assert.deepEqual(errors,[]);
   console.log("Draft editor UI passed under StrictMode: immediate default white canvas, resize/new-area painting/undo, view navigation, brush/erase/cancel, selection/crop, layers, text/IME, PSD, retry/reopen initial paint, import, busy guard, themes and compact layout.");
 } finally { await browser.close(); await server.close(); }

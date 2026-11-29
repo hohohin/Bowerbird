@@ -104,6 +104,96 @@ try {
         if (!draftSelectionContains(transformed, x + .5, y + .5)) expect(mappedPixels[(y * mapped.width + x) * 4 + 3] === 0, "transformed polygon mask clips in layer-pixel coordinates");
       checks.push("true concave polygon masks, immutable gesture selection, transformed mask, eraser and history");
     }
+    {
+      const untouched = make(), round = make(), invalidTilt = make();
+      const point = p(80.5, 80.5);
+      stroke(untouched, [point]);
+      stroke(round, [{ ...point, tiltX: 90, tiltY: -90 }], { tip: "round" });
+      expect(same(data(round), data(untouched)), "round remains pixel-identical regardless of tilt");
+      const upright = make(), zero = make(), horizontal = make(), vertical = make(), unbounded = make();
+      const pencilPoint = p(125.5, 65.5), pencilOptions = { tip: "pencil", size: 24 };
+      stroke(upright, [pencilPoint], pencilOptions);
+      stroke(invalidTilt, [{ ...pencilPoint, tiltX: Infinity, tiltY: NaN }], pencilOptions);
+      stroke(zero, [{ ...pencilPoint, tiltX: 90 }], { ...pencilOptions, tilt: false });
+      expect(same(data(zero), data(upright)) && same(data(invalidTilt), data(upright)), "opted-out and invalid tilt both use the upright pencil");
+      const laid = new DraftBrushStroke(horizontal, options(pencilOptions), { ...pencilPoint, tiltX: 90 });
+      const damage = laid.takeDirtyBounds(), patches = laid.finish();
+      stroke(vertical, [{ ...pencilPoint, tiltY: -90 }], pencilOptions);
+      stroke(unbounded, [{ ...pencilPoint, tiltX: 180 }], pencilOptions);
+      expect(alpha(horizontal, 143, 65) > 0 && alpha(horizontal, 125, 83) === 0, "pencil tilt elongates its horizontal axis and reaches the next tile");
+      expect(alpha(vertical, 125, 83) > 0 && alpha(vertical, 143, 65) === 0, "changing tilt rotates the pencil footprint");
+      expect(alpha(upright, 143, 65) === 0 && alpha(horizontal, 125, 65) < alpha(upright, 125, 65), "tilt broadens and softens the upright pencil");
+      expect(damage.x <= 143 && damage.x + damage.width > 143 && patches.some(patch => patch.x === 128), "the elongated dab is included in damage and history");
+      expect(same(data(horizontal), data(unbounded)), "finite out-of-range tilt is clamped");
+      const periodic = make();
+      stroke(periodic, [p(43.5, 45.5)], pencilOptions);
+      stroke(periodic, [p(171.5, 45.5)], pencilOptions);
+      const core = new Set();
+      for (let x = 38; x <= 48; x++) {
+        const grain = alpha(periodic, x, 45);
+        core.add(grain);
+        expect(grain === alpha(periodic, x + 128, 45), "pencil grain repeats by layer coordinates at the tile period");
+      }
+      expect(core.size > 3, "pencil texture varies within a flat dab core");
+      const coincident = make();
+      stroke(coincident, [p(43.5, 45.5)], pencilOptions);
+      const overlap = make();
+      stroke(overlap, [p(42.5, 45.5), p(44.5, 45.5, 8)], pencilOptions);
+      expect(alpha(coincident, 43, 45) === alpha(overlap, 43, 45), "overlapping dabs preserve the local pencil grain");
+      checks.push("round compatibility, pencil tilt direction and range, deterministic grain, and ellipse damage");
+    }
+    {
+      const horizontal = make(), vertical = make(), tangent = make(), unforced = make();
+      const tip = { tip: "chisel", size: 24 };
+      const center = p(80.5, 80.5);
+      stroke(horizontal, [center], tip);
+      stroke(vertical, [{ ...center, tiltY: 75 }], tip);
+      stroke(unforced, [{ ...center, tiltY: 75 }], { ...tip, tilt: false });
+      expect(alpha(horizontal, 90, 80) > 0 && alpha(horizontal, 80, 90) === 0, "chisel point tap has a flat horizontal fallback");
+      expect(alpha(vertical, 80, 90) > 0 && alpha(vertical, 90, 80) === 0, "chisel uses pen inclination to rotate its long axis");
+      expect(same(data(horizontal), data(unforced)), "disabling tilt uses the default orientation on a tap");
+      stroke(tangent, [p(80.5, 20.5), p(80.5, 80.5, 24)], tip);
+      expect(alpha(tangent, 80, 90) > 0 && alpha(tangent, 90, 80) === 0, "without tilt, the chisel follows its stroke tangent");
+      const points = Array.from({ length: 30 }, (_, i) => ({ ...p(20.5 + i * 7, 80.5 + i, i * 7, .4 + i / 60),
+        tiltX: 70 * Math.cos(i / 10), tiltY: 70 * Math.sin(i / 10) }));
+      for (const tip of ["chisel", "pencil"]) {
+        const together = make(), separate = make();
+        const extra = { tip, size: 15, smoothing: .5, inertia: .45, flow: .35 };
+        stroke(together, points, extra);
+        stroke(separate, points, extra, 1);
+        expect(same(data(together), data(separate)), "textured and angled strokes remain invariant to event batching");
+      }
+      const terminal = make();
+      const delayed = new DraftBrushStroke(terminal, options({ ...tip, inertia: 1 }), { ...p(80.5, 20.5, 0, .6), tiltY: 80 });
+      delayed.append([{ ...p(80.5, 70.5, 16, .6), tiltY: 80 }]);
+      delayed.finish(p(80.5, 105.5, 32, 0));
+      expect(alpha(terminal, 80, 111) > 0 && alpha(terminal, 85, 105) === 0, "zero-force release keeps the last contact pressure and tilt");
+      checks.push("chisel direction from tilt or tangent, stylus release and both tips' batching invariance");
+    }
+    {
+      const canvas = make("#fff"), before = data(canvas);
+      const center = p(128.5, 80.5);
+      const hiddenPatches = stroke(canvas, [center], { mask: true, color: "#000" });
+      const hidden = data(canvas);
+      expect(alpha(canvas, 128, 80) === 0 && alpha(canvas, 115, 80) === 255, "black masks coverage and leaves untouched alpha alone");
+      applyPixelPatches(canvas, hiddenPatches, "before");
+      expect(same(data(canvas), before), "one mask stroke's tile patches restore the original mask");
+      applyPixelPatches(canvas, hiddenPatches, "after");
+      expect(same(data(canvas), hidden), "redo restores the masked pixels exactly");
+      stroke(canvas, [center], { mask: true, color: "#fff" });
+      expect(alpha(canvas, 128, 80) === 255, "white restores mask visibility");
+      stroke(canvas, [center], { mask: true, color: "rgba(0, 0, 0, .5)", opacity: .5 });
+      expect(alpha(canvas, 128, 80) === 191, "painting a translucent black interpolates using color and stroke opacity");
+      const erasing = new DraftBrushStroke(canvas, options({ mask: true, erase: true, color: "transparent" }), center);
+      expect(alpha(canvas, 128, 80) === 0, "mask erasing hides pixels even when the foreground color is transparent");
+      erasing.cancel();
+      expect(alpha(canvas, 128, 80) === 191, "a canceled mask eraser restores the previous alpha");
+      stroke(canvas, [center], { mask: true, color: "rgb(255, 0, 0)" });
+      const pixel = canvas.getContext("2d").getImageData(128, 80, 1, 1).data;
+      expect(pixel[0] === 255 && pixel[1] === 255 && pixel[2] === 255 && pixel[3] === 54,
+        "a colored brush transfers luminance to alpha and keeps white RGB");
+      checks.push("white/black and translucent mask painting, erasing cancellation and exact tile undo/redo");
+    }
     return checks;
   });
   assert.deepEqual(errors, []);

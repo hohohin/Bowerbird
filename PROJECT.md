@@ -50,16 +50,17 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 | 任务数据过期 | 用专用账号验证理解／视觉终态仍可按原身份在线取回，并检查过期拒读和清理。[部署与读回](project_logs/2026-11-11-audit-cloud-deployment.md) |
 | 文件工作区 | 完成跨设备随图资料恢复，验收真实回收站、跨盘、Mac 原生及大型 NAS。核验旧迁移启动进度、界面恢复和 Vite 跨重启。补充连接原件变更触发自动分类的设置说明。[文件工作区](dev-doc/FOLDER-MODE.md) · [迁移诊断](project_logs/2026-10-19.md) · [分类](dev-doc/LOCAL-CLASSIFICATION.md) |
 | 桌面原生体验 | 验收用户库升级、重项目长期性能、项目删除、拖放／剪贴板、HEIC HDR／广色域和视频封面。排查探索可滚动但不可点击，验证真实站点拖图及 Mac 媒体稳定性。[画板](dev-doc/PROJECT-CANVAS-PLAN.md) · [探索](dev-doc/EMBEDDED-BROWSER.md) · [发布验收](dev-doc/DESKTOP-UPDATES.md) |
+| 草稿编辑器 Windows 实机 | 待验真实数位笔压感与倾斜、输入与焦点清单，以及 2048／4096 十图层长时间绘画、收笔耗时和峰值内存。macOS 本轮跳过。[实机测试清单](dev-doc/DRAFT-EDITOR.md#实机测试清单) |
 | 视频、分层与分类 | 验收 H3 全新 Portable 安装、模型、GPU、恢复和播放。补 Cloud 视频参考模式／高分辨率、即梦四模式、分层与托管分类的真实成本及原生链路回执。转录待指定账号实跑两小时及正式报价，独立复刻 Demo 待全链成片。[H3](dev-doc/COMFYUI-LOCAL-VIDEO.md) · [Cloud 视频](dev-doc/VIDEO-API-INTEGRATION.md) · [即梦](dev-doc/SEEDANCE-2.5-INTEGRATION.md) · [分层](dev-doc/LAYER-EDITING.md) · [转录](dev-doc/VIDEO-MEDIA.md) · [Demo](spikes/video-replication-demo/README.md) |
 | 反推与后续能力 | 单图指令记忆、视频反推、流式结果及默认指令保存语义待闭环。创作记忆 CM0–CM7、PSD 预览、OCR／版式／灵感卡待实施。用途／智能精修、技能／助手／模板库和图谱保持隐藏，FilmCraft 处于调研。[反推](apps/desktop/src/components/AssetDetail.tsx) · [创作记忆](dev-doc/CREATIVE-MEMORY-PLAN.md) · [功能开关](apps/desktop/src/lib/featureFlags.ts) · [剪辑调研](dev-doc/FILMCRAFT-RESEARCH.md) |
 
 ### 近期里程碑
 
+- **2026-11-30｜草稿编辑器阶段一已合入 dev。** 支持图层变换、八种混合模式、栅格蒙版、魔棒与选区羽化，以及铅笔和扁平笔尖的倾斜输入。Windows 本地 QA 通过 WebView2 沙盒的绘画、保存与重开验证，真实数位笔和长时间压测待验。macOS 本轮跳过。[源码存档](project_logs/2026-11-30-draft-editor-phase1.md) · [专项验收](dev-doc/DRAFT-EDITOR.md#双端原生验收)
+
 - **2026-11-29｜Windows 26.11.2902 已公开发布。** 修复与优化桌面端交互、弹层层级、编辑器丢弃/覆盖确认、画板键盘与滚轮边界、原生控件替换、高频回流与空闲轮询、无障碍焦点/减少动态与 Bcoin 术语一致。[发布记录](dev-doc/DESKTOP-UPDATES.md#windows-26112902-已公开发布2026-11-29)
 
 - **2026-11-29｜Windows 26.11.2901 已公开发布。** 发布 H3 图片提示词 `<Picture N>` 对齐与自动优化提示词扩展（覆盖触发器、整条工作流与循环）、触发器卡多态形态与拖轮定时、画板悬停高亮关联连线、以及角色声音脚本标题/语言选择/IME 修复。[发布记录](dev-doc/DESKTOP-UPDATES.md#windows-26112901-已公开发布2026-11-29)
-
-- **2026-11-27｜Windows 26.11.2702 已公开发布。** 发布画板拆分与对齐/撤销重做/剪贴板（SQLite 0065）、局域网快传改进、视频逐镜复刻与画面分析，以及 2701 候选的本机角色声音与 H3 环境准备增量。[发布记录](dev-doc/DESKTOP-UPDATES.md#windows-26112702-已公开发布2026-11-27)
 
 ## 关键约定
 

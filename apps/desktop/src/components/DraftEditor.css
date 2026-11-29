@@ -47,7 +47,11 @@
 .draft-selection-ants { stroke: #000; stroke-dasharray: calc(4px / var(--draft-selection-zoom, 1)) calc(4px / var(--draft-selection-zoom, 1)); animation: draft-marching-ants .8s linear infinite; }
 @keyframes draft-marching-ants { from { stroke-dashoffset: 0; } to { stroke-dashoffset: calc(-8px / var(--draft-selection-zoom, 1)); } }
 @media (prefers-reduced-motion: reduce) { .draft-selection-ants { animation: none; } }
-.draft-resize { position: absolute; width: 11px; height: 11px; background: #588af8; border: 1px solid white; cursor: nwse-resize !important; padding: 0; }
+.draft-layer-frame { stroke: var(--bb-blue, #588af8); }
+.draft-editor .draft-resize { position: absolute; width: 11px; height: 11px; background: var(--bb-blue, #588af8); border: 1px solid var(--bb-surface); padding: 0; }
+.draft-editor .draft-layer-rotate { position: absolute; width: 24px; height: 24px; border-radius: 50%; color: var(--bb-ink); background: var(--bb-surface); border: 1px solid var(--bb-blue, #588af8); cursor: grab; }
+.draft-editor .draft-layer-rotate:active { cursor: grabbing; }
+.draft-options .draft-tip-select { width: 93px; }
 .draft-inline-text { position: absolute; transform-origin: top left; display: block; margin: 0; padding: 0; resize: none; overflow: hidden; border: 0; border-radius: 0; background: transparent; outline: 1px dashed #588af8; white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; user-select: text; }
 .draft-inline-text::placeholder { color: #999; }
 .draft-preview.is-pan-ready, .draft-preview.is-pan-ready * { cursor: grab !important; }
@@ -66,6 +70,10 @@
 .draft-sidebar { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--bb-line); overflow-y: auto; }
 .draft-sidebar-title { display: flex; align-items: center; justify-content: space-between; padding: 16px 14px 10px; font-size: 12px; }
 .draft-sidebar-title span { font-size: 10px; color: var(--bb-ink-soft); }
+.draft-layer-composite { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: end; gap: 9px; border: 0; margin: 0; padding: 0 12px 10px; }
+.draft-layer-composite > label { display: grid; gap: 4px; min-width: 0; color: var(--bb-ink-soft); font-size: 11px; }
+.draft-layer-composite input { height: 30px; width: 100%; accent-color: var(--bb-ink); }
+.draft-layer-composite:disabled { opacity: .5; }
 .draft-layer-actions { display: flex; gap: 5px; padding: 0 10px 10px; border-bottom: 1px solid var(--bb-line); }
 .draft-layer-actions button { width: 29px; height: 29px; border-radius: 4px; }
 .draft-layer-actions button:hover { background: var(--bb-surface-muted); }
@@ -76,6 +84,11 @@
 .draft-layer-row .draft-layer-select { flex: 1; min-width: 0; justify-content: flex-start; gap: 7px; color: var(--bb-ink); text-align: left; font-size: 12px; }
 .draft-layer-select > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .draft-layer-symbol { display: grid; place-items: center; width: 29px; height: 29px; flex-shrink: 0; border: 1px solid var(--bb-line); background: var(--bb-surface); border-radius: 4px; }
+.draft-layer-select[aria-pressed=true] .draft-layer-symbol, .draft-editor .draft-mask-thumbnail[aria-pressed=true] { border-color: var(--bb-blue, #588af8); box-shadow: 0 0 0 1px var(--bb-blue, #588af8); }
+.draft-editor .draft-mask-thumbnail { position: relative; width: 28px; height: 28px; margin: 0 3px; border: 1px solid var(--bb-line); border-radius: 4px; overflow: hidden; padding: 0; }
+.draft-mask-thumbnail canvas { display: block; width: 100%; height: 100%; }
+.draft-mask-status { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; background: rgb(0 0 0 / .35); }
+.draft-editor .draft-mask-actions { width: 22px; }
 .draft-properties { display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 0; border-top: 1px solid var(--bb-line); margin: 0; }
 .draft-properties > label, .draft-text-properties > label { display: flex; flex-direction: column; gap: 6px; font-size: 11px; color: var(--bb-ink-soft); }
 .draft-properties input[type=range] { width: 100%; accent-color: var(--bb-ink); }

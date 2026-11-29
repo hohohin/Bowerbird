@@ -1,42 +1,124 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
-import { ArrowDown, ArrowUp, Brush, Check, Circle, Copy, Crop, Eraser, Eye, EyeOff, Hand, ImagePlus, Lasso, Layers, Lock, Maximize, MousePointer2, MoveUpRight, PaintBucket, Pipette, Plus, Redo2, Save, Scan, Square, Trash2, Type, Undo2, Unlock, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Brush, Check, Circle, Copy, Crop, Ellipsis, Eraser, Eye, EyeOff, FlipHorizontal2, FlipVertical2, Hand, ImagePlus, Lasso, Layers, Lock, Maximize, MousePointer2, MoveUpRight, PaintBucket, Pipette, Plus, Redo2, RotateCw, Save, Scan, Square, Trash2, Type, Undo2, Unlock, WandSparkles, X } from "lucide-react";
 import { useStore, type DraftEditorRequest } from "../store";
 import { api } from "../lib/api";
 import { notifySuccess } from "../lib/notify";
 import { userErrorMessage } from "../lib/userError";
 import { usePortalTarget } from "../lib/portalTarget";
 import { ModalShell } from "./ModalShell";
+import { ContextMenu } from "./ContextMenu";
 import { TacticalSelect } from "./TacticalSelect";
 import { useLayerViewport } from "./useLayerViewport";
-import { DraftBrushStroke, applyPixelPatches, type BrushPoint, type PixelPatch } from "../lib/draftBrush";
+import { DraftBrushStroke, applyPixelPatches, type BrushPoint, type DraftBrushTip, type PixelPatch } from "../lib/draftBrush";
 import { fitDraftCropRatio, resizeDraftCrop, setDraftCropSize, type DraftCropHandle } from "../lib/draftCrop";
 import { useDraftLibrary } from "./useDraftLibrary";
 import { useDraftBrushPreferences } from "./useDraftBrushPreferences";
 import { DraftCropPreview } from "./DraftCropPreview";
 import { DraftCropOverlay } from "./DraftCropOverlay";
-import { appendDraftLassoPoint, clipDraftSelection, combineDraftSelection, createDraftLasso, draftSelectionSvgPath, invertDraftSelection, type DraftSelection, type DraftSelectionMode } from "../lib/draftSelection";
+import { appendDraftLassoPoint, clipDraftSelection, combineDraftSelection, createDraftLasso, draftSelectionFeatherBounds, draftSelectionFeatherMask, draftSelectionSvgPath, invertDraftSelection, type DraftSelection, type DraftSelectionMode } from "../lib/draftSelection";
+import { draftWandSelection } from "../lib/draftWand";
 import { DraftBrushSizeInput } from "./DraftBrushSizeInput";
 import { stepDraftBrushSize } from "../lib/draftBrushSize";
 import { DraftColorPanel } from "./DraftColorPanel";
 import { DraftHistory } from "../lib/draftHistory";
-import { checkDraftBudget, draftAsLayerDocument, draftHit, draftLayerSelection, draftPng, draftSelection, duplicateDraftLayer, importedDraftLayer, newDraftDocument, openDraftDocument, paintDraft, rasterLayer, cropDraftDocument, serializeDraft, type DraftRect, type DraftSurface, type DraftWorkingDocument } from "../lib/draftDocument";
-import { exportBytesBase64, exportLayerPsd } from "../lib/layerExport";
+import { DRAFT_BLEND_MODES, applyDraftLayerMask, checkDraftBudget, createDraftLayerMask, docToLayerPoint, draftCanvas, draftHit, draftLayerDamageBounds, draftLayerDocumentBounds, draftLayerInverseTransform, draftLayerSelection, draftLayerTransform, draftPng, draftSelection, duplicateDraftLayer, importedDraftLayer, layerSurface, layerToDocPoint, newDraftDocument, openDraftDocument, paintDraft, rasterLayer, cropDraftDocument, serializeDraft, type DraftBlendMode, type DraftRect, type DraftSurface, type DraftWorkingDocument } from "../lib/draftDocument";
+import { exportBytesBase64, exportDraftPsd } from "../lib/layerExport";
 import { decodeLayerImage, type LayerText } from "../lib/layerDocument";
 import "./DraftEditor.css";
 
-type Tool = "brush" | "eraser" | "move" | "text" | "eyedropper" | "select" | "lasso" | "crop" | "rect" | "ellipse" | "arrow";
+type Tool = "brush" | "eraser" | "move" | "text" | "eyedropper" | "select" | "lasso" | "wand" | "crop" | "rect" | "ellipse" | "arrow";
 type Point = { x: number; y: number };
+type EditTarget = "layer" | "mask";
+type LayerHandle = typeof LAYER_HANDLES[number];
 type Gesture = { id: number; start: Point; last: Point; before: DraftWorkingDocument; layer?: DraftSurface;
-  kind: "brush" | "move" | "resize" | "select" | "lasso" | "crop" | "rect" | "ellipse" | "arrow"; stroke?: DraftBrushStroke; cropRect?: DraftRect; cropHandle?: DraftCropHandle; lassoPoints?: Point[]; selectionMode?: DraftSelectionMode; selectionBefore?: DraftSelection | null };
+  kind: "brush" | "move" | "resize" | "rotate" | "select" | "lasso" | "crop" | "rect" | "ellipse" | "arrow";
+  stroke?: DraftBrushStroke; lastBrushSample?: BrushPoint; target?: HTMLCanvasElement; layerHandle?: LayerHandle; rotation?: number;
+  cropRect?: DraftRect; cropHandle?: DraftCropHandle; lassoPoints?: Point[]; selectionMode?: DraftSelectionMode; selectionBefore?: DraftSelection | null };
 const TOOLS = [
   ["move", "移动", "V", MousePointer2], ["brush", "画笔", "B", Brush], ["eraser", "橡皮", "E", Eraser],
-  ["eyedropper", "吸管", "I", Pipette], ["select", "选区", "M", Scan], ["lasso", "自由选区", "L", Lasso], ["crop", "裁剪", "C", Crop],
+  ["eyedropper", "吸管", "I", Pipette], ["select", "选区", "M", Scan], ["lasso", "自由选区", "L", Lasso], ["wand", "魔棒", "W", WandSparkles], ["crop", "裁剪", "C", Crop],
   ["text", "文字", "T", Type], ["rect", "矩形", "U", Square], ["ellipse", "椭圆", "", Circle], ["arrow", "箭头", "", MoveUpRight],
 ] as const;
 const typing = (node: EventTarget | null) => node instanceof HTMLElement && !!node.closest('input,textarea,select,[role="combobox"],[contenteditable=true],[data-draft-color-panel]');
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
-const metadataBytes = (doc: DraftWorkingDocument) => JSON.stringify(doc, (key, value) => key === "canvas" ? undefined : value).length * 2;
+const LAYER_HANDLES = [
+  ["nw", 0, 0, "缩放图层左上角", "nwse-resize"], ["n", .5, 0, "缩放图层上边", "ns-resize"],
+  ["ne", 1, 0, "缩放图层右上角", "nesw-resize"], ["e", 1, .5, "缩放图层右边", "ew-resize"],
+  ["se", 1, 1, "等比缩放图层", "nwse-resize"], ["s", .5, 1, "缩放图层下边", "ns-resize"],
+  ["sw", 0, 1, "缩放图层左下角", "nesw-resize"], ["w", 0, .5, "缩放图层左边", "ew-resize"],
+] as const;
+const BLEND_LABELS: Record<DraftBlendMode, string> = {
+  normal: "正常", multiply: "正片叠底", screen: "滤色", overlay: "叠加", darken: "变暗", lighten: "变亮", "soft-light": "柔光", "hard-light": "强光",
+};
+const TIP_LABELS: Record<DraftBrushTip, string> = { round: "圆刷", pencil: "铅笔", chisel: "扁平笔尖" };
+const metadataBytes = (doc: DraftWorkingDocument) => JSON.stringify(doc, (key, value) =>
+  key === "canvas" || key === "maskCanvas" ? undefined : value).length * 2;
+
+function historyDocumentBytes(before: DraftWorkingDocument, after: DraftWorkingDocument): number {
+  const canvases = (doc: DraftWorkingDocument) => new Set(doc.layers.flatMap(layer =>
+    layer.maskCanvas ? [layer.canvas, layer.maskCanvas] : [layer.canvas]));
+  const old = canvases(before), next = canvases(after);
+  let bytes = metadataBytes(before) + metadataBytes(after);
+  for (const canvas of old) if (!next.has(canvas)) bytes += canvas.width * canvas.height * 4;
+  for (const canvas of next) if (!old.has(canvas)) bytes += canvas.width * canvas.height * 4;
+  return bytes;
+}
+
+function layerFramePoint(layer: DraftSurface, x: number, y: number): Point {
+  // A flip changes content orientation; it does not move the visual resize frame.
+  return layerToDocPoint(layer, { x: (layer.flipX ? 1 - x : x) * layer.canvas.width,
+    y: (layer.flipY ? 1 - y : y) * layer.canvas.height });
+}
+
+function resizeLayerFromHandle(layer: DraftSurface, handle: LayerHandle, delta: Point, stretch: boolean): Partial<DraftSurface> {
+  const [, u, v] = handle;
+  const dx = u * 2 - 1, dy = v * 2 - 1;
+  const theta = (layer.rotation ?? 0) * Math.PI / 180, cos = Math.cos(theta), sin = Math.sin(theta);
+  const lx = delta.x * cos + delta.y * sin, ly = -delta.x * sin + delta.y * cos;
+  let width = dx ? clamp(layer.width + lx * dx, 1, 4096) : layer.width;
+  let height = dy ? clamp(layer.height + ly * dy, 1, 4096) : layer.height;
+  if (dx && dy && !stretch) {
+    // Project the pointer onto the line from the anchor to the original corner.
+    const diagonal = layer.width ** 2 + layer.height ** 2;
+    const factor = clamp(1 + (lx * dx * layer.width + ly * dy * layer.height) / diagonal,
+      Math.max(1 / layer.width, 1 / layer.height), Math.min(4096 / layer.width, 4096 / layer.height));
+    width = layer.width * factor; height = layer.height * factor;
+  }
+  const anchor = layerFramePoint(layer, 1 - u, 1 - v);
+  const ax = dx * width / 2, ay = dy * height / 2;
+  return { width, height, x: clamp(anchor.x + ax * cos - ay * sin - width / 2, -100000, 100000),
+    y: clamp(anchor.y + ax * sin + ay * cos - height / 2, -100000, 100000) };
+}
+
+function maskColourAlpha(hex: string): number {
+  const rgb = Number.parseInt(hex.slice(1), 16);
+  return 0.2126 * ((rgb >> 16) & 255) + 0.7152 * ((rgb >> 8) & 255) + 0.0722 * (rgb & 255);
+}
+
+function pointerSamples(event: PointerEvent): readonly PointerEvent[] {
+  const samples = event.getCoalescedEvents?.();
+  return samples?.length ? samples : [event];
+}
+
+function sameBrushContact(a: BrushPoint | undefined, b: BrushPoint) {
+  return a?.x === b.x && a.y === b.y && a.pressure === b.pressure && a.tiltX === b.tiltX && a.tiltY === b.tiltY;
+}
+
+function MaskThumbnail({ mask, revision }: { mask: HTMLCanvasElement; revision: number }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const canvas = ref.current!, ctx = canvas.getContext("2d")!;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const scale = Math.min(canvas.width / mask.width, canvas.height / mask.height);
+    const w = mask.width * scale, h = mask.height * scale;
+    ctx.drawImage(mask, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+    ctx.fillStyle = "#fff"; ctx.globalCompositeOperation = "source-in"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#000"; ctx.globalCompositeOperation = "destination-over"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.globalCompositeOperation = "source-over";
+  }, [mask, revision]);
+  return <canvas ref={ref} width={28} height={28} aria-hidden="true" />;
+}
 
 function SelectionOutline({ path, zoom, preview = false, lasso = false }: { path: string; zoom: number; preview?: boolean; lasso?: boolean }) {
   // vector-effect handles viewBox fitting; the outer CSS zoom still needs compensation.
@@ -61,13 +143,21 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
   const revision = useRef(0), savedRevision = useRef(0);
   const saveAttempt = useRef<{ revision: number; id: string } | null>(null);
   const [selectedId, setSelectedId] = useState(initialDocument?.layers[initialDocument.layers.length - 1]?.id ?? "");
+  const [maskTargetId, setMaskTargetId] = useState("");
+  const [maskMenu, setMaskMenu] = useState<{ layerId: string; anchor: HTMLButtonElement } | null>(null);
+  const [angleDraft, setAngleDraft] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>("brush");
   const [color, setColorState] = useState("#222222");
   const foreground = useRef(color);
   function setColor(value: string) { foreground.current = value; setColorState(value); }
-  const { size, setSize, hardness, setHardness, opacity, setOpacity, smoothing, setSmoothing, pressure, setPressure, inertia, setInertia } = useDraftBrushPreferences(tool === "eraser" ? "eraser" : "brush");
+  const { size, setSize, hardness, setHardness, opacity, setOpacity, smoothing, setSmoothing, pressure, setPressure, inertia, setInertia,
+    tip, setTip, tilt, setTilt } = useDraftBrushPreferences(tool === "eraser" ? "eraser" : "brush");
   const [selection, setSelection] = useState<DraftSelection | null>(null);
   const [selectionMode, setSelectionMode] = useState<DraftSelectionMode>("replace");
+  const [feather, setFeather] = useState(0);
+  const [tolerance, setTolerance] = useState(32);
+  const [wandContiguous, setWandContiguous] = useState(true);
+  const [wandAllLayers, setWandAllLayers] = useState(false);
   const selectionPath = useMemo(() => selection ? draftSelectionSvgPath(selection) : "", [selection]);
   const [lassoPreview, setLassoPreview] = useState<Point[] | null>(null);
   const [rubber, setRubber] = useState<{ kind: Gesture["kind"]; a: Point; b: Point } | null>(null);
@@ -86,6 +176,7 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
   const propertyBefore = useRef<DraftWorkingDocument | null>(null);
   const [fonts, setFonts] = useState(["Arial", "PingFang SC", "Microsoft YaHei", "sans-serif"]);
   const preview = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), composite = useRef<HTMLCanvasElement>(null);
+  const selectionScratch = useRef<HTMLCanvasElement>();
   const fileInput = useRef<HTMLInputElement>(null), inlineText = useRef<HTMLTextAreaElement>(null);
   const gesture = useRef<Gesture | null>(null), frame = useRef(0);
   const cursorCircle = useRef<SVGCircleElement>(null);
@@ -97,6 +188,8 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
   const [viewportSize, setViewportSize] = useState({ width: 800, height: 600 });
   const doc = working.current;
   const selected = doc?.layers.find(layer => layer.id === selectedId);
+  const editTarget: EditTarget = selected?.maskCanvas && maskTargetId === selectedId ? "mask" : "layer";
+  const maskMenuLayer = maskMenu ? doc?.layers.find(layer => layer.id === maskMenu.layerId) : undefined;
   const pendingCrop = !!doc && !!cropRect && (cropRect.x !== 0 || cropRect.y !== 0 || cropRect.width !== doc.width || cropRect.height !== doc.height);
   const dirty = revision.current !== savedRevision.current || pendingCrop;
   const fitBounds = tool === "crop" && cropViewBounds ? cropViewBounds : doc;
@@ -128,23 +221,24 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
     if (changed) revision.current++;
     setEpoch(n => n + 1); repaint();
   }
-  function record(before: DraftWorkingDocument, after: DraftWorkingDocument, bytes = 0) {
+  function record(before: DraftWorkingDocument, after: DraftWorkingDocument) {
     if (before === after) return;
     checkDraftBudget(after);
-    history.current.push({ bytes: Math.max(bytes, metadataBytes(before) + metadataBytes(after)),
+    history.current.push({ bytes: historyDocumentBytes(before, after),
       undo: () => { working.current = before; }, redo: () => { working.current = after; } });
     refresh(after, true);
   }
-  function commit(next: DraftWorkingDocument, bytes = 0) {
+  function commit(next: DraftWorkingDocument) {
     const before = working.current;
     if (!before) return;
-    try { record(before, next, bytes); } catch (e) { fail(e); }
+    try { record(before, next); } catch (e) { fail(e); }
   }
   function patchLayer(id: string, values: Partial<DraftSurface>, checkpoint = true) {
-    if (checkpoint) cancelGesture();
+    if (checkpoint) { cancelGesture(); finishProperty(); }
     const current = working.current;
-    if (!current) return;
-    const next = { ...current, layers: current.layers.map(layer => layer.id === id ? { ...layer, ...values } : layer) };
+    const layer = current?.layers.find(candidate => candidate.id === id);
+    if (!current || !layer || (Object.keys(values) as (keyof DraftSurface)[]).every(key => layer[key] === values[key])) return;
+    const next = { ...current, layers: current.layers.map(candidate => candidate === layer ? { ...layer, ...values } : candidate) };
     if (checkpoint) commit(next); else refresh(next);
   }
   function addLayer(layer: DraftSurface) {
@@ -152,8 +246,12 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
     const current = working.current;
     if (!current) return;
     const next = { ...current, layers: [...current.layers, layer] };
-    checkDraftBudget(next); record(current, next, layer.canvas.width * layer.canvas.height * 4);
-    setSelectedId(layer.id);
+    record(current, next);
+    selectLayer(layer.id);
+  }
+  function selectLayer(id: string, target: EditTarget = "layer") {
+    setSelectedId(id); setMaskTargetId(target === "mask" ? id : "");
+    setAngleDraft(null);
   }
   function cropAspect(value = cropRatio) {
     if (value === "free") return null;
@@ -183,12 +281,7 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
     finishText(); finishProperty();
     try {
       const before = working.current, next = cropDraftDocument(before, cropRect);
-      const bytes = next.layers.reduce((total, layer) => {
-        const old = before.layers.find(previous => previous.id === layer.id);
-        return total + (old?.canvas === layer.canvas ? 0 : (layer.canvas.width * layer.canvas.height
-          + (old ? old.canvas.width * old.canvas.height : 0)) * 4);
-      }, 0);
-      record(before, next, bytes); setSelection(null); setCropRect(null); setCropViewBounds(null);
+      record(before, next); setSelection(null); setCropRect(null); setCropViewBounds(null);
       setTool("move"); viewport.reset(); setError(""); return true;
     } catch (e) { fail(e); return false; }
   }
@@ -210,7 +303,7 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
           loaded.layers = [await importedDraftLayer(url, asset.name, { ...loaded, layers: [] })];
         }
         if (cancelled) return;
-        working.current = loaded; setSelectedId(loaded.layers[loaded.layers.length - 1]?.id ?? ""); refresh();
+        working.current = loaded; selectLayer(loaded.layers[loaded.layers.length - 1]?.id ?? ""); refresh();
       } catch (e) { if (!cancelled) fail(e, "草稿读取失败，请关闭后重试"); }
       finally { if (!cancelled) setLoading(false); }
     })();
@@ -243,7 +336,7 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
   }
   function startText(layer: DraftSurface) {
     if (layer.kind !== "text" || layer.locked) return;
-    finishText(); setSelectedId(layer.id); textBefore.current = working.current; setEditingText(layer.id);
+    finishText(); selectLayer(layer.id); textBefore.current = working.current; setEditingText(layer.id);
   }
   function patchText(values: Partial<LayerText>) {
     const current = working.current?.layers.find(l => l.id === selectedId);
@@ -256,7 +349,7 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
     if (before && working.current && before !== working.current) record(before, working.current);
   }
   function chooseTool(next: Tool) {
-    cancelGesture(); finishText(); finishProperty(); setTool(next); setRubber(null); setCursor(null);
+    cancelGesture(); finishText(); finishProperty(); setTool(next); setRubber(null); setCursor(null); setAngleDraft(null);
     const current = working.current;
     if (next === "crop" && current) {
       const rect = fitDraftCropRatio({ x: 0, y: 0, width: current.width, height: current.height }, cropAspect());
@@ -264,22 +357,25 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
     } else { setCropRect(null); setCropViewBounds(null); }
   }
 
-  function localPoint(layer: DraftSurface, p: Point): Point {
-    return { x: (p.x - layer.x) * layer.canvas.width / layer.width, y: (p.y - layer.y) * layer.canvas.height / layer.height };
-  }
   function point(event: { clientX: number; clientY: number }): Point {
     const box = stage.current!.getBoundingClientRect(), current = working.current!;
     return { x: (event.clientX - box.left) * current.width / box.width, y: (event.clientY - box.top) * current.height / box.height };
   }
   function brushPoint(event: PointerEvent, layer: DraftSurface): BrushPoint {
-    return { ...localPoint(layer, point(event)), pressure: event.pointerType === "pen" ? event.pressure : 1, time: event.timeStamp };
+    const pen = event.pointerType === "pen";
+    let tiltX = pen ? clamp(event.tiltX || 0, -90, 90) : 0, tiltY = pen ? clamp(event.tiltY || 0, -90, 90) : 0;
+    if (pen && (layer.rotation || layer.flipX || layer.flipY)) {
+      const degrees = Math.PI / 180, theta = (layer.rotation ?? 0) * degrees;
+      const x = Math.tan(tiltX * degrees), y = Math.tan(tiltY * degrees);
+      tiltX = Math.atan((x * Math.cos(theta) + y * Math.sin(theta)) * (layer.flipX ? -1 : 1)) / degrees;
+      tiltY = Math.atan((-x * Math.sin(theta) + y * Math.cos(theta)) * (layer.flipY ? -1 : 1)) / degrees;
+    }
+    return { ...docToLayerPoint(layer, point(event)), pressure: pen ? event.pressure : 1, tiltX, tiltY, time: event.timeStamp };
   }
   function strokeDamage(g: Gesture) {
     const rect = g.stroke?.takeDirtyBounds();
     if (!rect || !g.layer) return;
-    const layer = g.layer;
-    repaint({ x: layer.x + rect.x * layer.width / layer.canvas.width, y: layer.y + rect.y * layer.height / layer.canvas.height,
-      width: rect.width * layer.width / layer.canvas.width, height: rect.height * layer.height / layer.canvas.height });
+    repaint(draftLayerDamageBounds(g.layer, rect));
   }
   function pickColor(p: Point) {
     if (!composite.current || !working.current) return;
@@ -288,12 +384,97 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
     const pixel = composite.current.getContext("2d")!.getImageData(Math.floor(p.x), Math.floor(p.y), 1, 1).data;
     if (pixel[3]) setColor(`#${[pixel[0], pixel[1], pixel[2]].map(v => v.toString(16).padStart(2, "0")).join("")}`);
   }
+  function scratchContext(width: number, height: number): CanvasRenderingContext2D {
+    const canvas = selectionScratch.current ??= draftCanvas(width, height);
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const context = canvas.getContext("2d", { willReadFrequently: true })!;
+    context.clearRect(0, 0, width, height);
+    return context;
+  }
+  function wandSelect(p: Point, current: DraftWorkingDocument) {
+    if (p.x < 0 || p.y < 0 || p.x >= current.width || p.y >= current.height) return;
+    try {
+      let image: ImageData, x = 0, y = 0;
+      let inside: ((x: number, y: number) => boolean) | undefined;
+      if (wandAllLayers) {
+        const canvas = composite.current;
+        if (!canvas) return;
+        paintDraft(canvas, current);
+        image = canvas.getContext("2d")!.getImageData(0, 0, current.width, current.height);
+      } else {
+        const layer = current.layers.find(candidate => candidate.id === selectedId);
+        if (!layer || !layer.visible) { setError("请先选择要取样的可见图层"); return; }
+        const backing = layerSurface(layer), bounds = draftLayerDocumentBounds(layer);
+        const point = docToLayerPoint(layer, p);
+        if (point.x < 0 || point.y < 0 || point.x >= backing.width || point.y >= backing.height) return;
+        x = Math.max(0, Math.floor(bounds.x)); y = Math.max(0, Math.floor(bounds.y));
+        const width = Math.min(current.width, Math.ceil(bounds.x + bounds.width)) - x;
+        const height = Math.min(current.height, Math.ceil(bounds.y + bounds.height)) - y;
+        if (width <= 0 || height <= 0) return;
+        const context = scratchContext(width, height);
+        const [a, b, c, d, e, f] = draftLayerTransform(layer);
+        context.save(); context.setTransform(a, b, c, d, e - x, f - y);
+        context.drawImage(backing, 0, 0); context.restore();
+        image = context.getImageData(0, 0, width, height);
+        // Exclude pixels whose centres only fall inside the transformed layer's bounding box.
+        const [ix, iy, jx, jy, tx, ty] = draftLayerInverseTransform(layer);
+        if (b !== 0 || c !== 0 || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isInteger)) inside = (px, py) => {
+          const docX = x + px + .5, docY = y + py + .5;
+          const layerX = ix * docX + jx * docY + tx, layerY = iy * docX + jy * docY + ty;
+          return layerX >= 0 && layerY >= 0 && layerX < backing.width && layerY < backing.height;
+        };
+      }
+      const found = draftWandSelection(image, p.x - x, p.y - y, { tolerance, contiguous: wandContiguous, inside });
+      if (!found?.region) return;
+      const incoming: DraftSelection = { ...found, x: found.x + x, y: found.y + y, feather,
+        region: { ...found.region, x: found.region.x + x, y: found.region.y + y } };
+      setSelection(combineDraftSelection(selection, incoming, selectionMode, { x: 0, y: 0, width: current.width, height: current.height }));
+    } catch (e) { fail(e, "魔棒选区未能完成，请缩小范围后重试"); }
+  }
+  function changeFeather(value: number) {
+    if (!Number.isFinite(value)) return;
+    cancelGesture();
+    const next = clamp(value, 0, 100);
+    setFeather(next);
+    setSelection(previous => previous ? { ...previous, feather: next } : null);
+  }
   function paintable(): DraftSurface | null {
     const layer = working.current?.layers.find(l => l.id === selectedId);
     if (!layer || layer.kind !== "raster" || layer.locked || !layer.visible) {
       setError("请先选择可见且未锁定的绘画图层，或点击新建绘画层"); return null;
     }
     return layer;
+  }
+  function paintTarget(layer: DraftSurface): HTMLCanvasElement {
+    return editTarget === "mask" && layer.maskCanvas ? layer.maskCanvas : layer.canvas;
+  }
+  function updateMask(layerId: string, action: "add" | "toggle" | "remove" | "apply") {
+    cancelGesture(); finishText(); finishProperty(); setMaskMenu(null);
+    const current = working.current, layer = current?.layers.find(candidate => candidate.id === layerId);
+    if (!current || layer?.kind !== "raster" || layer.locked || interactionBusy) return;
+    try {
+      let next: DraftSurface;
+      if (action === "add") {
+        if (layer.maskCanvas) return;
+        // Include the prospective mask before allocating its full-sized selection weights.
+        checkDraftBudget({ ...current, layers: current.layers.map(candidate => candidate === layer ? { ...layer, maskCanvas: layer.canvas } : candidate) });
+        const local = draftLayerSelection(layer, selection);
+        const alpha = local ? draftSelectionFeatherMask(local, { x: 0, y: 0, width: layer.canvas.width, height: layer.canvas.height }) : undefined;
+        next = { ...layer, maskCanvas: createDraftLayerMask(current, layer, alpha), maskEnabled: true };
+      } else {
+        if (!layer.maskCanvas) return;
+        if (action === "toggle") next = { ...layer, maskEnabled: layer.maskEnabled === false };
+        else if (action === "apply") next = applyDraftLayerMask(layer);
+        else {
+          const { maskCanvas: _canvas, maskEnabled: _enabled, ...base } = layer;
+          next = base;
+        }
+      }
+      record(current, { ...current, layers: current.layers.map(candidate => candidate === layer ? next : candidate) });
+      if (action === "add") selectLayer(layer.id, "mask");
+      else if (!next.maskCanvas && maskTargetId === layer.id) selectLayer(layer.id);
+    } catch (error) { fail(error, "无法更新图层蒙版"); }
   }
   function onDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (busyRef.current || library.importing || loading || !working.current || gesture.current || event.button !== 0 || typing(event.target)
@@ -309,6 +490,7 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
       event.currentTarget.setPointerCapture(event.pointerId); return;
     }
     if (event.altKey || tool === "eyedropper") { pickColor(p); return; }
+    if (tool === "wand") { wandSelect(p, current); return; }
     if (tool === "text") {
       const hit = draftHit(current, p.x, p.y);
       if (hit?.kind === "text") { startText(hit); return; }
@@ -321,26 +503,55 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
       return;
     }
     let layer: DraftSurface | undefined;
+    let layerHandle: LayerHandle | undefined;
     let kind: Gesture["kind"] = tool === "eraser" ? "brush" : tool as Gesture["kind"];
     if (tool === "move") {
-      const resize = (event.target as HTMLElement).dataset.draftResize !== undefined;
-      layer = resize ? current.layers.find(l => l.id === selectedId) : draftHit(current, p.x, p.y);
-      setSelectedId(layer?.id ?? "");
+      const target = (event.target as Element).closest<HTMLElement>("[data-draft-resize], [data-draft-rotate]");
+      layerHandle = LAYER_HANDLES.find(([name]) => name === target?.dataset.draftResize);
+      layer = target ? current.layers.find(l => l.id === selectedId) : draftHit(current, p.x, p.y);
+      if (layer?.id !== selectedId) selectLayer(layer?.id ?? "");
       if (!layer || layer.locked) return;
-      if (resize) kind = "resize";
+      kind = layerHandle ? "resize" : target?.dataset.draftRotate !== undefined ? "rotate" : "move";
     } else if (["brush", "eraser", "rect", "ellipse", "arrow"].includes(tool)) {
       layer = paintable() ?? undefined; if (!layer) return;
     }
-    const g: Gesture = { id: event.pointerId, start: p, last: p, before: current, layer, kind };
+    const g: Gesture = { id: event.pointerId, start: p, last: p, before: current, layer, kind, layerHandle };
     if (kind === "select" || kind === "lasso") { g.selectionMode = selectionMode; g.selectionBefore = selection; }
     if (kind === "lasso") { g.lassoPoints = [p]; setLassoPreview([p]); }
-    if (kind === "brush" && layer) {
-      g.stroke = new DraftBrushStroke(layer.canvas, { color: foreground.current, size: size * layer.canvas.width / layer.width,
-        hardness, opacity, flow: 1, smoothing, pressure, inertia, erase: tool === "eraser", selection: draftLayerSelection(layer, selection) }, brushPoint(event.nativeEvent, layer));
+    if (layer && (kind === "brush" || kind === "rect" || kind === "ellipse" || kind === "arrow")) {
+      g.target = paintTarget(layer);
+      g.selectionBefore = draftLayerSelection(layer, selection);
+    }
+    if (kind === "brush" && layer && g.target) {
+      g.lastBrushSample = brushPoint(event.nativeEvent, layer);
+      g.stroke = new DraftBrushStroke(g.target, { color: foreground.current, size: size * layer.canvas.width / layer.width,
+        hardness, opacity, flow: 1, smoothing, pressure, inertia, tip, tilt, mask: g.target === layer.maskCanvas,
+        erase: tool === "eraser", selection: g.selectionBefore }, g.lastBrushSample);
       strokeDamage(g);
     }
     gesture.current = g;
     event.currentTarget.setPointerCapture(event.pointerId);
+  }
+  function updateLayerGesture(g: Gesture, p: Point, shift: boolean) {
+    const layer = g.layer;
+    if (!layer) return;
+    const delta = { x: p.x - g.start.x, y: p.y - g.start.y };
+    if (g.kind === "resize" && g.layerHandle) {
+      patchLayer(layer.id, resizeLayerFromHandle(layer, g.layerHandle, delta, shift), false);
+    } else if (g.kind === "rotate") {
+      const cx = layer.x + layer.width / 2, cy = layer.y + layer.height / 2;
+      const oldAngle = Math.atan2(g.last.y - cy, g.last.x - cx), angle = Math.atan2(p.y - cy, p.x - cx);
+      const change = ((angle - oldAngle + 3 * Math.PI) % (2 * Math.PI) - Math.PI) * 180 / Math.PI;
+      const previous = g.rotation ?? layer.rotation ?? 0;
+      g.rotation = previous + change;
+      const rotation = shift ? Math.round(g.rotation / 15) * 15 : g.rotation;
+      const normalized = Math.abs(rotation) > 360 ? rotation % 360 : rotation;
+      if (change || (working.current?.layers.find(candidate => candidate.id === layer.id)?.rotation ?? 0) !== normalized)
+        patchLayer(layer.id, { rotation: normalized }, false);
+    } else if (g.kind === "move") {
+      patchLayer(layer.id, { x: clamp(layer.x + delta.x, -100000, 100000), y: clamp(layer.y + delta.y, -100000, 100000) }, false);
+    }
+    g.last = p;
   }
   function onMove(event: ReactPointerEvent<HTMLDivElement>) {
     viewport.onPointerMove(event);
@@ -355,27 +566,26 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
     if (!gesture.current) { setCursor(library.open ? null : p); return; }
     const g = gesture.current;
     if (event.pointerId !== g.id) return;
+    if (g.kind === "move" || g.kind === "resize" || g.kind === "rotate") {
+      updateLayerGesture(g, p, event.shiftKey);
+      return;
+    }
     g.last = p;
     if (g.kind === "lasso") {
-      const samples = event.nativeEvent.getCoalescedEvents?.();
       let points = g.lassoPoints ?? [g.start];
-      for (const sample of samples?.length ? samples : [event.nativeEvent]) points = appendDraftLassoPoint(points, point(sample));
+      for (const sample of pointerSamples(event.nativeEvent)) points = appendDraftLassoPoint(points, point(sample));
       g.lassoPoints = points; setLassoPreview(points);
     } else if (g.kind === "crop" && g.cropRect && g.cropHandle) {
       setCropRect(resizeDraftCrop(g.cropRect, g.cropHandle, p.x - g.start.x, p.y - g.start.y, cropAspect()));
     } else if (g.stroke && g.layer) {
-      const samples = event.nativeEvent.getCoalescedEvents?.();
-      g.stroke.append((samples?.length ? samples : [event.nativeEvent]).map(sample => brushPoint(sample, g.layer!)));
+      const points: BrushPoint[] = [];
+      for (const sample of pointerSamples(event.nativeEvent)) {
+        const next = brushPoint(sample, g.layer);
+        if (!sameBrushContact(g.lastBrushSample, next) || g.lastBrushSample?.time !== next.time) points.push(next);
+        g.lastBrushSample = next;
+      }
+      g.stroke.append(points);
       strokeDamage(g);
-    } else if ((g.kind === "move" || g.kind === "resize") && g.layer) {
-      const layer = g.layer;
-      let values: Partial<DraftSurface>;
-      if (g.kind === "resize") {
-        const factor = clamp(Math.max((p.x - layer.x) / layer.width, (p.y - layer.y) / layer.height),
-          Math.max(1 / layer.width, 1 / layer.height), Math.min(4096 / layer.width, 4096 / layer.height));
-        values = { width: layer.width * factor, height: layer.height * factor };
-      } else values = { x: clamp(layer.x + p.x - g.start.x, -100000, 100000), y: clamp(layer.y + p.y - g.start.y, -100000, 100000) };
-      patchLayer(layer.id, values, false);
     } else {
       let b = p;
       if (event.shiftKey && (g.kind === "rect" || g.kind === "ellipse")) {
@@ -385,43 +595,90 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
       setRubber({ kind: g.kind, a: g.start, b });
     }
   }
-  function recordPixels(layer: DraftSurface, patches: PixelPatch[]) {
+  function recordPixels(canvas: HTMLCanvasElement, patches: PixelPatch[]) {
     if (!patches.length) return;
     history.current.push({ bytes: patches.reduce((n, p) => n + p.before.byteLength + p.after.byteLength, 0),
-      undo: () => applyPixelPatches(layer.canvas, patches, "before"), redo: () => applyPixelPatches(layer.canvas, patches, "after") });
+      undo: () => applyPixelPatches(canvas, patches, "before"), redo: () => applyPixelPatches(canvas, patches, "after") });
     refresh(undefined, true);
   }
-  function editPixels(layer: DraftSurface, region: DraftRect | null, edit: (context: CanvasRenderingContext2D) => void) {
-    const canvas = layer.canvas, ctx = canvas.getContext("2d")!;
-    const x = clamp(Math.floor(region?.x ?? 0), 0, canvas.width), y = clamp(Math.floor(region?.y ?? 0), 0, canvas.height);
-    const right = clamp(Math.ceil(region ? region.x + region.width : canvas.width), 0, canvas.width);
-    const bottom = clamp(Math.ceil(region ? region.y + region.height : canvas.height), 0, canvas.height);
+  function editPixels(canvas: HTMLCanvasElement, region: DraftRect | null, local: DraftSelection | null,
+    edit: (context: CanvasRenderingContext2D) => void, { clear = false, maskAlpha }: { clear?: boolean; maskAlpha?: number } = {}) {
+    const context = canvas.getContext("2d")!, selectionBounds = local ? draftSelectionFeatherBounds(local) : null;
+    if (selectionBounds && (selectionBounds.width <= 0 || selectionBounds.height <= 0)) return;
+    const x = clamp(Math.floor(Math.max(region?.x ?? 0, selectionBounds?.x ?? 0)), 0, canvas.width);
+    const y = clamp(Math.floor(Math.max(region?.y ?? 0, selectionBounds?.y ?? 0)), 0, canvas.height);
+    const right = clamp(Math.ceil(Math.min(region ? region.x + region.width : canvas.width,
+      selectionBounds ? selectionBounds.x + selectionBounds.width : canvas.width)), 0, canvas.width);
+    const bottom = clamp(Math.ceil(Math.min(region ? region.y + region.height : canvas.height,
+      selectionBounds ? selectionBounds.y + selectionBounds.height : canvas.height)), 0, canvas.height);
     if (right <= x || bottom <= y) return;
-    const width = right - x, height = bottom - y, before = ctx.getImageData(x, y, width, height).data;
-    ctx.save(); ctx.beginPath(); ctx.rect(x, y, width, height); ctx.clip();
-    clipDraftSelection(ctx, draftLayerSelection(layer, selection)); edit(ctx); ctx.restore();
-    recordPixels(layer, [{ x, y, width, height, before, after: ctx.getImageData(x, y, width, height).data }]);
+    const width = right - x, height = bottom - y, bounds = { x, y, width, height };
+    const before = context.getImageData(x, y, width, height).data;
+    let after: Uint8ClampedArray;
+    const feathered = local && (local.feather ?? 0) > 0;
+    if (!feathered && maskAlpha === undefined) {
+      context.save(); context.beginPath(); context.rect(x, y, width, height); context.clip();
+      clipDraftSelection(context, local);
+      if (clear) context.clearRect(x, y, width, height); else edit(context);
+      context.restore();
+      after = context.getImageData(x, y, width, height).data;
+    } else {
+      const scratch = scratchContext(width, height);
+      scratch.save(); scratch.translate(-x, -y);
+      if (!feathered) clipDraftSelection(scratch, local);
+      if (clear) { scratch.fillStyle = "#fff"; scratch.fillRect(x, y, width, height); }
+      else edit(scratch);
+      scratch.restore();
+      const pixels = scratch.getImageData(0, 0, width, height), weights = feathered && local ? draftSelectionFeatherMask(local, bounds) : null;
+      const rgba = pixels.data;
+      if (maskAlpha !== undefined) {
+        for (let i = 0, j = 0; j < rgba.length; i++, j += 4) {
+          const coverage = rgba[j + 3] / 255 * (weights ? weights[i] / 255 : 1), originalAlpha = before[j + 3];
+          const alpha = Math.round(originalAlpha + (maskAlpha - originalAlpha) * coverage);
+          if (alpha !== originalAlpha) {
+            rgba[j] = rgba[j + 1] = rgba[j + 2] = alpha ? 255 : 0;
+            rgba[j + 3] = alpha;
+          } else {
+            rgba[j] = before[j]; rgba[j + 1] = before[j + 1]; rgba[j + 2] = before[j + 2]; rgba[j + 3] = originalAlpha;
+          }
+        }
+        context.putImageData(pixels, x, y);
+        after = rgba;
+      } else {
+        if (weights) for (let i = 0; i < weights.length; i++) rgba[i * 4 + 3] *= weights[i] / 255;
+        scratch.putImageData(pixels, 0, 0);
+        context.save(); context.globalCompositeOperation = clear ? "destination-out" : "source-over";
+        context.drawImage(scratch.canvas, x, y); context.restore();
+        after = context.getImageData(x, y, width, height).data;
+      }
+    }
+    if (after.some((channel, i) => channel !== before[i])) recordPixels(canvas, [{ ...bounds, before, after }]);
   }
   function drawShape(g: Gesture) {
-    if (!g.layer) return;
-    const layer = g.layer, a = localPoint(layer, g.start), b = localPoint(layer, g.last);
-    const width = size * layer.canvas.width / layer.width;
-    const margin = Math.max(width * 5, 12 + width);
-    const region = { x: Math.min(a.x, b.x) - margin, y: Math.min(a.y, b.y) - margin,
-      width: Math.abs(b.x - a.x) + margin * 2, height: Math.abs(b.y - a.y) + margin * 2 };
-    editPixels(layer, region, ctx => {
-      ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.globalAlpha = opacity;
+    if (!g.layer || !g.target) return;
+    const { layer, target, start: a, last: b } = g, mask = target === layer.maskCanvas;
+    // Describe the same document-space shape the preview displays, then paint into backing space.
+    const margin = Math.max(size * 5, 12 + size);
+    const left = Math.min(a.x, b.x) - margin, top = Math.min(a.y, b.y) - margin;
+    const right = Math.max(a.x, b.x) + margin, bottom = Math.max(a.y, b.y) + margin;
+    const corners = [docToLayerPoint(layer, { x: left, y: top }), docToLayerPoint(layer, { x: right, y: top }),
+      docToLayerPoint(layer, { x: right, y: bottom }), docToLayerPoint(layer, { x: left, y: bottom })];
+    const x = Math.min(...corners.map(point => point.x)), y = Math.min(...corners.map(point => point.y));
+    const region = { x, y, width: Math.max(...corners.map(point => point.x)) - x, height: Math.max(...corners.map(point => point.y)) - y };
+    editPixels(target, region, g.selectionBefore ?? null, ctx => {
+      ctx.transform(...draftLayerInverseTransform(layer));
+      ctx.strokeStyle = mask ? "#fff" : foreground.current; ctx.lineWidth = size; ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.globalAlpha = opacity;
       ctx.beginPath();
       if (g.kind === "rect") ctx.rect(a.x, a.y, b.x - a.x, b.y - a.y);
       else if (g.kind === "ellipse") ctx.ellipse((a.x + b.x) / 2, (a.y + b.y) / 2, Math.abs(b.x - a.x) / 2, Math.abs(b.y - a.y) / 2, 0, 0, Math.PI * 2);
       else {
         ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
-        const angle = Math.atan2(b.y - a.y, b.x - a.x), length = Math.max(width * 4, 12);
+        const angle = Math.atan2(b.y - a.y, b.x - a.x), length = Math.max(size * 4, 12);
         ctx.moveTo(b.x + Math.cos(angle - Math.PI * .8) * length, b.y + Math.sin(angle - Math.PI * .8) * length);
         ctx.lineTo(b.x, b.y); ctx.lineTo(b.x + Math.cos(angle + Math.PI * .8) * length, b.y + Math.sin(angle + Math.PI * .8) * length);
       }
       ctx.stroke();
-    });
+    }, { maskAlpha: mask ? maskColourAlpha(foreground.current) : undefined });
   }
   function onUp(event: ReactPointerEvent<HTMLDivElement>) {
     viewport.endPan();
@@ -433,15 +690,20 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
     const g = gesture.current;
     if (!g || g.id !== event.pointerId) return;
     gesture.current = null;
-    if (g.stroke && g.layer) recordPixels(g.layer, g.stroke.finish(brushPoint(event.nativeEvent, g.layer)));
-    else if (g.kind === "move" || g.kind === "resize") {
+    if (g.stroke && g.layer && g.target) {
+      const last = brushPoint(event.nativeEvent, g.layer), previous = g.lastBrushSample;
+      const samePosition = previous && previous.x === last.x && previous.y === last.y;
+      recordPixels(g.target, g.stroke.finish(samePosition && (last.pressure === 0 || sameBrushContact(previous, last)) ? undefined : last));
+    } else if (g.kind === "move" || g.kind === "resize" || g.kind === "rotate") {
+      const end = point(event);
+      if (end.x !== g.last.x || end.y !== g.last.y) updateLayerGesture(g, end, event.shiftKey);
       if (working.current && g.before !== working.current) record(g.before, working.current);
     } else if (g.kind === "crop") {
       if (cropRect) frameCrop(cropRect);
     } else if (g.kind === "lasso" || g.kind === "select") {
       const next = g.kind === "lasso" ? createDraftLasso(appendDraftLassoPoint(g.lassoPoints ?? [g.start], point(event), 0))
         : draftSelection(g.start, point(event), g.before);
-      try { setSelection(combineDraftSelection(g.selectionBefore ?? null, next, g.selectionMode ?? "replace", { x: 0, y: 0, width: g.before.width, height: g.before.height })); }
+      try { setSelection(combineDraftSelection(g.selectionBefore ?? null, next ? { ...next, feather } : null, g.selectionMode ?? "replace", { x: 0, y: 0, width: g.before.width, height: g.before.height })); }
       catch (e) { fail(e); }
     } else if (Math.hypot(g.last.x - g.start.x, g.last.y - g.start.y) > .5) drawShape(g);
     setRubber(null); setLassoPreview(null);
@@ -466,16 +728,23 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
     if (gesture.current) { cancelGesture(); return; }
     finishText(); finishProperty();
     if (tool === "crop") { setCropRect(null); setCropViewBounds(null); setTool("move"); }
-    if (redo ? history.current.redo() : history.current.undo()) { setSelection(null); refresh(undefined, true); }
+    if (redo ? history.current.redo() : history.current.undo()) {
+      const layers = working.current?.layers ?? [];
+      const layer = layers.find(candidate => candidate.id === selectedId);
+      if (!layer) selectLayer(layers[layers.length - 1]?.id ?? "");
+      else if (!layer.maskCanvas) setMaskTargetId("");
+      setSelection(null); refresh(undefined, true);
+    }
   }
   function fillOrClear(clear: boolean) {
     if (busyRef.current) return;
-    cancelGesture();
-    finishText(); const layer = paintable(); if (!layer) return;
-    editPixels(layer, draftLayerSelection(layer, selection), ctx => {
-      if (clear) ctx.clearRect(0, 0, layer.canvas.width, layer.canvas.height);
-      else { ctx.globalAlpha = opacity; ctx.fillStyle = foreground.current; ctx.fillRect(0, 0, layer.canvas.width, layer.canvas.height); }
-    });
+    cancelGesture(); finishText(); finishProperty();
+    const layer = paintable(); if (!layer) return;
+    const canvas = paintTarget(layer), mask = canvas === layer.maskCanvas;
+    editPixels(canvas, null, draftLayerSelection(layer, selection), ctx => {
+      ctx.globalAlpha = opacity; ctx.fillStyle = mask ? "#fff" : foreground.current;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }, { clear, maskAlpha: mask ? clear ? 0 : maskColourAlpha(foreground.current) : undefined });
   }
   function invertSelection() {
     const current = working.current;
@@ -488,12 +757,12 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
     cancelGesture();
     const current = working.current, layer = current?.layers.find(l => l.id === selectedId);
     if (!current || !layer || layer.locked) return;
-    finishText();
-    commit({ ...current, layers: current.layers.filter(l => l.id !== layer.id) }, layer.canvas.width * layer.canvas.height * 4);
-    setSelectedId(current.layers.find(l => l.id !== layer.id)?.id ?? "");
+    finishText(); finishProperty();
+    commit({ ...current, layers: current.layers.filter(l => l.id !== layer.id) });
+    selectLayer(current.layers.find(l => l.id !== layer.id)?.id ?? "");
   }
   function reorder(direction: number) {
-    cancelGesture();
+    cancelGesture(); finishText(); finishProperty();
     const current = working.current; if (!current) return;
     const index = current.layers.findIndex(l => l.id === selectedId), next = index + direction;
     if (index < 0 || next < 0 || next >= current.layers.length || current.layers[index].locked) return;
@@ -511,8 +780,7 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
         finally { URL.revokeObjectURL(url); }
       }
       if (!mounted.current) return;
-      const bytes = next.layers.slice(before.layers.length).reduce((n, l) => n + l.canvas.width * l.canvas.height * 4, 0);
-      record(before, next, bytes); setSelectedId(next.layers[next.layers.length - 1].id);
+      record(before, next); selectLayer(next.layers[next.layers.length - 1].id);
       setSelection(null); chooseTool("move"); preview.current?.focus({ preventScroll: true });
     } catch (e) { if (mounted.current) fail(e, "导入图片失败，请重试"); }
     finally { busyRef.current = false; if (mounted.current) setBusy(false); }
@@ -542,7 +810,7 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
   }
   async function exportPsd() {
     if (!working.current || busyRef.current || library.importing) return;
-    finishText(); cancelGesture();
+    finishText(); finishProperty(); cancelGesture();
     if (cropRect && !applyCrop()) return;
     busyRef.current = true; setBusy(true); setError("");
     try {
@@ -550,7 +818,7 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
       if (!path) return;
       const current = working.current;
       const names = await api.layerExportFontNames(current.layers.flatMap(l => l.text ? [l.text.fontFamily] : []));
-      const bytes = await exportLayerPsd(draftAsLayerDocument(current), names);
+      const bytes = await exportDraftPsd(current, names);
       await api.layerExportPsd(path, exportBytesBase64(bytes)); notifySuccess("PSD 已导出");
     } catch (e) { fail(e, "导出 PSD 失败，请重试"); }
     finally { busyRef.current = false; if (mounted.current) setBusy(false); }
@@ -558,7 +826,7 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
 
   useEffect(() => {
     function key(event: KeyboardEvent) {
-      if (closeConfirm) return;
+      if (closeConfirm || maskMenu) return;
       const command = event.ctrlKey || event.metaKey;
       const saveShortcut = command && event.key.toLowerCase() === "s";
       const select = event.target instanceof Element ? event.target.closest('[role="combobox"]') : null;
@@ -586,10 +854,12 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
       else if (command && event.key.toLowerCase() === "z") undo(event.shiftKey);
       else if (command && event.key.toLowerCase() === "y") undo(true);
       else if (command && event.key.toLowerCase() === "d") { cancelGesture(); setSelection(null); }
-      else if (command && event.key.toLowerCase() === "a" && working.current) { cancelGesture(); setSelection({ x: 0, y: 0, width: working.current.width, height: working.current.height }); }
+      else if (command && event.key.toLowerCase() === "a" && working.current) {
+        cancelGesture(); setSelection({ x: 0, y: 0, width: working.current.width, height: working.current.height, feather });
+      }
       else if (command && event.shiftKey && !event.altKey && event.key.toLowerCase() === "i") { if (!event.repeat) invertSelection(); }
       else if (event.key === "Enter" && tool === "crop") applyCrop();
-      else if (event.key === "Delete" || event.key === "Backspace") { if (selection) fillOrClear(true); else removeLayer(); }
+      else if (event.key === "Delete" || event.key === "Backspace") { if (selection || editTarget === "mask") fillOrClear(true); else removeLayer(); }
       else if (!command && !event.altKey && event.key === "[") setSize(v => stepDraftBrushSize(v, -1));
       else if (!command && !event.altKey && event.key === "]") setSize(v => stepDraftBrushSize(v, 1));
       else if (!command && !event.altKey) {
@@ -610,7 +880,13 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
     x: (doc.width / 2 - cropViewBounds.x - cropViewBounds.width / 2) * effectiveScale,
     y: (doc.height / 2 - cropViewBounds.y - cropViewBounds.height / 2) * effectiveScale,
   } : { x: 0, y: 0 };
-  const selectedBounds = selected && tool === "move" && selected.visible;
+  const layerFrame = selected?.visible && tool === "move" ? selected : undefined;
+  const frameCorners = layerFrame ? [layerFramePoint(layerFrame, 0, 0), layerFramePoint(layerFrame, 1, 0),
+    layerFramePoint(layerFrame, 1, 1), layerFramePoint(layerFrame, 0, 1)] : [];
+  const frameRotation = layerFrame ? layerFramePoint(layerFrame, .5, -25 / (effectiveScale * layerFrame.height)) : null;
+  const frameTop = layerFrame ? layerFramePoint(layerFrame, .5, 0) : null;
+  const isSelectionTool = tool === "select" || tool === "lasso" || tool === "wand";
+  const inlineTransform = selected?.text ? draftLayerTransform(selected).map(value => value * fit).join(",") : "";
   const rubberRect = rubber && doc ? draftSelection(rubber.a, rubber.b, doc) : null;
   return <><ModalShell title="草稿编辑器" className="draft-editor" width="lg" preventClose showCloseButton={false} onClose={requestClose}
     panelProps={{ onKeyDown: event => { if (event.key !== "Tab") event.stopPropagation(); }, onKeyUp: event => event.stopPropagation(), onPaste: event => {
@@ -637,9 +913,31 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
           <button className="draft-primary" disabled={interactionBusy} onClick={applyCrop}><Check size={14} />应用裁剪</button>
           <button className="draft-action" disabled={interactionBusy} onClick={() => chooseTool("move")}>取消裁剪</button>
         </> : <>
-        {(tool === "select" || tool === "lasso") && <><div className="draft-selection-modes" role="group" aria-label="选区模式">
+        {isSelectionTool && <><div className="draft-selection-modes" role="group" aria-label="选区模式">
           {([["replace", "新选区"], ["add", "增选"], ["subtract", "减选"]] as const).map(([mode, label]) => <button key={mode} aria-pressed={selectionMode === mode} disabled={interactionBusy} onClick={() => { cancelGesture(); setSelectionMode(mode); }}>{label}</button>)}
-        </div><button className="draft-action" disabled={interactionBusy || closeConfirm || !selection} title="反选 · ⌘/Ctrl Shift I" onClick={invertSelection}>反选</button></>}
+        </div><button className="draft-action" disabled={interactionBusy || closeConfirm || !selection} title="反选 · ⌘/Ctrl Shift I" onClick={invertSelection}>反选</button>
+          <label>羽化<input aria-label="羽化" type="number" min="0" max="100" value={feather} disabled={interactionBusy} onChange={e => changeFeather(e.currentTarget.valueAsNumber)} />px</label></>}
+        {tool === "wand" && <>
+          <label>容差<input aria-label="容差" type="number" min="0" max="255" value={tolerance} disabled={interactionBusy}
+            onChange={e => { const value = e.currentTarget.valueAsNumber; if (Number.isFinite(value)) setTolerance(clamp(value, 0, 255)); }} /></label>
+          <label className="draft-pressure"><input type="checkbox" checked={wandContiguous} disabled={interactionBusy} onChange={e => setWandContiguous(e.currentTarget.checked)} />连续</label>
+          <label className="draft-pressure"><input type="checkbox" checked={wandAllLayers} disabled={interactionBusy} onChange={e => setWandAllLayers(e.currentTarget.checked)} />对所有图层取样</label>
+        </>}
+        {tool === "move" && selected && <>
+          <label>角度<input aria-label="旋转角度" type="number" min="-360" max="360" step="0.01" disabled={interactionBusy || selected.locked}
+            value={angleDraft ?? Math.round((selected.rotation ?? 0) * 100) / 100} onFocus={beginProperty}
+            onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
+            onBlur={() => { setAngleDraft(null); finishProperty(); }}
+            onChange={event => {
+              beginProperty(); setAngleDraft(event.currentTarget.value);
+              const value = event.currentTarget.valueAsNumber;
+              if (Number.isFinite(value)) patchLayer(selected.id, { rotation: clamp(value, -360, 360) }, false);
+            }} />°</label>
+          <button className="draft-icon" title="水平翻转" aria-label="水平翻转" aria-pressed={selected.flipX ?? false}
+            disabled={interactionBusy || selected.locked} onClick={() => patchLayer(selected.id, { flipX: !selected.flipX })}><FlipHorizontal2 size={16} /></button>
+          <button className="draft-icon" title="垂直翻转" aria-label="垂直翻转" aria-pressed={selected.flipY ?? false}
+            disabled={interactionBusy || selected.locked} onClick={() => patchLayer(selected.id, { flipY: !selected.flipY })}><FlipVertical2 size={16} /></button>
+        </>}
         {selection && <button className="draft-action" disabled={interactionBusy} title="取消选区 · ⌘/Ctrl D" onClick={() => { cancelGesture(); setSelection(null); }}>取消选区</button>}
         <label className="draft-color">颜色<input aria-label="前景颜色" type="color" value={color} onChange={e => setColor(e.target.value)} disabled={interactionBusy} /></label>
         <label>大小<DraftBrushSizeInput key={tool === "eraser" ? "eraser" : "brush"} aria-label={`${tool === "eraser" ? "橡皮" : "画笔"}大小`} value={size} onChange={setSize} disabled={interactionBusy} />px</label>
@@ -647,7 +945,13 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
         <label>不透明度<input aria-label={`${tool === "eraser" ? "橡皮" : "画笔"}不透明度`} type="number" min="1" max="100" value={Math.round(opacity * 100)} disabled={interactionBusy} onChange={e => setOpacity(clamp(Number(e.target.value), 1, 100) / 100)} />%</label>
         <label>平滑<input aria-label={`${tool === "eraser" ? "橡皮" : "画笔"}平滑`} type="range" min="0" max="80" value={smoothing * 100} disabled={interactionBusy} onChange={e => setSmoothing(Number(e.target.value) / 100)} /></label>
         {["brush", "eraser"].includes(tool) && <><label className="draft-pressure" title="数位笔力度控制笔径，鼠标保持设定大小"><input type="checkbox" aria-label="压感" checked={pressure} disabled={interactionBusy} onChange={e => setPressure(e.target.checked)} />压感</label>
-          <label title="拖动时笔迹延后跟随，强度越大越稳定；松笔补齐到末端">惯性<input aria-label={`${tool === "eraser" ? "橡皮" : "画笔"}惯性`} type="range" min="0" max="100" value={inertia * 100} disabled={interactionBusy} onChange={e => setInertia(Number(e.target.value) / 100)} /><output>{Math.round(inertia * 100)}%</output></label></>}
+          <label title="拖动时笔迹延后跟随，强度越大越稳定；松笔补齐到末端">惯性<input aria-label={`${tool === "eraser" ? "橡皮" : "画笔"}惯性`} type="range" min="0" max="100" value={inertia * 100} disabled={interactionBusy} onChange={e => setInertia(Number(e.target.value) / 100)} /><output>{Math.round(inertia * 100)}%</output></label>
+          <label>笔尖<TacticalSelect className="draft-tip-select" aria-label="笔尖" value={tip} disabled={interactionBusy}
+            portalContainer={portalContainer} menuClassName="draft-select-menu" onValueChange={value => setTip(value as DraftBrushTip)}>
+            {(Object.keys(TIP_LABELS) as DraftBrushTip[]).map(value => <option key={value} value={value}>{TIP_LABELS[value]}</option>)}
+          </TacticalSelect></label>
+          <label className="draft-pressure" title="使用数位笔倾斜方向改变笔尖"><input type="checkbox" aria-label="笔尖倾斜" checked={tilt}
+            disabled={interactionBusy} onChange={e => setTilt(e.target.checked)} />倾斜</label></>}
         </>}
         <button className="draft-icon draft-layers-toggle" aria-label="切换图层面板" aria-pressed={showLayers} onClick={() => setShowLayers(v => !v)}><Layers size={18} /></button>
       </div>
@@ -665,15 +969,26 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
               {selection && (!lassoPreview || selectionMode !== "replace") && <SelectionOutline path={selectionPath} zoom={viewport.view.zoom} />}
               {lassoPreview && <SelectionOutline preview lasso path={lassoPreview.map((p, i) => `${i ? "L" : "M"}${p.x},${p.y}`).join(" ")} zoom={viewport.view.zoom} />}
               {rubber && rubber.kind === "arrow" ? <line x1={rubber.a.x} y1={rubber.a.y} x2={rubber.b.x} y2={rubber.b.y} stroke={color} strokeWidth={size} /> : rubberRect && (rubber?.kind === "select" ? <SelectionOutline preview path={draftSelectionSvgPath(rubberRect)} zoom={viewport.view.zoom} /> : rubber?.kind === "ellipse" ? <ellipse cx={rubberRect.x + rubberRect.width / 2} cy={rubberRect.y + rubberRect.height / 2} rx={rubberRect.width / 2} ry={rubberRect.height / 2} fill="none" stroke={color} strokeWidth={size} /> : <rect {...rubberRect} fill="none" stroke={rubber?.kind === "rect" ? color : "#588af8"} strokeWidth={rubber?.kind === "rect" ? size : 1 / effectiveScale} />)}
-              {selectedBounds && <rect data-draft-selected-layer={selected.id} x={selected.x} y={selected.y} width={selected.width} height={selected.height} fill="none" stroke="#588af8" strokeWidth={1.5 / effectiveScale} />}
+              {layerFrame && <polygon data-draft-selected-layer={layerFrame.id} points={frameCorners.map(point => `${point.x},${point.y}`).join(" ")}
+                className="draft-layer-frame" fill="none" strokeWidth={1.5 / effectiveScale} />}
+              {layerFrame && !layerFrame.locked && frameRotation && frameTop && <line className="draft-layer-frame" x1={frameTop.x} y1={frameTop.y}
+                x2={frameRotation.x} y2={frameRotation.y} strokeWidth={1 / effectiveScale} />}
               {brushCursor && cursor && <circle className="draft-brush-cursor" ref={cursorCircle} cx={cursorPosition.current?.x ?? cursor.x} cy={cursorPosition.current?.y ?? cursor.y} r={size / 2} fill="none" stroke="#777" strokeWidth={1 / effectiveScale} />}
             </svg>
             {tool === "crop" && cropRect && <DraftCropOverlay rect={cropRect} width={doc.width} height={doc.height} fit={fit} zoom={viewport.view.zoom} disabled={interactionBusy}
               onNudge={(handle, dx, dy) => { const next = resizeDraftCrop(cropRect, handle, dx, dy, cropAspect()); setCropRect(next); frameCrop(next); }} />}
-            {selectedBounds && !selected.locked && <button data-draft-resize aria-label="等比缩放图层" className="draft-resize" style={{ left: (selected.x + selected.width) * fit, top: (selected.y + selected.height) * fit, transform: `translate(-50%, -50%) scale(${1 / viewport.view.zoom})` }} />}
+            {layerFrame && !layerFrame.locked && LAYER_HANDLES.map(([name, u, v, label, cursor]) => {
+              const handle = layerFramePoint(layerFrame, u, v);
+              return <button key={name} type="button" data-draft-resize={name} aria-label={label} tabIndex={-1}
+                title={u !== .5 && v !== .5 ? "拖动等比缩放 · Shift 自由缩放" : label} disabled={interactionBusy}
+                className="draft-resize" style={{ left: handle.x * fit, top: handle.y * fit, cursor, transform: `translate(-50%, -50%) scale(${1 / viewport.view.zoom})` }} />;
+            })}
+            {layerFrame && !layerFrame.locked && frameRotation && <button type="button" data-draft-rotate aria-label="旋转图层" tabIndex={-1}
+              title="拖动旋转 · Shift 按 15° 吸附" className="draft-layer-rotate" disabled={interactionBusy}
+              style={{ left: frameRotation.x * fit, top: frameRotation.y * fit, transform: `translate(-50%, -50%) scale(${1 / viewport.view.zoom})` }}><RotateCw size={14} /></button>}
             {editingText && selected?.id === editingText && selected.text && <textarea ref={inlineText} className="draft-inline-text" aria-label="画布文字" value={selected.text.content} placeholder="输入文字" maxLength={5000}
-              style={{ left: selected.x * fit, top: selected.y * fit, width: selected.text.boxWidth, height: selected.text.boxHeight,
-                transform: `scale(${selected.width * fit / selected.text.boxWidth}, ${selected.height * fit / selected.text.boxHeight})`, fontFamily: selected.text.fontFamily,
+              style={{ left: 0, top: 0, width: selected.text.boxWidth, height: selected.text.boxHeight,
+                transform: `matrix(${inlineTransform})`, fontFamily: selected.text.fontFamily,
                 fontSize: selected.text.fontSize, fontWeight: selected.text.bold ? 700 : 400, lineHeight: selected.text.lineHeight, letterSpacing: selected.text.letterSpacing, textAlign: selected.text.align, color: "transparent", caretColor: selected.text.color }}
               onPointerDown={event => event.stopPropagation()} onChange={e => patchText({ content: e.target.value })} onBlur={finishText} />}
           </div>
@@ -685,14 +1000,59 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
             <DraftColorPanel color={color} onChange={setColor} disabled={interactionBusy || closeConfirm} />
           </div>
           <div className="draft-sidebar-title"><strong>图层</strong><span>{doc.layers.length} / 32</span></div>
-          <div className="draft-layer-actions"><button aria-label="新建绘画层" title="新建绘画层" disabled={interactionBusy} onClick={() => { try { addLayer(rasterLayer(doc.width, doc.height, `绘画图层 ${doc.layers.length + 1}`)); } catch (e) { fail(e); } }}><Plus size={17} /></button><button aria-label="复制图层" title="复制图层" disabled={interactionBusy || !selected} onClick={() => { cancelGesture(); const source = working.current?.layers.find(layer => layer.id === selectedId); if (source) try { addLayer(duplicateDraftLayer(source)); } catch (e) { fail(e); } }}><Copy size={15} /></button><button aria-label="图层上移" title="图层上移" disabled={interactionBusy || !selected || selected.locked} onClick={() => reorder(1)}><ArrowUp size={16} /></button><button aria-label="图层下移" title="图层下移" disabled={interactionBusy || !selected || selected.locked} onClick={() => reorder(-1)}><ArrowDown size={16} /></button><button aria-label="删除图层" title="删除图层" disabled={interactionBusy || !selected || selected.locked} onClick={removeLayer}><Trash2 size={15} /></button></div>
+          {selected && <fieldset className="draft-layer-composite" disabled={interactionBusy || selected.locked}>
+            <label>混合模式<TacticalSelect aria-label="混合模式" value={selected.blendMode ?? "normal"}
+              portalContainer={portalContainer} menuClassName="draft-select-menu" onValueChange={value => patchLayer(selected.id, { blendMode: value as DraftBlendMode })}>
+              {DRAFT_BLEND_MODES.map(mode => <option key={mode} value={mode}>{BLEND_LABELS[mode]}</option>)}
+            </TacticalSelect></label>
+            <label>不透明度<input aria-label="图层不透明度" type="range" min="0" max="100" value={selected.opacity * 100}
+              onPointerDown={beginProperty} onPointerUp={finishProperty} onFocus={beginProperty} onBlur={finishProperty}
+              onChange={e => { beginProperty(); patchLayer(selected.id, { opacity: Number(e.target.value) / 100 }, false); }} /></label>
+          </fieldset>}
+          <div className="draft-layer-actions">
+            <button aria-label="新建绘画层" title="新建绘画层" disabled={interactionBusy} onClick={() => { try { addLayer(rasterLayer(doc.width, doc.height, `绘画图层 ${doc.layers.length + 1}`)); } catch (e) { fail(e); } }}><Plus size={17} /></button>
+            <button aria-label="复制图层" title="复制图层" disabled={interactionBusy || !selected} onClick={() => {
+              cancelGesture(); finishText(); finishProperty();
+              const current = working.current, source = current?.layers.find(layer => layer.id === selectedId);
+              if (current && source) try { addLayer(duplicateDraftLayer(source, current)); } catch (e) { fail(e); }
+            }}><Copy size={15} /></button>
+            <button aria-label="添加蒙版" title="添加蒙版" disabled={interactionBusy || selected?.kind !== "raster" || selected.locked || !!selected.maskCanvas}
+              onClick={() => updateMask(selectedId, "add")}><Scan size={16} /></button>
+            <button aria-label="图层上移" title="图层上移" disabled={interactionBusy || !selected || selected.locked} onClick={() => reorder(1)}><ArrowUp size={16} /></button>
+            <button aria-label="图层下移" title="图层下移" disabled={interactionBusy || !selected || selected.locked} onClick={() => reorder(-1)}><ArrowDown size={16} /></button>
+            <button aria-label="删除图层" title="删除图层" disabled={interactionBusy || !selected || selected.locked} onClick={removeLayer}><Trash2 size={15} /></button>
+          </div>
           <div className="draft-layer-list">{[...doc.layers].reverse().map(layer => <div className={`draft-layer-row${layer.id === selectedId ? " is-selected" : ""}`} key={layer.id} data-draft-layer={layer.id}>
             <button aria-label={`${layer.visible ? "隐藏" : "显示"} ${layer.name}`} disabled={interactionBusy} onClick={() => patchLayer(layer.id, { visible: !layer.visible })}>{layer.visible ? <Eye size={15} /> : <EyeOff size={15} />}</button>
-            <button className="draft-layer-select" aria-pressed={layer.id === selectedId} disabled={interactionBusy} onClick={() => { finishText(); setSelectedId(layer.id); }} onDoubleClick={() => startText(layer)}><span className="draft-layer-symbol">{layer.kind === "text" ? <Type size={17} /> : <Square size={16} />}</span><span>{layer.name}</span></button>
+            <button className="draft-layer-select" aria-pressed={layer.id === selectedId && editTarget === "layer"} disabled={interactionBusy}
+              onClick={() => { cancelGesture(); finishText(); finishProperty(); selectLayer(layer.id); }} onDoubleClick={() => startText(layer)}>
+              <span className="draft-layer-symbol">{layer.kind === "text" ? <Type size={17} /> : <Square size={16} />}</span><span>{layer.name}</span>
+            </button>
+            {layer.maskCanvas && <>
+              <button className="draft-mask-thumbnail" aria-label={`编辑蒙版 ${layer.name}`} aria-pressed={layer.id === selectedId && editTarget === "mask"}
+                title={layer.maskEnabled === false ? "编辑蒙版（已停用）" : "编辑蒙版"} disabled={interactionBusy || layer.locked}
+                onClick={() => { cancelGesture(); finishText(); finishProperty(); selectLayer(layer.id, "mask"); }}>
+                <MaskThumbnail mask={layer.maskCanvas} revision={revision.current} />
+                {layer.maskEnabled === false && <span className="draft-mask-status"><X size={16} /></span>}
+              </button>
+              <button className="draft-mask-actions" aria-label={`蒙版操作 ${layer.name}`} title="蒙版操作" aria-haspopup="menu"
+                aria-expanded={maskMenu?.layerId === layer.id} disabled={interactionBusy || layer.locked}
+                onClick={event => {
+                  const anchor = event.currentTarget;
+                  cancelGesture(); finishText(); finishProperty();
+                  setMaskMenu(previous => previous?.layerId === layer.id ? null : { layerId: layer.id, anchor });
+                }}><Ellipsis size={15} /></button>
+            </>}
             <button aria-label={`${layer.locked ? "解锁" : "锁定"} ${layer.name}`} disabled={interactionBusy} onClick={() => patchLayer(layer.id, { locked: !layer.locked })}>{layer.locked ? <Lock size={14} /> : <Unlock size={14} />}</button>
           </div>)}</div>
+          {maskMenu && maskMenuLayer?.maskCanvas && <ContextMenu anchor={maskMenu.anchor} className="draft-select-menu" label="蒙版操作" onClose={() => setMaskMenu(null)}>
+            <button type="button" role="menuitem" className="app-context-item" onClick={() => updateMask(maskMenu.layerId, "toggle")}>
+              {maskMenuLayer.maskEnabled === false ? "启用蒙版" : "停用蒙版"}
+            </button>
+            <button type="button" role="menuitem" className="app-context-item" onClick={() => updateMask(maskMenu.layerId, "apply")}>应用蒙版</button>
+            <button type="button" role="menuitem" className="app-context-item is-danger" onClick={() => updateMask(maskMenu.layerId, "remove")}>删除蒙版</button>
+          </ContextMenu>}
           {selected && <fieldset className="draft-properties" disabled={interactionBusy || selected.locked}><label>名称<input aria-label="图层名称" maxLength={200} value={selected.name} onFocus={beginProperty} onBlur={finishProperty} onChange={e => { beginProperty(); patchLayer(selected.id, { name: e.target.value }, false); }} /></label>
-            <label>图层不透明度<input aria-label="图层不透明度" type="range" min="0" max="100" value={selected.opacity * 100} onPointerDown={beginProperty} onPointerUp={finishProperty} onFocus={beginProperty} onBlur={finishProperty} onChange={e => { beginProperty(); patchLayer(selected.id, { opacity: Number(e.target.value) / 100 }, false); }} /></label>
             <div className="draft-fields">{property("位置 X", selected.x, -100000, 100000, x => patchLayer(selected.id, { x }, false))}{property("位置 Y", selected.y, -100000, 100000, y => patchLayer(selected.id, { y }, false))}
               {property("图层宽度", selected.width, 1, Math.min(4096, 4096 * selected.width / selected.height), width => patchLayer(selected.id, { width, height: selected.height * width / selected.width }, false))}{property("图层高度", selected.height, 1, Math.min(4096, 4096 * selected.height / selected.width), height => patchLayer(selected.id, { height, width: selected.width * height / selected.height }, false))}</div>
             {selected.text && <div className="draft-text-properties"><button className="draft-action" onClick={() => startText(selected)}>编辑画布文字</button>
@@ -711,7 +1071,7 @@ function DraftEditorPanel({ request }: { request: DraftEditorRequest }) {
           </fieldset>}
         </aside>}
       </div>
-      <div className="draft-status"><span>{doc.width} × {doc.height} px</span><span><Hand size={13} />{tool === "crop" ? "拖动边框裁剪或扩展 · Enter 确认 · Esc 取消" : tool === "select" || tool === "lasso" ? `${tool === "lasso" ? "拖动圈出范围 · 松手闭合" : "拖动框选范围"} · Delete 清除像素 · Esc 取消` : "空格拖动 · Alt 取色 · [ ] 调整笔径"}</span><span>撤销占用 {(history.current.bytes / 1024 / 1024).toFixed(1)} MB</span></div>
+      <div className="draft-status"><span>{doc.width} × {doc.height} px</span><span><Hand size={13} />{tool === "crop" ? "拖动边框裁剪或扩展 · Enter 确认 · Esc 取消" : isSelectionTool ? `${tool === "wand" ? "单击选取相近颜色" : tool === "lasso" ? "拖动圈出范围 · 松手闭合" : "拖动框选范围"} · Delete 清除像素 · Esc 取消` : "空格拖动 · Alt 取色 · [ ] 调整笔径"}</span><span>撤销占用 {(history.current.bytes / 1024 / 1024).toFixed(1)} MB</span></div>
     </>}
     {library.panel}
     <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" multiple hidden onChange={e => { void importFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }} />

@@ -21,7 +21,7 @@ try {
     const d = await import("/src/lib/draftDocument.ts");
     const { DraftBrushStroke, applyPixelPatches } = await import("/src/lib/draftBrush.ts");
     const { DraftHistory } = await import("/src/lib/draftHistory.ts");
-    const { exportLayerPsd } = await import("/src/lib/layerExport.ts");
+    const { exportLayerPsd, exportDraftPsd, exportBytesBase64 } = await import("/src/lib/layerExport.ts");
     const { decodeLayerImage } = await import("/src/lib/layerDocument.ts");
     const expect = (condition, message) => { if (!condition) throw new Error(message); };
     const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -214,12 +214,101 @@ try {
     history.undo(); expect(samePixels(data(current.layers[0].canvas), afterPixels), "repeated undo deletion still exposes correct painted Canvas");
     checks.push("interleaved pixel/metadata/deletion history restores shared-Canvas snapshots in both directions");
 
+    // The signed axes use backing pixels even when display dimensions are nonuniform.
+    const oriented = { ...d.rasterLayer(4, 2, "变换绘画"), x: 12, y: 10, width: 8, height: 6, rotation: 90, flipX: true };
+    const orientedInk = oriented.canvas.getContext("2d");
+    orientedInk.fillStyle = "#f32738"; orientedInk.fillRect(0, 0, 2, 2);
+    orientedInk.fillStyle = "#284bc7"; orientedInk.fillRect(2, 0, 2, 2);
+    const orientedDoc = { ...empty, layers: [oriented] };
+    const mappedPoint = d.layerToDocPoint(oriented, { x: .5, y: .5 });
+    expect(equal(mappedPoint, { x: 17.5, y: 16 }), "rotation and horizontal flip use the same nonuniform local map");
+    expect(equal(d.docToLayerPoint(oriented, mappedPoint), { x: .5, y: .5 }), "inverse rotation recovers the backing point");
+    const angled = { ...oriented, rotation: -37, flipY: true };
+    const rec = d.docToLayerPoint(angled, d.layerToDocPoint(angled, { x: 1.125, y: .375 }));
+    expect(Math.abs(rec.x - 1.125) < 1e-10 && Math.abs(rec.y - .375) < 1e-10, "noncardinal flipped geometry round-trips");
+    expect(equal(pixel(paint(orientedDoc), 17, 16), [243, 39, 56, 255]) && d.draftHit(orientedDoc, 17.5, 16.5) === oriented
+      && d.draftHit(orientedDoc, 12.5, 11.5) === undefined, "transformed painting and hit-testing agree outside the original bounds");
+    const offsetCrop = d.cropDraftDocument(orientedDoc, { x: 2, y: 3, width: 66, height: 49 });
+    expect(offsetCrop.layers[0].canvas === oriented.canvas && offsetCrop.layers[0].rotation === 90 && offsetCrop.layers[0].flipX
+      && equal(pixel(paint(offsetCrop), 15, 13), pixel(paint(orientedDoc), 17, 16)), "crop shifts the origin without resampling a rotated/flipped layer");
+    checks.push("nonuniform transform, inverse hit, transformed raster pixels and non-destructive crop");
+
+    const maskWork = d.newDraftDocument(8, 8, true);
+    const maskLayer = maskWork.layers[0];
+    maskLayer.name = "启用蒙版";
+    const maskInk = maskLayer.canvas.getContext("2d");
+    maskInk.fillStyle = "#b42f24"; maskInk.fillRect(0, 0, 8, 8);
+    const cover = new Uint8Array(64).fill(255);
+    cover[0] = 0; cover[1] = 128;
+    maskLayer.maskCanvas = d.createDraftLayerMask(maskWork, maskLayer, cover);
+    const enabled = paint(maskWork);
+    expect(pixel(enabled, 0, 0)[3] === 0 && pixel(enabled, 1, 0)[3] === 128 && pixel(enabled, 2, 0)[3] === 255,
+      "mask weights modulate the original alpha");
+    expect(d.draftHit(maskWork, .5, .5) === undefined && d.draftHit(maskWork, 1.5, .5) === maskLayer,
+      "hit testing respects the active mask");
+    const disabled = { ...maskLayer, x: 8, name: "停用蒙版", maskEnabled: false };
+    expect(pixel(paint({ ...maskWork, layers: [{ ...disabled, x: 0 }] }), 0, 0)[3] === 255, "disabled mask leaves the source visible");
+    const duplicateMask = d.duplicateDraftLayer(maskLayer);
+    duplicateMask.maskCanvas.getContext("2d").clearRect(2, 0, 1, 1);
+    expect(pixel(maskLayer.maskCanvas, 2, 0)[3] === 255 && pixel(duplicateMask.maskCanvas, 2, 0)[3] === 0, "mask duplication has independent pixels");
+    const baked = d.applyDraftLayerMask(maskLayer);
+    expect(!baked.maskCanvas && samePixels(data(baked.canvas), data(enabled)) && pixel(maskLayer.canvas, 0, 0)[3] === 255, "apply mask preserves the prior layer for undo");
+    const restoredMask = await d.openDraftDocument(d.serializeDraft(maskWork));
+    expect(samePixels(data(paint(restoredMask)), data(enabled)) && restoredMask.layers[0].maskCanvas !== maskLayer.maskCanvas, "PNG alpha and default mask visibility survive reopen");
+    const expandedMask = d.cropDraftDocument(maskWork, { x: -2, y: -1, width: 10, height: 9 }).layers[0];
+    expect(expandedMask.maskCanvas.width === 10 && pixel(expandedMask.maskCanvas, 0, 0)[3] === 255 && pixel(expandedMask.maskCanvas, 2, 1)[3] === 0, "extension retains mask coverage and exposes new pixels");
+    const tooManyMaskPixels = { ...large, maskCanvas: large.canvas, maskEnabled: false };
+    expect(throws(() => d.checkDraftBudget({ ...empty, layers: [tooManyMaskPixels, large, large] })), "hidden mask pixels still count toward the budget");
+    expect(throws(() => d.checkDraftBudget({ ...maskWork, layers: [{ ...maskLayer, maskCanvas: d.draftCanvas(7, 8) }] })), "mask dimensions must match the raster backing");
+    checks.push("mask alpha, toggle, duplicate, apply, saved PNG, crop extension and backing budgets");
+
+    const damageBase = { ...oriented, maskCanvas: d.createDraftLayerMask(orientedDoc, oriented) };
+    const damageDoc = { ...orientedDoc, layers: [damageBase] };
+    const partial = paint(damageDoc);
+    damageBase.maskCanvas.getContext("2d").clearRect(0, 1, 1, 1);
+    d.paintDraft(partial, damageDoc, d.draftLayerDamageBounds(damageBase, { x: 0, y: 1, width: 1, height: 1 }));
+    expect(samePixels(data(partial), data(paint(damageDoc))), "partial repaint of a transformed mask agrees with a full repaint");
+    checks.push("inverse-mapped partial compositor damage");
+
+    const blendBase = d.rasterLayer(8, 1, "混合底色");
+    const backdrop = blendBase.canvas.getContext("2d");
+    backdrop.fillStyle = "#404040"; backdrop.fillRect(0, 0, 8, 1);
+    const blends = d.DRAFT_BLEND_MODES.map((mode, i) => {
+      const layer = { ...d.rasterLayer(1, 1, mode), x: i, blendMode: mode };
+      const ctx = layer.canvas.getContext("2d");
+      ctx.fillStyle = "#c0c0c0"; ctx.fillRect(0, 0, 1, 1);
+      return layer;
+    });
+    const blendDoc = { ...empty, width: 32, height: 24, layers: [blendBase, ...blends] };
+    const blendPixels = paint(blendDoc);
+    const expectedBlend = [192, 48, 208, 96, 64, 192, 96, 161];
+    for (const [i, expected] of expectedBlend.entries()) {
+      const [r, g, b, a] = pixel(blendPixels, i, 0);
+      expect([r, g, b].every(value => Math.abs(value - expected) <= 2) && a === 255, blends[i].blendMode + " has correct blend pixels");
+    }
+    const transformedMask = { ...maskLayer, name: "仿射蒙版", x: 22.125, y: 12.5, width: 8.2, height: 6.7, rotation: -29, flipY: true };
+    const transformedInk = transformedMask.canvas.getContext("2d");
+    transformedInk.fillStyle = "#1f93de"; transformedInk.fillRect(4, 0, 4, 8);
+    const transformedAlpha = transformedMask.maskCanvas.getContext("2d");
+    transformedAlpha.clearRect(3, 0, 2, 5);
+    transformedAlpha.fillStyle = "rgba(0,0,0,.4)"; transformedAlpha.fillRect(3, 0, 2, 5);
+    const { x: bx, y: by, width: bw, height: bh } = d.draftLayerDocumentBounds(transformedMask);
+    const left = Math.floor(bx), top = Math.floor(by);
+    const transformedPixels = paint({ ...orientedDoc, width: Math.ceil(bx + bw) - left, height: Math.ceil(by + bh) - top,
+      layers: [{ ...transformedMask, x: transformedMask.x - left, y: transformedMask.y - top }] });
+    const flippedText = { ...label, x: -2, y: 6, width: 32, height: 24, rotation: 90, flipY: true, visible: false };
+    const phase1 = { ...blendDoc, layers: [...blendDoc.layers, oriented,
+      { ...maskLayer, x: -1, y: 3 }, { ...disabled, y: 3 }, flippedText, transformedMask] };
+    const phase1Bytes = await exportDraftPsd(phase1, { Arial: "ArialMT" });
+    checks.push("eight Canvas blend modes and draft PSD encoding");
+
     const psdDoc = { ...doc, layers: [...doc.layers, { ...label, x: -2, y: 1, width: 32, height: 24 }, { ...imported, id: "hidden-synthetic", visible: false }] };
     const adapted = d.draftAsLayerDocument(psdDoc);
     expect(adapted.layers.every(layer => layer.dataUrl.startsWith("data:image/png;base64,")), "PSD adapter gives every layer a pixel preview");
     const psdBytes = await exportLayerPsd(adapted, { Arial: "ArialMT" });
-    let binary = ""; for (let i = 0; i < psdBytes.length; i += 32768) binary += String.fromCharCode(...psdBytes.subarray(i, i + 32768));
-    return { checks, psd: btoa(binary), expectedComposite: [...data(paint(psdDoc))] };
+    return { checks, psd: exportBytesBase64(psdBytes), expectedComposite: [...data(paint(psdDoc))],
+      phase1Psd: exportBytesBase64(phase1Bytes), phase1Composite: [...data(paint(phase1))], transform: d.draftLayerTransform(flippedText),
+      transformedMaskPixels: [...data(transformedPixels)], transformedMaskBounds: [left, top, transformedPixels.width, transformedPixels.height] };
   });
   const bytes = Buffer.from(result.psd, "base64"), psd = readPsd(bytes, { useImageData: true });
   assert.equal(psd.width, 64); assert.equal(psd.height, 48);
@@ -235,6 +324,25 @@ try {
   // Canvas pixels can differ by one 8-bit color value at antialiased text edges.
   assert.ok(psd.imageData.data.every((value, i) => Math.abs(value - result.expectedComposite[i]) <= (i % 4 === 3 ? 0 : 1)),
     "PSD flattened preview matches draft pixels within one RGB rounding value and exact alpha");
+  const phase1 = readPsd(Buffer.from(result.phase1Psd, "base64"), { useImageData: true });
+  assert.deepEqual(phase1.children.slice(1, 9).map(layer => layer.blendMode),
+    ["normal", "multiply", "screen", "overlay", "darken", "lighten", "soft light", "hard light"]);
+  const [oriented, maskOn, maskOff, transformedText, transformedMask] = phase1.children.slice(9);
+  assert.deepEqual([oriented.left, oriented.top, oriented.right, oriented.bottom], [13, 9, 19, 17]);
+  const localPixel = 4 * (7 * oriented.imageData.width + 4);
+  assert.deepEqual(Array.from(oriented.imageData.data.slice(localPixel, localPixel + 4)), [243, 39, 56, 255]);
+  assert.deepEqual([maskOn.left, maskOn.top, maskOn.right, maskOn.bottom], [-1, 3, 7, 11]);
+  assert.deepEqual([0, 1, 2].map(i => maskOn.imageData.data[i * 4 + 3]), [0, 128, 255]);
+  assert.deepEqual([0, 1, 2].map(i => maskOff.imageData.data[i * 4 + 3]), [255, 255, 255]);
+  assert.deepEqual(transformedText.text.transform.map(n => n + 0), result.transform.map(n => n + 0));
+  assert.deepEqual([transformedMask.left, transformedMask.top, transformedMask.imageData.width, transformedMask.imageData.height], result.transformedMaskBounds);
+  assert.deepEqual(Array.from(transformedMask.imageData.data), result.transformedMaskPixels, "PSD bakes a fractional rotated mask with exact layer pixels");
+  // ag-psd round-trips merged RGB through an 8-bit white matte. Alpha remains exact;
+  // evaluate RGB error in premultiplied units where near-transparent quantization is visible.
+  assert.ok(phase1.imageData.data.every((value, i) => {
+    const delta = Math.abs(value - result.phase1Composite[i]);
+    return i % 4 === 3 ? delta === 0 : delta * result.phase1Composite[i - i % 4 + 3] / 255 <= 2;
+  }), "merged PSD preserves alpha and visible color within two premultiplied units");
   assert.deepEqual(errors, []);
   await mkdir(".tmp/draft-document", { recursive: true });
   await writeFile(".tmp/draft-document/synthetic.psd", bytes);
