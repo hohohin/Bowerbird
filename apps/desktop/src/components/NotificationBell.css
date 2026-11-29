@@ -2,7 +2,7 @@
 .notification-bell-button:hover,.notification-bell-button[aria-expanded="true"] { color:var(--bb-blue); }
 .notification-bell-button > i { position:absolute; right:4px; top:4px; width:4px; height:4px; background:var(--bb-blue); }
 .notification-bell-button:focus-visible { outline:1px solid var(--bb-blue); outline-offset:2px; }
-.notification-bell-panel { z-index:150; color:var(--bb-ink); background:var(--bb-surface); border:1px solid var(--bb-line); box-shadow:4px 4px 0 rgb(var(--bb-bg-rgb) / .7); font-size:12px; transform-origin:top right; animation:notification-bell-open 180ms ease-out; }
+.notification-bell-panel { z-index:var(--z-popover, 60); color:var(--bb-ink); background:var(--bb-surface); border:1px solid var(--bb-line); box-shadow:4px 4px 0 rgb(var(--bb-bg-rgb) / .7); font-size:12px; transform-origin:top right; animation:notification-bell-open 180ms ease-out; }
 .notification-bell-panel.is-latest { animation:notification-bell-insert 420ms cubic-bezier(.2,.75,.25,1) both; }
 .notification-bell-panel.is-latest::after {
   content:""; position:absolute; inset:0; pointer-events:none; opacity:0;

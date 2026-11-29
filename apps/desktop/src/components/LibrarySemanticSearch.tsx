@@ -11,6 +11,7 @@ const PAGE_SIZE = 60;
 const MAX_RESULTS = 240;
 const MAX_QUERY_LENGTH = 512;
 const EXPIRED = "索引或素材范围已有变化，请重新搜索。";
+const MODAL_SELECTOR = ':is([role="dialog"], [role="alertdialog"])[aria-modal="true"], dialog:modal';
 
 export function useLibrarySemanticSearch({ paneId, filter, enabled, revision, onResults }: {
   paneId: string; filter: CatalogFilter; enabled: boolean; revision: number; onResults: () => void;
@@ -166,6 +167,26 @@ export function LibrarySemanticSearch({ scopeLabel, search, owner }: {
   const closeRef = useRef(close);
   closeRef.current = close;
   const ownsSearch = !!result?.session || !!result?.pending || !!result?.error;
+  useLayoutEffect(() => {
+    if (!open) return;
+    const dismissForOverlay = () => {
+      if (!document.fullscreenElement && !Array.from(document.querySelectorAll(MODAL_SELECTOR)).some(dialog =>
+        !dialog.contains(trigger.current) && !dialog.closest('[hidden], [aria-hidden="true"]') && dialog.getClientRects().length,
+      )) return;
+      composing.current = false;
+      setOpen(false);
+    };
+    const observer = new MutationObserver(dismissForOverlay);
+    observer.observe(document.body, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ["role", "aria-modal", "aria-hidden", "open", "hidden"],
+    });
+    document.addEventListener("fullscreenchange", dismissForOverlay);
+    dismissForOverlay();
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("fullscreenchange", dismissForOverlay);
+    };
+  }, [open]);
   useLayoutEffect(() => {
     if (!open && !ownsSearch) return;
     const entry = trigger.current;

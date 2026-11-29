@@ -1,4 +1,4 @@
-.layer-editor.app-modal-backdrop { z-index: 90; }
+.layer-editor.app-modal-backdrop { z-index: var(--z-fullscreen, 90); }
 .layer-editor .app-modal[data-width="lg"] { width: min(1440px, 96vw); max-width: 96vw; max-height: 94vh; height: min(920px, 94vh); }
 .layer-editor .app-modal-body { flex: 1; min-height: 0; padding: 0; overflow: hidden; }
 .layer-editor .app-modal-body::before { display: none; }
@@ -42,8 +42,7 @@
 .layer-object canvas { pointer-events: none; }
 .layer-inline-text { position: absolute; inset: 0; transform-origin: top left; display: block; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 0; outline: 0; background: transparent; resize: none; overflow: hidden; white-space: pre-wrap; word-break: break-all; user-select: text; cursor: text; }
 .layer-inline-text::placeholder { color: #777; opacity: .7; }
-.layer-convert-confirm.app-modal-backdrop { z-index: 91; }
-.layer-select-menu.tactical-select-menu { z-index: 92; }
+.layer-convert-confirm.app-modal-backdrop { z-index: calc(var(--z-fullscreen, 90) + 1); }
 .layer-convert-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid var(--bb-line); }
 .layer-convert-tabs button { padding: 12px 8px; border-bottom: 2px solid transparent; font-size: 13px; font-weight: 500; color: var(--bb-ink-soft); }
 .layer-convert-tabs button[aria-selected=true] { border-bottom-color: currentColor; color: var(--bb-ink); }

@@ -11,7 +11,7 @@
 .model-source-badge { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 18px; height: 18px; border-radius: 50%; background: var(--model-source-color, var(--bb-muted)); color: var(--bb-surface); }
 .model-source-badge svg { flex-shrink: 0; }
 .model-select-trigger > svg { flex-shrink: 0; color: var(--bb-muted); }
-.model-select-menu { z-index: 1000; max-width: none; padding: 0; border-radius: 14px; overflow: hidden; }
+.model-select-menu { z-index: var(--z-floating-menu, 1600); max-width: none; padding: 0; border-radius: 14px; overflow: hidden; }
 .model-select-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .model-select-column { min-width: 0; padding: 0 10px 12px; }
 .model-select-trigger[data-source="cloud"], .model-select-column[data-source="cloud"] { --model-source-color: var(--bb-blue); --model-selected: rgb(var(--bb-blue-rgb) / 10%); }

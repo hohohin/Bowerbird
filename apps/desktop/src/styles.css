@@ -4,6 +4,13 @@
 
 :root {
   color-scheme: dark;
+  --z-popover: 60;
+  --z-modal: 80;
+  --z-fullscreen: 90;
+  --z-floating-menu: 1600;
+  --z-toast: 2000;
+  --z-window-titlebar: 10000;
+  --window-titlebar-height: 36px;
   --bb-bg-rgb: 25 31 33;
   --bb-surface-rgb: 35 41 44;
   --bb-surface-2-rgb: 29 34 36;
@@ -260,10 +267,10 @@ html[data-theme="light"] [role="button"]:focus-visible {
 
 .app-window-titlebar {
   position: relative;
-  z-index: 10000;
+  z-index: var(--z-window-titlebar, 10000);
   display: flex;
-  flex: 0 0 36px;
-  height: 36px;
+  flex: 0 0 var(--window-titlebar-height);
+  height: var(--window-titlebar-height);
   padding: 3px 6px 3px 16px;
   background: var(--bb-bg);
   color: var(--bb-muted);
@@ -1599,7 +1606,7 @@ html .generation-mode-button:focus-visible {
   position: fixed;
   top: 86px;
   right: 18px;
-  z-index: 2000;
+  z-index: var(--z-toast, 2000);
   display: flex;
   width: min(360px, calc(100vw - 36px));
   flex-direction: column;
@@ -1639,7 +1646,7 @@ html .generation-mode-button:focus-visible {
 .app-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: var(--z-modal, 80);
   display: grid;
   place-items: center;
   padding: 20px;
@@ -2267,7 +2274,7 @@ html[data-theme="light"] .settings-card [role="radio"][aria-checked="true"] {
 .asset-context-menu.is-multi { width: 248px; }
 .context-menu-surface {
   position: fixed;
-  z-index: 60;
+  z-index: var(--z-floating-menu, 1600);
   display: flex;
   flex-direction: column;
   width: 232px;
@@ -2285,7 +2292,7 @@ html[data-theme="light"] .settings-card [role="radio"][aria-checked="true"] {
 .context-menu-surface .app-context-item:not(:has(> svg)):not(:has(> .app-status-dot)) { padding-left: 30px; }
 .context-menu-chevron { margin-left: auto; }
 .context-menu-reason { display: block; font-size: 11px; line-height: 1.5; }
-.context-submenu { width: 248px; z-index: 61; }
+.context-submenu { width: 248px; z-index: calc(var(--z-floating-menu, 1600) + 1); }
 @media (max-width: 500px) { .context-menu-surface.asset-context-menu { width: 248px; } }
 .app-context-item.is-danger { color: var(--bb-danger); }
 .app-context-item.is-danger:hover:not(:disabled),

@@ -51,7 +51,11 @@ export function LibraryFloatingControls({ children, controlsRef }: { children: R
   }, [compact, open, controls]);
   useEffect(() => {
     if (!compact || !open) return;
-    const dismiss = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };
+    const dismiss = (event: PointerEvent) => {
+      if (root.current?.contains(event.target as Node)) return;
+      if (event.target instanceof Element && event.target.closest('.library-semantic-panel, [role="listbox"], [role="menu"]')) return;
+      setOpen(false);
+    };
     document.addEventListener("pointerdown", dismiss);
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [compact, open]);

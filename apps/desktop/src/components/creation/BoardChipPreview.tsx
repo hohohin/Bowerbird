@@ -29,13 +29,13 @@ export function BoardChipPreview({
   clickToFocus = true,
   extraAssets,
   knownAssets,
-  zIndex,
+  zIndex = "var(--z-floating-menu, 1600)",
 }: {
   hostRef: RefObject<HTMLDivElement>;
   clickToFocus?: boolean;
   extraAssets?: Asset[];
   knownAssets?: ReadonlyMap<string, Asset>;
-  zIndex?: number;
+  zIndex?: number | string;
 }) {
   const assets = useStore((s) => knownAssets ? EMPTY_ASSETS : s.assets);
   const promptedAssets = useStore((s) => knownAssets ? EMPTY_ASSETS : s.promptedAssets);
@@ -150,7 +150,7 @@ export function BoardChipPreview({
           src={src} videoPath={asset.store_path}
           alt=""
           draggable={false}
-          className="pointer-events-none fixed z-30 rounded-md border border-edge bg-panel object-contain shadow-xl"
+          className="pointer-events-none fixed rounded-md border border-edge bg-panel object-contain shadow-xl"
           style={{ left, top, width: w, height: h, zIndex }}
         />,
         document.body
@@ -171,7 +171,7 @@ export function BoardChipPreview({
     top = Math.max(pad, top);
     kwPortal = createPortal(
       <div
-        className="pointer-events-none fixed z-40 max-h-72 w-80 overflow-auto whitespace-pre-wrap rounded-md border border-edge bg-panel p-2 text-xs leading-5 text-ink shadow-xl"
+        className="pointer-events-none fixed max-h-72 w-80 overflow-auto whitespace-pre-wrap rounded-md border border-edge bg-panel p-2 text-xs leading-5 text-ink shadow-xl"
         style={{ left, top, zIndex }}
       >
         {hover.body}

@@ -4,7 +4,7 @@
 
 .library-semantic-panel {
   position:fixed;
-  z-index:5000;
+  z-index:var(--z-popover, 60);
   max-height:calc(100dvh - 24px);
   overflow:auto;
   color:var(--bb-ink);
@@ -31,6 +31,9 @@
 .library-semantic-form input::placeholder { color:var(--bb-ink-soft); }
 .library-semantic-status { display:grid; justify-items:start; gap:6px; padding-top:8px; }
 .library-semantic-status p { margin:0; color:var(--bb-ink-soft); }
+.library-semantic-status[role="alert"],
+.library-semantic-status [role="alert"],
+.library-semantic-status[role="alert"] p { color:var(--bb-danger-strong); }
 .library-semantic-status progress { width:100%; height:4px; appearance:none; accent-color:var(--bb-blue); }
 .library-semantic-status progress::-webkit-progress-bar { background:var(--bb-line); }
 .library-semantic-status progress::-webkit-progress-value { background:var(--bb-blue); }

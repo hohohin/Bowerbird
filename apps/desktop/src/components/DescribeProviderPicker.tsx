@@ -1,11 +1,12 @@
 import { userErrorMessage } from "../lib/userError";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Cloud, Laptop2 } from "lucide-react";
 import { useStore } from "../store";
 import { canUseByo } from "../lib/entitlement";
 
 const PANEL_WIDTH = 240;
+const DIALOGS = '[role="dialog"], [role="alertdialog"], dialog[open]';
 
 /**
  * 反推引擎选择浮层（全局单例，store.describePicker 驱动）。
@@ -24,6 +25,8 @@ export function DescribeProviderPicker() {
   const codexHealth = useStore((s) => s.codexHealth);
   const cloudAuth = useStore((s) => s.cloudAuth);
   const cloudEntitlement = useStore((s) => s.cloudEntitlement);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const open = !!picker;
 
   const cloudAvailable = cloudAuth?.cloud_available ?? false;
   const cloudBalance = cloudEntitlement
@@ -32,15 +35,21 @@ export function DescribeProviderPicker() {
   const byoAllowed = canUseByo(cloudEntitlement);
 
   useEffect(() => {
-    if (!picker) return;
+    const panel = panelRef.current;
+    if (!open || !panel) return;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const openDialogs = new Set(Array.from(document.querySelectorAll(DIALOGS)).filter(dialog => dialog.getClientRects().length));
     function onKey(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         closeDescribePicker();
         return;
       }
       if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
       const buttons = Array.from(
-        document.querySelectorAll<HTMLButtonElement>("#describe-provider-picker button:not(:disabled)")
+        panel?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []
       );
       if (buttons.length === 0) return;
       e.preventDefault();
@@ -49,20 +58,26 @@ export function DescribeProviderPicker() {
       buttons[(current + offset + buttons.length) % buttons.length].focus();
     }
     function onDown(e: MouseEvent) {
-      const panel = document.getElementById("describe-provider-picker");
       if (panel?.contains(e.target as Node)) return;
       closeDescribePicker();
     }
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     window.addEventListener("mousedown", onDown);
-    window.requestAnimationFrame(() => {
-      document.querySelector<HTMLButtonElement>("#describe-provider-picker button:not(:disabled)")?.focus();
+    const frame = window.requestAnimationFrame(() => {
+      (panel.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? panel).focus({ preventScroll: true });
     });
     return () => {
-      window.removeEventListener("keydown", onKey);
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("mousedown", onDown);
+      const active = document.activeElement;
+      if (!previous?.isConnected || (active !== document.body && !panel.contains(active))) return;
+      // A dialog opened while the picker was active owns the next focus.
+      const newDialog = Array.from(document.querySelectorAll(DIALOGS))
+        .some(dialog => !openDialogs.has(dialog) && dialog.getClientRects().length);
+      if (!newDialog) previous.focus({ preventScroll: true });
     };
-  }, [picker, closeDescribePicker]);
+  }, [open, closeDescribePicker]);
 
   if (!picker) return null;
 
@@ -95,8 +110,10 @@ export function DescribeProviderPicker() {
   return createPortal(
     <div
       id="describe-provider-picker"
-      className="app-popover fixed z-[70]"
-      style={{ left: x, top: y, width: PANEL_WIDTH }}
+      ref={panelRef}
+      tabIndex={-1}
+      className="app-popover fixed"
+      style={{ left: x, top: y, width: PANEL_WIDTH, zIndex: "var(--z-floating-menu, 1600)" }}
       role="menu"
       aria-label="选择反推引擎"
     >
