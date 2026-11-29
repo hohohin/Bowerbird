@@ -8,6 +8,7 @@ import { workflowPromptPreview, workflowRuns, type WorkflowAgentEvent, type Work
 import { workflowBindingAssetIds } from "../lib/canvasSessionOutputs";
 import { workflowAssetMedia, workflowSourceMediaLabel } from "../lib/workflowCanvasCapabilities";
 import { contentTableRows } from "../lib/contentTable";
+import { isImeKeyEvent } from "../lib/isEditableKeyTarget";
 import type { Asset, CanvasNode } from "../lib/types";
 import { ProjectInspectorShell } from "./ProjectInspectorShell";
 import { ModalShell } from "./ModalShell";
@@ -34,7 +35,11 @@ export function WorkflowAgentDetail({ projectId, nodeId, initialEntry = "latest"
   useEffect(() => controller.subscribe(() => redraw(value => value + 1)), [controller]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !document.querySelector('[role="dialog"]')) { event.stopPropagation(); onClose(); }
+      if (event.key !== "Escape" || event.defaultPrevented || isImeKeyEvent(event)) return;
+      const overlays = document.querySelectorAll('[role="dialog"], [role="listbox"], [role="menu"]');
+      if (Array.from(overlays).some(overlay => overlay.getClientRects().length > 0 && getComputedStyle(overlay).visibility === "visible")) return;
+      event.stopPropagation();
+      onClose();
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);

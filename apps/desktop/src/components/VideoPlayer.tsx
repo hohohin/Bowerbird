@@ -9,7 +9,7 @@ import { userErrorMessage } from "../lib/userError";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { PortalTargetContext, usePortalTarget } from "../lib/portalTarget";
-import { isImeKeyEvent } from "../lib/isEditableKeyTarget";
+import { isEditableKeyTarget, isImeKeyEvent } from "../lib/isEditableKeyTarget";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { ImagePlus, Music2, Maximize, Minimize, Pause, Play, Scissors, Volume2, VolumeX } from "lucide-react";
 import { api } from "../lib/api";
@@ -181,17 +181,18 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
     function onPlaybackKey(event: KeyboardEvent) {
       if (confirmingOverwrite || savingTarget === "overwrite") return;
       const space = event.code === "Space";
-      if ((!space && !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+      if ((!space && !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) || event.ctrlKey || event.metaKey || event.altKey || isEditableKeyTarget(event)) return;
       const target = event.target;
       if (target instanceof Element) {
-        if (target.closest('[role="combobox"], [role="listbox"], [role="menu"]')) return;
+        if (target.closest('[role="listbox"], [role="menu"]')) return;
         const modal = target.closest(".app-modal-backdrop");
         if (modal && modal !== playerRef.current?.closest(".app-modal-backdrop")) return;
       }
-      if (target instanceof HTMLElement && (embedded || target.closest(".video-player"))
-        && (target.isContentEditable || target.closest("input, textarea, select"))) return;
       if (embedded && (!(target instanceof HTMLElement) || !videoRef.current?.closest(".video-player")?.contains(target))) return;
       if (!space && target instanceof Element && target.closest('[role="slider"]')) return;
+      const topDialog = Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]'))
+        .reverse().find(dialog => dialog.getClientRects().length > 0 && getComputedStyle(dialog).visibility === "visible");
+      if (topDialog && !topDialog.contains(playerRef.current)) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.type !== "keydown") return;

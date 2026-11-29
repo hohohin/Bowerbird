@@ -5,6 +5,7 @@ import { notifySuccess } from "../lib/notify";
 import { ModalShell } from "./ModalShell";
 import { externalFiles } from "../lib/externalFiles";
 import { stopAudioPreview } from "../lib/audioPreview";
+import { useImeGuard } from "../lib/useImeGuard";
 
 /**
  * 素材重命名弹窗（约定 13 全屏 Modal 形态，照 ConfirmDialog 范式 + 单 input）。
@@ -30,6 +31,7 @@ export function RenameDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const { composing, onCompositionStart, onCompositionEnd, isComposing } = useImeGuard();
 
   // open 变化时重置为当前名（后续 open 复用同一个 dialog 实例时预填最新值）。
   useEffect(() => {
@@ -37,7 +39,8 @@ export function RenameDialog({
     setName(currentName);
     setError(null);
     setBusy(false);
-  }, [open, currentName]);
+    composing.current = false;
+  }, [open, currentName, composing]);
 
   // 打开即聚焦全选，直接输入替换。
   useEffect(() => {
@@ -51,7 +54,7 @@ export function RenameDialog({
   const trimmed = name.trim();
 
   async function submit() {
-    if (!trimmed || busy) return;
+    if (!trimmed || busy || composing.current) return;
     setBusy(true);
     setError(null);
     try {
@@ -96,10 +99,16 @@ export function RenameDialog({
           ref={inputRef}
           data-modal-autofocus
           value={name}
+          disabled={busy}
           onChange={(e) => setName(e.target.value)}
+          onCompositionStart={onCompositionStart}
+          onCompositionEnd={onCompositionEnd}
           onKeyDown={(e) => {
+            if (isComposing(e.nativeEvent)) {
+              e.stopPropagation();
+              return;
+            }
             if (e.key === "Enter") void submit();
-            if (e.key === "Escape") onClose();
           }}
           maxLength={64}
           placeholder="输入新名称"
@@ -110,7 +119,7 @@ export function RenameDialog({
         <span>{name.length}/64</span>
       </div>
       {error && (
-        <p className="mt-3 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+        <p role="alert" className="mt-3 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-xs text-[var(--bb-danger-strong)]">
           {userErrorMessage(error, "名称未保存，请稍后重试。")}
         </p>
       )}

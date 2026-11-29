@@ -14,6 +14,7 @@ import {
 import { api, type SourceBrowserBounds } from "../lib/api";
 import { normalizeSourceAddress, rememberSourceAddress } from "../lib/sourceDiscovery";
 import { queueBrowserOperation } from "../lib/explorer";
+import { isEditableKeyTarget, isImeKeyEvent } from "../lib/isEditableKeyTarget";
 import { cancelPinterestSearch, isPinterestSearchCurrent, PINTEREST_SEARCH_EVENT, PINTEREST_SEARCH_URL, receivePinterestSearchStatus, usePinterestSearch, type PinterestSearchStatus } from "../lib/pinterestSearch";
 import { useStore } from "../store";
 import "./BrowserExtension.css";
@@ -373,12 +374,13 @@ export function SourceBrowserPanel({ url, onClose, onCreateProject, leadingContr
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!visibleRef.current || event.defaultPrevented || event.isComposing || suspendedRef.current) return;
+      if (!visibleRef.current || event.defaultPrevented || isImeKeyEvent(event) || suspendedRef.current) return;
       const focusAddress = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "l";
       const goBack = event.altKey && event.key === "ArrowLeft";
       const goForward = event.altKey && event.key === "ArrowRight";
       const escape = closeOnEscape && event.key === "Escape";
       if (!focusAddress && !goBack && !goForward && !escape) return;
+      if (!focusAddress && isEditableKeyTarget(event)) return;
       if (document.activeElement?.closest('dialog, [role="dialog"], [role="alertdialog"], [role="menu"]')
           || Array.from(document.querySelectorAll(BLOCKING_SHORTCUT_SELECTOR)).some(isVisible)) return;
       if (focusAddress) {

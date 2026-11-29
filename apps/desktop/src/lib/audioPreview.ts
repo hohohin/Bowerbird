@@ -1,4 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { isImeKeyEvent } from "./isEditableKeyTarget";
 import { userErrorMessage } from "./userError";
 
 export interface AudioPreviewSource { assetId: string; path: string; sourceVersion: string; duration: number }
@@ -110,7 +111,12 @@ function player() {
   window.addEventListener("scroll", () => stopTemporaryAudioPreview(), { capture: true, passive: true });
   window.addEventListener("pagehide", () => stopAudioPreview());
   document.addEventListener("visibilitychange", () => { if (document.hidden) leaveWindow(); });
-  document.addEventListener("keydown", event => { if (event.key === "Escape") stopAudioPreview(); });
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented || isImeKeyEvent(event)) return;
+    const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]');
+    if (Array.from(dialogs).some(dialog => dialog.getClientRects().length > 0 && getComputedStyle(dialog).visibility === "visible")) return;
+    stopAudioPreview();
+  });
   return media;
 }
 

@@ -241,8 +241,8 @@
         }
         reveal() {
             clearTimeout(this.timer);
-            this.rails.forEach(rail => { rail.node.dataset.visible = "true"; rail.node.tabIndex = 0; });
-            this.timer = window.setTimeout(() => this.rails.forEach(rail => { delete rail.node.dataset.visible; rail.node.tabIndex = -1; }), 800);
+            this.rails.forEach(rail => { rail.node.dataset.visible = "true"; });
+            this.timer = window.setTimeout(() => this.rails.forEach(rail => { delete rail.node.dataset.visible; }), 800);
         }
         paint() {
             const bounds = visibleBounds(this.view), axes = scrollAxes(this.view);

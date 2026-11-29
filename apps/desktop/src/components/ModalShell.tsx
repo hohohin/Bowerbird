@@ -1,5 +1,6 @@
 import { type HTMLAttributes, type ReactNode, useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
+import { isImeKeyEvent } from "../lib/isEditableKeyTarget";
 import { usePortalTarget } from "../lib/portalTarget";
 import { X } from "lucide-react";
 
@@ -68,22 +69,18 @@ export function ModalShell({
     });
 
     function onKeyDown(event: KeyboardEvent) {
-      if (!panel || event.defaultPrevented) return;
-      // A second modal (e.g. subscription settings above a composition) owns its own keys.
-      const active = document.activeElement;
-      const activeDialog = active?.closest('[role="dialog"]');
-      if (activeDialog && !activeDialog.contains(panel)) return;
-      if (event.key === "Escape" && !preventCloseRef.current) {
+      if (!panel || event.defaultPrevented || isImeKeyEvent(event)) return;
+      if (event.key !== "Escape" && event.key !== "Tab") return;
+      const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'))
+        .filter(isVisibleFocusTarget);
+      if (panel.closest('[role="dialog"]') !== dialogs[dialogs.length - 1]) return;
+      if (event.key === "Escape") {
         event.preventDefault();
-        closeRef.current();
+        event.stopPropagation();
+        if (!preventCloseRef.current) closeRef.current();
         return;
       }
-      if (event.key !== "Tab") return;
-      if (!activeDialog) {
-        const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'))
-          .filter(isVisibleFocusTarget);
-        if (panel.closest('[role="dialog"]') !== dialogs[dialogs.length - 1]) return;
-      }
+      const active = document.activeElement;
       const focusable = focusableItems();
       const firstItem = focusable[0];
       const lastItem = focusable[focusable.length - 1];

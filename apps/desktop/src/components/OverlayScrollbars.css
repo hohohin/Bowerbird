@@ -35,7 +35,8 @@ button.industrial-scrollbar {
 button.industrial-scrollbar[hidden] { display: none !important; }
 button.industrial-scrollbar::before, button.industrial-scrollbar::after { content: none !important; }
 button.industrial-scrollbar[data-visible="true"],
-button.industrial-scrollbar[data-dragging="true"] { opacity: .5; pointer-events: auto; }
+button.industrial-scrollbar[data-dragging="true"],
+button.industrial-scrollbar:focus-visible { opacity: .5; pointer-events: auto; }
 button.industrial-scrollbar:focus { outline: none; }
 button.industrial-scrollbar:focus-visible .industrial-scrollbar-thumb { outline: 1px solid currentColor; outline-offset: 1px; }
 .industrial-scrollbar-thumb {
