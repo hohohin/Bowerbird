@@ -50,17 +50,31 @@ export function ContextMenu({ x = 0, y = 0, anchor, label, children, onClose, cl
       if (element.style.top !== top) element.style.top = top;
     };
     position();
+    let frame: number | null = null;
+    const schedule = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => { frame = null; position(); });
+    };
+    const anchorMoved = (event: Event) => {
+      if (anchor && event.target instanceof Element && event.target.contains(anchor)) schedule();
+    };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(element);
+    window.addEventListener("resize", schedule);
     if (anchor) {
-      // A button can move during an animation or scroll without changing size.
-      let frame = requestAnimationFrame(function trackAnchor() {
-        position();
-        frame = requestAnimationFrame(trackAnchor);
-      });
-      return () => cancelAnimationFrame(frame);
+      observer.observe(anchor);
+      window.addEventListener("scroll", schedule, true);
+      window.addEventListener("transitionend", anchorMoved, true);
+      window.addEventListener("animationend", anchorMoved, true);
     }
-    const observer = new ResizeObserver(position); observer.observe(element);
-    window.addEventListener("resize", position);
-    return () => { observer.disconnect(); window.removeEventListener("resize", position); };
+    return () => {
+      observer.disconnect();
+      if (frame !== null) cancelAnimationFrame(frame);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("transitionend", anchorMoved, true);
+      window.removeEventListener("animationend", anchorMoved, true);
+    };
   }, [x, y, anchor, portalTarget]);
   useEffect(() => {
     const outside = (event: Event) => {

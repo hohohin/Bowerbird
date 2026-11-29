@@ -71,8 +71,14 @@ export function ModelSelect({ value, label, source, options, onChange, defaultKe
       const above = rect.top - 20;
       const below = window.innerHeight - rect.bottom - 20;
       const up = above >= Math.min(280, below);
-      setPosition({ left: Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)), width,
-        ...(up ? { bottom: window.innerHeight - rect.top + 8 } : { top: rect.bottom + 8 }), height: Math.max(60, up ? above : below) });
+      const next: NonNullable<typeof position> = { left: Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)), width,
+        ...(up ? { bottom: window.innerHeight - rect.top + 8 } : { top: rect.bottom + 8 }), height: Math.max(60, up ? above : below) };
+      setPosition(current => current && current.left === next.left && current.top === next.top && current.bottom === next.bottom &&
+        current.width === next.width && current.height === next.height ? current : next);
+    }
+    function scroll(event: Event) {
+      if (event.target instanceof Node && menu.current?.contains(event.target)) return;
+      place();
     }
     place();
     const frame = requestAnimationFrame(() => {
@@ -80,8 +86,8 @@ export function ModelSelect({ value, label, source, options, onChange, defaultKe
       (selected ?? menu.current?.querySelector<HTMLButtonElement>('[data-model-option]:not(:disabled)'))?.focus();
     });
     window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
-    return () => { cancelAnimationFrame(frame); window.removeEventListener("resize", place); window.removeEventListener("scroll", place, true); };
+    window.addEventListener("scroll", scroll, true);
+    return () => { cancelAnimationFrame(frame); window.removeEventListener("resize", place); window.removeEventListener("scroll", scroll, true); };
   }, [open]);
   function switchGroup(group: string, source = groupSource.current) {
     groupSource.current = source;

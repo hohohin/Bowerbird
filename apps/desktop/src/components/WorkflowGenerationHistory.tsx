@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { History, Image as ImageIcon } from "lucide-react";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -36,18 +36,41 @@ export function WorkflowGenerationHistory({ node, graphNodes, onOpen, h3Runs }: 
       .catch(() => { if (current) setAssets([]); });
     return () => { current = false; };
   }, [open, coverKey]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
+    const trigger = button.current!, panel = popup.current!;
     const place = () => {
-      const rect = button.current?.getBoundingClientRect();
-      if (rect) {
-        const next = { left: Math.max(8, Math.min(rect.right - 320, window.innerWidth - 328)),
-          top: Math.max(8, Math.min(rect.bottom + 8, window.innerHeight - (popup.current?.offsetHeight ?? 320) - 8)) };
-        setPosition(current => current.left === next.left && current.top === next.top ? current : next);
-      }
+      const rect = trigger.getBoundingClientRect();
+      const next = { left: Math.max(8, Math.min(rect.right - 320, window.innerWidth - 328)),
+        top: Math.max(8, Math.min(rect.bottom + 8, window.innerHeight - panel.offsetHeight - 8)) };
+      setPosition(current => current.left === next.left && current.top === next.top ? current : next);
     };
     place();
-    const frame = requestAnimationFrame(() => { place(); (popup.current?.querySelector("button") ?? popup.current)?.focus(); });
+    let frame: number | null = null;
+    let focusOnOpen = true;
+    const schedule = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        place();
+        if (focusOnOpen) {
+          focusOnOpen = false;
+          (panel.querySelector("button") ?? panel).focus({ preventScroll: true });
+        }
+      });
+    };
+    schedule();
+    const resize = new ResizeObserver(schedule);
+    resize.observe(trigger); resize.observe(panel);
+    // The canvas and card can move via inline styles without resizing the trigger.
+    const transforms = new MutationObserver(schedule);
+    for (const selector of [".canvas-plane", ".workflow-card"]) {
+      const ancestor = trigger.closest(selector);
+      if (ancestor) transforms.observe(ancestor, { attributes: true, attributeFilter: ["style"] });
+    }
+    const scroll = (event: Event) => {
+      if (!(event.target instanceof Node) || !panel.contains(event.target)) schedule();
+    };
     const outside = (event: PointerEvent) => {
       if (!popup.current?.contains(event.target as Node) && !button.current?.contains(event.target as Node)) setOpen(false);
     };
@@ -56,14 +79,15 @@ export function WorkflowGenerationHistory({ node, graphNodes, onOpen, h3Runs }: 
     };
     window.addEventListener("pointerdown", outside, true);
     window.addEventListener("keydown", escape, true);
-    window.addEventListener("resize", place);
-    // Canvas zoom and pan are CSS transforms, so observe the button's screen position.
-    const timer = window.setInterval(place, 100);
+    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", scroll, true);
     return () => {
-      cancelAnimationFrame(frame); window.clearInterval(timer);
+      if (frame !== null) cancelAnimationFrame(frame);
+      resize.disconnect(); transforms.disconnect();
       window.removeEventListener("pointerdown", outside, true);
       window.removeEventListener("keydown", escape, true);
-      window.removeEventListener("resize", place);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", scroll, true);
     };
   }, [open]);
   return <>
@@ -76,6 +100,7 @@ export function WorkflowGenerationHistory({ node, graphNodes, onOpen, h3Runs }: 
     {open && createPortal(<div ref={popup} id={`generation-history-${node.id}`} role="dialog" aria-label="生成历史" tabIndex={-1}
       className="workflow-generation-history-popover" style={position}
       onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}
+      onKeyDown={event => { if (event.key !== "Escape") event.stopPropagation(); }}
       onContextMenu={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}>
       <strong>生成历史 <span>{rows.length}</span></strong>
       {!rows.length ? !dispatches.length && <p>暂无生成会话</p> : <ul>{rows.map((card, index) => {

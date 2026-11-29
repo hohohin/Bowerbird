@@ -33,7 +33,8 @@ export function EnhancedReplication(props: { projectId: string; caseId: string; 
   const alive = useRef(true), locked = useRef(false), loadedPrompts = useRef("");
   const caps = useReplicationCapabilities(props.projectId);
   const id = record?.id || props.initialId;
-  const running = record?.state === "running";
+  const running = record?.state === "running" && !record.outputPath;
+  const hasRecord = !!record;
   const available = (operation: string) => caps.services.some(s => s.operation === operation && s.available);
   const cost = (operation: string) => caps.services.find(s => s.operation === operation)?.credits ?? "—";
   function accept(value: Record) {
@@ -43,15 +44,21 @@ export function EnhancedReplication(props: { projectId: string; caseId: string; 
   }
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => {
-    if (!id) return;
+    if (!id || busy || (hasRecord && !running)) return;
     let disposed = false; let timer: ReturnType<typeof setTimeout>;
     async function read() {
-      try { const value = await call<Record>(props.projectId, "enhanced-get", { id }); if (!disposed) accept(value); }
-      catch (e) { if (!disposed) setError(userErrorMessage(e, "读取强化复刻进度失败")); }
-      finally { if (!disposed) timer = setTimeout(read, 2500); }
+      let keepPolling = running;
+      try {
+        const value = await call<Record>(props.projectId, "enhanced-get", { id });
+        keepPolling = value.state === "running" && !value.outputPath;
+        if (!disposed && !locked.current) { setError(""); accept(value); }
+      } catch (e) { if (!disposed && !locked.current) setError(userErrorMessage(e, "读取强化复刻进度失败")); }
+      if (!disposed && hasRecord && keepPolling) timer = setTimeout(read, 2500);
     }
-    void read(); return () => { disposed = true; clearTimeout(timer); };
-  }, [id, props.projectId]);
+    if (hasRecord) timer = setTimeout(read, 2500);
+    else void read();
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [id, props.projectId, hasRecord, running, busy]);
   const sliceCount = record?.slices.length || 0;
   useEffect(() => {
     if (!id || !record) return;

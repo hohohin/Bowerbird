@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, type RefObject } from "react";
+import { useCallback, useLayoutEffect, type RefObject } from "react";
 
 type Rect = { left: number; top: number; right: number; bottom: number };
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, max));
@@ -72,19 +72,55 @@ export function useImagePreviewHud(surface: RefObject<HTMLDivElement>, image: Re
     hud.current.dataset.positioned = "true";
   }, [surface, image, hud, layout]);
 
-  // Zoom/pan commits run before paint; the labels never inherit the image's scale.
-  useLayoutEffect(update);
-  useEffect(() => {
-    const observer = new ResizeObserver(update);
-    for (const element of [surface.current, image.current, ...(hud.current?.children ?? [])]) if (element) observer.observe(element);
-    const scroll = layout.current;
-    scroll?.addEventListener("scroll", update, { passive: true });
-    window.addEventListener("resize", update);
-    // Follow the initial image expansion, then stop scheduling frames when idle.
-    let frame = 0;
-    const start = performance.now();
-    const enter = () => { update(); if (performance.now() - start < 260) frame = requestAnimationFrame(enter); };
-    frame = requestAnimationFrame(enter);
-    return () => { observer.disconnect(); cancelAnimationFrame(frame); scroll?.removeEventListener("scroll", update); window.removeEventListener("resize", update); };
-  }, [update, layout]);
+  useLayoutEffect(update, [update]);
+  useLayoutEffect(() => {
+    const stage = layout.current, picture = image.current, controls = hud.current;
+    if (!stage || !picture || !controls) return;
+    // The figure's entrance scales without changing its observed size.
+    const entranceEnd = performance.now() + 260;
+    let frame: number | null = null;
+    const schedule = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(time => {
+        frame = null;
+        update();
+        if (time < entranceEnd) schedule();
+      });
+    };
+    const resize = new ResizeObserver(schedule);
+    const mutations = new MutationObserver(records => {
+      if (records.some(record => record.type === "childList")) observe();
+      schedule();
+    });
+    const observe = () => {
+      mutations.disconnect(); resize.disconnect();
+      mutations.observe(stage, { childList: true });
+      mutations.observe(picture, { attributes: true, attributeFilter: ["style"] });
+      const rows = Array.from(controls.children);
+      for (const element of [surface.current, stage, picture, ...rows, ...rows.flatMap(row => Array.from(row.children))]) {
+        if (element) resize.observe(element);
+      }
+      for (const panel of stage.querySelectorAll(".creation-image-preview-conversation")) {
+        mutations.observe(panel, { attributes: true, attributeFilter: ["class"] });
+        resize.observe(panel);
+      }
+    };
+    observe();
+    const animationFinished = (event: Event) => {
+      if (event.target === picture.parentElement || (event.target instanceof Element && event.target.matches(".creation-image-preview-conversation"))) schedule();
+    };
+    stage.addEventListener("scroll", schedule, { passive: true });
+    stage.addEventListener("animationend", animationFinished);
+    stage.addEventListener("transitionend", animationFinished);
+    window.addEventListener("resize", schedule);
+    schedule();
+    return () => {
+      resize.disconnect(); mutations.disconnect();
+      if (frame !== null) cancelAnimationFrame(frame);
+      stage.removeEventListener("scroll", schedule);
+      stage.removeEventListener("animationend", animationFinished);
+      stage.removeEventListener("transitionend", animationFinished);
+      window.removeEventListener("resize", schedule);
+    };
+  }, [update, surface, image, layout, hud]);
 }

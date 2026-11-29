@@ -18,6 +18,7 @@ export function VideoCollectionDialog({ projectId, onClose, onCollected, ensureP
   const [owner] = useState(projectId);
   const [text,setText] = useState("");
   const [tasks,setTasks] = useState<VideoCollectionTask[]>([]);
+  const [listedToolkit,setListedToolkit] = useState<boolean>();
   const [error,setError] = useState("");
   const [busy,setBusy] = useState(false);
   const [saving,setSaving] = useState(false);
@@ -35,24 +36,35 @@ export function VideoCollectionDialog({ projectId, onClose, onCollected, ensureP
     return () => { live = false; };
   },[owner,toolkit]);
   const hasActive = tasks.some(collectionRunning);
+  const listed = listedToolkit === toolkit;
   const merge = (task: VideoCollectionTask) => setTasks(items => [task,...items.filter(item => item.id !== task.id)]);
 
   useEffect(() => {
     alive.current = true;
+    return () => { alive.current = false; };
+  },[]);
+  useEffect(() => {
+    if (busy || saving || (listed && !hasActive)) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       const version = revision.current;
+      const current = () => !disposed && revision.current === version && !guard.current;
+      let keepPolling = hasActive;
       try {
         const items = await collectVideo<VideoCollectionTask[]>(owner,"list");
         const shown = toolkit ? items.filter(item => item.kind === "douyin" && item.autoSave) : items;
-        if (!disposed && revision.current === version && !guard.current) setTasks(current => JSON.stringify(current) === JSON.stringify(shown) ? current : shown);
-      } catch(e) { if (!disposed) setError(userErrorMessage(e,"采集记录未能读取，请重新打开窗口。")); }
-      if (!disposed) timer = setTimeout(poll,1000);
+        keepPolling = shown.some(collectionRunning);
+        if (current()) setTasks(previous => JSON.stringify(previous) === JSON.stringify(shown) ? previous : shown);
+      } catch(e) { if (current()) setError(userErrorMessage(e,"采集记录未能读取，请重新打开窗口。")); }
+      if (!current()) return;
+      if (!listed) setListedToolkit(toolkit);
+      else if (keepPolling) timer = setTimeout(poll,1000);
     }
-    void poll();
-    return () => { disposed = true; alive.current = false; clearTimeout(timer); };
-  },[owner,toolkit]);
+    if (listed) timer = setTimeout(poll,1000);
+    else void poll();
+    return () => { disposed = true; clearTimeout(timer); };
+  },[owner,toolkit,listed,hasActive,busy,saving]);
 
   async function act(action: string,data: object) {
     if (action === "create" && !text.trim()) return;
@@ -61,7 +73,10 @@ export function VideoCollectionDialog({ projectId, onClose, onCollected, ensureP
     try {
       if (action === "create") await ensureProject?.();
       const task = await collectVideo(owner,toolkit && action === "create" ? "create-douyin" : action,data);
-      if (alive.current) merge(task);
+      if (alive.current) {
+        merge(task);
+        if (action === "create") setText(current => current === text ? "" : current);
+      }
     } catch(e) { if (alive.current) setError(userErrorMessage(e,"视频获取未完成，请检查链接后重试。")); }
     finally { guard.current = false; revision.current++; if (alive.current) setBusy(false); }
   }
