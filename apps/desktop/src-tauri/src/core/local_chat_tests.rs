@@ -377,6 +377,7 @@ fn input(request: &str) -> ChatSendInput {
         request_id: request.into(),
         text: "请帮我分析这组视觉方向".into(),
         reference_asset_ids: vec![],
+        sequence_grant: None, sequence_grant_account: None,
         card_defaults: None,
         placement: Some(ChatPlacement {
             x: 150.0,

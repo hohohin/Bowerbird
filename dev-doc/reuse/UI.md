@@ -2,6 +2,10 @@
 
 [返回复用地图](../Bowerbird开发计划.md#复用地图)。本页按 2026-11-03 当前工作区源码核对，包含未提交实现；状态表示可用边界，不表示已发版。视觉规则和样式加载顺序仍以 [UI-DESIGN-SPEC 第 11 节](../UI-DESIGN-SPEC.md#11-实现入口与使用顺序) 为入口，不在这里复制色值与动效规范。
 
+## 在画板上呈现播放线
+
+二维连线复用画板相机与素材卡边界，磁吸播放条和画板使用同一序列快照。会话回执事件 `canvas-video-sequence:open` 携带当前项目与序列，主动预览传 `play: true`。[连线层](../../apps/desktop/src/components/CanvasPlaylineLayer.tsx) · [磁吸播放条](../../apps/desktop/src/components/SequenceEditorDock.tsx) · [项目与撤销接入](../../apps/desktop/src/components/canvas/useCanvasVideoSequence.ts)
+
 ## 拖放采集落点
 
 - **入口：** [ExploreWorkspace.tsx](../../apps/desktop/src/components/ExploreWorkspace.tsx) 和 [FileDropImport.tsx](../../apps/desktop/src/components/FileDropImport.tsx) 共用 [captureDropTarget.ts](../../apps/desktop/src/lib/captureDropTarget.ts) 与 [CaptureDropFeedback.tsx](../../apps/desktop/src/components/CaptureDropFeedback.tsx)。预览和松手均按实际命中的目录行或瀑布流分组解析。文件夹使用 `data-file-import-collection-id`，标签使用 `data-tag-id`／`data-tag-section`。同一分栏内对应的行与分组同步描边，已离线文件夹在入库前拦截。

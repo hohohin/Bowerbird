@@ -46,6 +46,7 @@ import { agentOutputTargets } from "./workflowAgentOutputs";
 import { assertWorkflowAcyclic, normalizeWorkflowInputSlots, workflowBindingKey, workflowDisconnectId, workflowCompletionOutput, workflowCompletionTarget, workflowConnectionError } from "./canvasWorkflow";
 import { readDismissedNotices, dismissNotices } from "./dismissedNotices";
 import { ConfirmedDshTurnFailure, WorkflowNodeError, workflowDiagnostic, type WorkflowDiagnostic } from "./workflowDiagnostics";
+import { takeManualSequenceGrant } from './localChatSequence';
 import { canUseComfyVideo, comfyEnvironment, comfyEnvironmentReady, comfyVideo, comfyVideoMode, DEFAULT_COMFY_VIDEO, h3R2VInputError, type ComfyVideoInput } from "./comfyVideo";
 import { isCloudProvider } from "./genProviders";
 import { prepareH3ImageOptimizationSource, restoreImageOptimization, restoreH3VideoAudioReference, restoreH3R2VReferences, h3R2VPromptReferences, cleanH3OptimizedPrompt, h3OptimizationInstruction, type H3R2VPromptReferences } from "./h3PromptOptimization";
@@ -1803,7 +1804,7 @@ export class CanvasWorkflowController {
       if (issue) throw new WorkflowNodeError(issue.message, node);
       const snapshot = this.run(runId).steps[node.id].agentInput!;
       input = { requestId: crypto.randomUUID(), projectId: this.projectId, agentNodeId: node.id,
-        ...(run.manualCardRun && run.startId === node.id ? { manualCardRun: true } : {}),
+        ...(run.manualCardRun && run.startId === node.id ? { manualCardRun: true, ...takeManualSequenceGrant(this.projectId,node.id,provider,this.host.getState().cloudAuth?.user_id) } : {}),
         conversationId, provider, codexOptions: payment?.options ?? options,
         text: workflowAgentMessage(cloudAgentProfilePrompt(snapshot.prompt, snapshot.visualProfile), snapshot.source, provider, assets.map(asset => isVideoPath(asset.store_path!) ? "视频" : "图片")),
         referenceAssetIds: snapshot.assetIds,

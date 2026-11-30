@@ -27,6 +27,7 @@ fn fixture_with_db(db: Database) -> (Database, StartedChat) {
             text: "请创建卡片".into(),
             reference_asset_ids: vec!["picture".into()],
             placement: None,
+            sequence_grant: None, sequence_grant_account: None,
             card_defaults: Some(ChatCardDefaults {
                 provider: "jimeng".into(),
                 ..Default::default()
@@ -69,7 +70,7 @@ fn local_chat_cards_keep_the_shared_agent_when_creating_and_undoing_tools() {
     db.finish_local_chat(id, &first.turn_id, "done", None).unwrap();
     let started = db.begin_local_chat(&ChatSendInput {
         dsh_skill: None, codex_options: None, provider: None, project_id: "p".into(), conversation_id: Some(id.clone()), agent_node_id: None, manual_card_run: false,
-        request_id: "shared-agent".into(), text: "继续创建卡片".into(), reference_asset_ids: vec!["picture".into()], placement: None, card_defaults: None,
+        request_id: "shared-agent".into(), text: "继续创建卡片".into(), reference_asset_ids: vec!["picture".into()], placement: None, card_defaults: None, sequence_grant: None, sequence_grant_account: None,
     }).unwrap();
     let original = document(&db)["nodes"][0].clone();
     let action = create(&db, &started, &batch()).unwrap();
@@ -1241,7 +1242,7 @@ fn local_chat_cards_place_by_moved_agent_and_leave_room_for_outputs() {
             dsh_skill: None, codex_options: None, provider: None, project_id: "p".into(),
             conversation_id: Some(conversation.clone()), agent_node_id: None, manual_card_run: false,
             request_id: "moved-agent".into(), text: "创建生成卡".into(),
-            reference_asset_ids: vec![], placement: None, card_defaults: None,
+            reference_asset_ids: vec![], placement: None, card_defaults: None, sequence_grant: None, sequence_grant_account: None,
         }).unwrap();
         let mut doc = document(&db);
         doc["nodes"][0]["x"] = json!(-8000);

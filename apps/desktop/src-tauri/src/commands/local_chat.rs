@@ -43,7 +43,10 @@ pub(crate) use dsh::stop_owned as stop_dsh_host;
 mod dsh_local;
 #[path = "local_chat_dsh_vps.rs"]
 mod dsh_vps;
+#[path = "local_chat_sequence.rs"]
+mod sequence;
 const CARD_TOOL_VERSION: i64 = 8;
+const SEQUENCE_TOOL_VERSION: i64 = 9;
 const CHAT_INSTRUCTIONS: &str =
     include_str!("../../../../cloud/supabase/functions/_shared/chat-instructions.txt");
 
@@ -60,7 +63,7 @@ fn card_call<'a>(value: &'a Value, stream: &StreamState) -> AppResult<(&'a str, 
     let params = &value["params"];
     if value["method"] != "item/tool/call"
         || value.get("id").is_none()
-        || !matches!(params["tool"].as_str(), Some("create_canvas_cards" | "hyperframes_video"))
+        || !params["tool"].as_str().is_some_and(|name|matches!(name,"create_canvas_cards" | "hyperframes_video") || sequence::supported(name))
         || !params["namespace"].is_null()
     {
         return Err(error("对话仅支持已开放的画板和视频工具"));
@@ -393,6 +396,9 @@ pub async fn local_chat_send(
     paid_authorization: Option<dsh_vps::PaidAuthorization>,
 ) -> AppResult<ChatConversation> {
     // Lost IPC acknowledgements can be retried safely, including after account downgrade.
+    if input.sequence_grant.is_some() && input.sequence_grant_account.as_ref().is_some_and(|id| auth.snapshot().user_id.as_ref()!=Some(id)) {
+        return Err(error("账号已切换，请重新授权本轮视频检索"));
+    }
     if let Some(mut previous) = db.replay_local_chat(&input)? {
         previous.conversation.submitted_turn_id = Some(previous.turn_id);
         return Ok(previous.conversation);
@@ -437,6 +443,9 @@ pub async fn local_chat_send(
             };
             cloud_chat::ensure_account(&auth,&account)?;
             if input.dsh_skill.is_some() && quote["dsh_vps_skills_available"] != true { return Err(error("云端 DSH 技能暂未开放")); }
+            if input.sequence_grant.is_some() && quote["video_sequence_tools"] != true {
+                return Err(error("当前云端服务尚未开放播放线工具，请改用本机对话或取消本轮视频授权"));
+            }
             Runtime::DshCloud(account, quote)
         }
         ChatProvider::DshLocal => {
@@ -453,7 +462,10 @@ pub async fn local_chat_send(
     // Serialize process admission with durable turn admission. A second IPC cannot claim a turn
     // between its SQLite commit and registration, and stop always sees a committed active turn.
     let mut active = ACTIVE.lock().unwrap();
-    let mut started = db.begin_local_chat(&input)?;
+    let mut started = if input.sequence_grant.is_some() {
+        let owner=input.sequence_grant_account.clone().or_else(||auth.snapshot().user_id).ok_or_else(||error("请登录后授权本轮视频检索"))?;
+        auth.with_current_user(&owner,||db.begin_local_chat_bound(&input,Some(&owner)))?
+    }else{db.begin_local_chat(&input)?};
     started.conversation.submitted_turn_id = Some(started.turn_id.clone());
     if !started.is_new {
         return Ok(started.conversation);
@@ -495,6 +507,10 @@ pub async fn local_chat_send(
                             for capability in ["image_card_provider", "video_card_options", "h3_r2v"] {
                                 if quote[capability] == true { body[capability] = json!(true); }
                             }
+                        }
+                        if input.sequence_grant.is_some() && quote["video_sequence_tools"] == true {
+                            body["video_sequence_tools"]=json!(true);
+                            body["tools_enabled"]=json!(true);
                         }
                         if let Some(authorization) = &paid_authorization {
                             authorization.apply(&mut body);
@@ -969,7 +985,11 @@ async fn run_turn(
         return Ok("stopped");
     }
     let interactive = db.local_chat_turn_uses_history(turn)?;
+    let sequence_grant=sequence::granted(db,id,turn)?;
     let previous = if interactive { db.local_chat_provider_thread(id)? } else { None };
+    if previous.is_some() && sequence_grant.is_some() && db.local_chat_provider_tool_version(id)? < SEQUENCE_TOOL_VERSION {
+        return Err(error("这段旧 Codex 会话的工具集已固定，请新建对话后授权视频检索；原会话仍可继续普通对话"));
+    }
     let options = db.local_chat_turn_options(turn)?;
     if interactive && previous.is_none() && db.local_chat_has_prior_interactive_turn(id, turn)? {
         return Err(error("原 Codex 会话无法继续，请开启新对话或按当前输入重跑"));
@@ -1029,7 +1049,9 @@ async fn run_turn(
             params["threadId"] = json!(previous);
             "thread/resume"
         } else {
-            params["dynamicTools"] = json!([card_tool_spec(), super::agent_ds::chat_video::spec()]);
+            let mut tools=vec![card_tool_spec().clone(),super::agent_ds::chat_video::spec()];
+            if interactive { tools.extend(sequence::specs()); }
+            params["dynamicTools"] = json!(tools);
             "thread/start"
         };
         let response = tokio::time::timeout(
@@ -1055,6 +1077,14 @@ async fn run_turn(
         }
         stream.provider_thread = Some(provider_thread.clone());
         let mut input = Vec::new();
+        if interactive {
+            let policy = match &sequence_grant {
+                Some(grant) if grant.allow_write => "本轮已授权在选定范围检索视频，并可装配或精修播放线。",
+                Some(_) => "本轮仅授权在选定范围检索视频和读取播放线。",
+                None => "本轮未授权视频片段检索和播放线操作。",
+            };
+            input.push(json!({"type":"text","text":policy,"text_elements":[]}));
+        }
         input.push(json!({"type":"text","text":text,"text_elements":[]}));
         append_chat_references(&mut input, &media_paths);
         // Pump start notifications too: some versions emit them before the RPC response.
@@ -1081,6 +1111,14 @@ async fn run_turn(
                 return Err(error("Codex 的问题已关闭，本轮未交付，请在原对话中继续"));
             }
             if value["method"] == "item/tool/call" && value.get("id").is_some() {
+                if let Some(tool)=value["params"]["tool"].as_str().filter(|name|sequence::supported(name)) {
+                    let result=match card_call(&value,&stream) {
+                        Ok((call,args))=>sequence::perform(app,db,id,turn,call,tool,args,None).await,
+                        Err(detail)=>Err(detail),
+                    };
+                    write_message(&mut writer,card_response(&value,result)).await?;
+                    continue;
+                }
                 if value["params"]["tool"] == "hyperframes_video" {
                     let result = match card_call(&value, &stream) {
                         Ok((call, args)) => {
@@ -1145,7 +1183,7 @@ async fn run_turn(
                 stream.provider_turn = Some(provider_turn.into());
                 if interactive && previous.is_none() {
                     db.set_local_chat_provider_thread(id, &provider_thread)?;
-                    db.set_local_chat_provider_tool_version(id, CARD_TOOL_VERSION)?;
+                    db.set_local_chat_provider_tool_version(id, if interactive {SEQUENCE_TOOL_VERSION} else {CARD_TOOL_VERSION})?;
                 }
                 db.set_local_chat_provider_turn(turn, provider_turn)?;
                 stream.start_confirmed = true;

@@ -362,3 +362,23 @@ Deno.test("public chat capability, private skill admission and temporary pending
     for (const [key,value] of before) { if (value === undefined) Deno.env.delete(key); else Deno.env.set(key,value); }
   }
 });
+
+Deno.test("sequence tools require an explicit v2 grant and return only bounded candidate fields", () => {
+  const input = { messages, engine: DSH_CHAT_ENGINE_V2, conversation_id: "c-test", tools_enabled: true };
+  assert(!("video_sequence_tools" in validateChatInput(input)));
+  assertEquals(validateChatInput({...input,video_sequence_tools:true}).video_sequence_tools,true);
+  for (const patch of [{engine:DSH_CHAT_ENGINE}, {skill:{id:"text-editor"}}, {tools_enabled:false}]) {
+    assertThrows(() => validateChatInput({...input,video_sequence_tools:true,...patch}),ChatInputError);
+  }
+  const segment = {candidate:"turn-handle",source:"shot",inMs:100,outMs:305,summary:"入画"};
+  const receipt = (segments: unknown[]) => ({success:true,tool:"search_library_video_segments",hits:[{segments}]});
+  assertEquals(parseChatToolReceipt(receipt([segment])),receipt([segment]));
+  for (const forbidden of [{...segment,path:"private"}, {...segment,assetId:"raw"}, {...segment,summary:"字".repeat(201)}, {...segment,outMs:101}]) {
+    assertThrows(() => parseChatToolReceipt(receipt([forbidden])),ChatInputError);
+  }
+  assertThrows(() => parseChatToolReceipt(receipt(Array(9).fill(segment))),ChatInputError);
+  const view = {tool:"edit_canvas_sequence",success:true,sequenceId:"s",revision:2,durationMs:200,
+    slots:[{slotId:"slot",kind:"clip",inMs:10,outMs:210,takes:["alternate"]}]};
+  assertEquals(parseChatToolReceipt(view),view);
+  assertThrows(() => parseChatToolReceipt({...view,sourcePath:"local"}),ChatInputError);
+});

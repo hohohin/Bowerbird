@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
-import { chatFailure, chatResult, DSH_CHAT_ENGINE, DSH_CHAT_ENGINE_V2, isDshChatEngine, isDshChatModel, validChatCallId } from "../_shared/chat.ts";
+import { chatFailure, chatResult, DSH_CHAT_ENGINE, DSH_CHAT_ENGINE_V2, isDshChatEngine, isDshChatModel, isChatSequenceTool, validChatCallId } from "../_shared/chat.ts";
 import {
   ApiError,
   errorResponse,
@@ -157,7 +157,11 @@ Deno.serve(async (request: Request) => {
           tool && (!raw.arguments || typeof raw.arguments !== "object" || Array.isArray(raw.arguments))) {
         throw new ApiError("invalid_request", "DSH 请求或租约身份无效");
       }
-      const polled = await admin.rpc("poll_chat_dsh", {
+      if (raw.tool_name !== undefined && (!validChatCallId(raw.call_id) || !isChatSequenceTool(raw.tool_name))) {
+        throw new ApiError("invalid_request","视频工具名称无效");
+      }
+      const polled = await admin.rpc(raw.tool_name ? "poll_chat_named_tool" : "poll_chat_dsh", {
+        ...(raw.tool_name ? { p_tool:raw.tool_name } : {}),
         p_id: raw.job_id, p_lease: raw.lease_id, p_call: raw.call_id ?? null, p_arguments: tool ? raw.arguments : null,
       });
       if (polled.error) throw new ApiError("invalid_request", "DSH 工具请求已失效或与已有请求冲突", false, 409);

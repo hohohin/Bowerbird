@@ -609,6 +609,7 @@ impl Database {
                 } else {
                     let node_id = projection_id("gen-parent", &value.job_id, &value.turn_key, "0");
                     let payload = serde_json::to_string(&AssetNodePayloadV1 {
+                        video_clip: None,
                         draft_document_id: None,
                         workflow_source: None,
                         workflow_generation_group: None,
@@ -747,6 +748,7 @@ impl Database {
                     new_reference_ids.push(node_id.clone());
                 }
                 let payload = serde_json::to_string(&AssetNodePayloadV1 {
+                    video_clip: None,
                     draft_document_id: None,
                     workflow_source: None,
                     workflow_generation_group: None,
@@ -926,6 +928,7 @@ impl Database {
             occupied.push(placement::Rect {x:point.0,y:point.1,width:sizes[index].0,height:sizes[index].1});
             let snapshot = asset_snapshot(asset);
             let payload = serde_json::to_string(&AssetNodePayloadV1 {
+                video_clip: None,
                 draft_document_id: None,
                 workflow_source: None,
                 workflow_generation_group: None,
@@ -1168,6 +1171,7 @@ impl Database {
                         asset_id: Some(asset_id.clone()),
                         role: Some(CreativeNodeRole::Reference),
                         payload_json: serde_json::to_string(&AssetNodePayloadV1 {
+                            video_clip: None,
                             draft_document_id: None,
                             workflow_source: None,
                             workflow_generation_group: None,
@@ -1399,6 +1403,7 @@ impl Database {
                 asset_id: Some(asset.id.clone()),
                 role: Some(role_value),
                 payload_json: serde_json::to_string(&AssetNodePayloadV1 {
+                    video_clip: None,
                     draft_document_id: None,
                     workflow_source: None,
                     workflow_generation_group: None,

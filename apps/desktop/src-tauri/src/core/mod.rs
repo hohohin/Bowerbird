@@ -21,6 +21,8 @@ pub mod migrate;
 pub mod onboarding_pack;
 pub mod paths;
 pub mod preset;
+pub mod canvas_sequence;
+pub mod sequence_render_plan;
 pub mod project_canvas;
 pub mod project_canvas_backfill;
 pub mod projects;

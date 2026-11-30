@@ -198,6 +198,9 @@ export const useLocalChatStore = create<LocalChatState>((set, get) => ({
   send: async (input, payment = false, isCurrent = () => true) => {
     // An unaccepted workflow step may replay its saved input after a desktop upgrade.
     const provider = parseChatProvider(input.provider);
+    const sequenceOwner = input.sequenceGrant ? input.sequenceGrantAccount ?? useStore.getState().cloudAuth?.user_id : null;
+    const checkSequenceOwner = () => { if (input.sequenceGrant && (!sequenceOwner || sequenceOwner !== useStore.getState().cloudAuth?.user_id)) throw new Error("账号已切换，请重新授权本轮视频检索。"); };
+    checkSequenceOwner();
     if (provider && provider !== input.provider) input = { ...input, provider };
     const key = input.conversationId || JSON.stringify(
       input.agentNodeId ? ["card", input.projectId, input.agentNodeId] :
@@ -214,7 +217,7 @@ export const useLocalChatStore = create<LocalChatState>((set, get) => ({
       await ensureLocalChatEvents();
       // Retrying an uncertain IPC result must reuse its native idempotency key.
       // An accepted response clears it so a later intentional identical message is a new turn.
-      const fingerprint = JSON.stringify([input.projectId, input.conversationId ?? null, input.agentNodeId ?? null, input.provider ?? "codex-local", input.text, input.referenceAssetIds, input.cardDefaults ?? null, input.codexOptions ?? null, input.dshSkill ?? null, input.manualCardRun ?? false]);
+      const fingerprint = JSON.stringify([input.projectId, input.conversationId ?? null, input.agentNodeId ?? null, input.provider ?? "codex-local", input.text, input.referenceAssetIds, input.cardDefaults ?? null, input.codexOptions ?? null, input.dshSkill ?? null, input.manualCardRun ?? false, input.sequenceGrant ?? null, input.sequenceGrant ? useStore.getState().cloudAuth?.user_id : null]);
       const pending = pendingSubmissions.get(key);
       const requestId = input.requestId || (pending?.fingerprint === fingerprint ? pending.requestId : crypto.randomUUID());
       let authorization = typeof payment === "object" ? payment : undefined;
@@ -243,7 +246,8 @@ export const useLocalChatStore = create<LocalChatState>((set, get) => ({
       }
       if (!isCurrent()) throw new DOMException("本轮发送已取消", "AbortError");
       pendingSubmissions.set(key, { fingerprint, requestId });
-      const chat = await localChat.send({ ...input, requestId }, authorization);
+      checkSequenceOwner();
+      const chat = await localChat.send({ ...input, ...(sequenceOwner ? { sequenceGrantAccount:sequenceOwner } : {}), requestId }, authorization);
       const publish = isCurrent();
       if (publish) get().applyConversation(chat);
       pendingSubmissions.delete(key);

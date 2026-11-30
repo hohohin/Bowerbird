@@ -77,7 +77,7 @@ export function useCanvasHistoryExecutor({
     pushCanvasUndo({ kind: "geometry", projectId: draft.id, materials: materialBefore, graph: graphBefore, workflow: workflowBefore });
   }
 
-  async function applyCanvasUndo(entry: CanvasUndoEntry, mode: CanvasHistoryMode, consume: ConsumeCanvasHistory) {
+  async function applyCanvasUndo(entry: Exclude<CanvasUndoEntry, {kind:"sequence"}>, mode: CanvasHistoryMode, consume: ConsumeCanvasHistory) {
     const undo = mode === "undo";
     const action = undo ? "撤销" : "重做";
     if (entry.kind === "gallery") {

@@ -1,11 +1,12 @@
-import tool from "./chat-card-tool.json" with { type: "json" };
+import sequenceTools from "./chat-video-sequence-tools.json" with { type: "json" };
+import cardTool from "./chat-card-tool.json" with { type: "json" };
 import { callBowerbirdPlanningBridge } from "./bowerbird-planning-rpc.mjs";
 
 export const name = "bowerbird-chat-cards";
 export const inject = ["tools"];
 
 export function apply(ctx) {
-  ctx.tools.register({
+  for (const tool of [cardTool, ...sequenceTools]) ctx.tools.register({
     name: tool.name,
     description: tool.description,
     parameters: tool.inputSchema,

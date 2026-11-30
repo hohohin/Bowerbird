@@ -4,7 +4,7 @@ export const name = "bowerbird-chat-cards";
 export const inject = ["tools"];
 export function apply(ctx) {
   ctx.tools.presentAs("native");
-  ctx.tools.register({
+  for (const tool of [cardTool, ...sequenceTools]) ctx.tools.register({
     name: tool.name,
     description: tool.description,
     parameters: tool.inputSchema,
@@ -14,7 +14,7 @@ export function apply(ctx) {
       const response = await fetch(connection.endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${connection.token}` },
-        body: JSON.stringify({ sessionId: connection.session, callId: exec.callId, arguments: args }),
+        body: JSON.stringify({ sessionId: connection.session, callId: exec.callId, arguments: args, ...(tool === cardTool ? {} : { name: tool.name }) }),
         signal: exec.signal,
         redirect: "error",
       });
@@ -25,6 +25,6 @@ export function apply(ctx) {
   // A preset is the agent's ancestor scope: restrict inherited tools on the agent,
   // after this preset's own tool is registered and before its first model request.
   ctx.on("agent/created", ({ agent }) => {
-    if (agent.id === connection.session) agent.ctx.tools.restrict({ allow: [tool.name, "skill"] });
+    if (agent.id === connection.session) agent.ctx.tools.restrict({ allow: [cardTool.name, ...sequenceTools.map(t => t.name), "skill"] });
   });
 }

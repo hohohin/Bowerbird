@@ -835,6 +835,7 @@ impl Database {
                 id: ulid::Ulid::new().to_string(), project_id: project_id.to_owned(), thread_id: None,
                 kind: CreativeNodeKind::Asset, role: Some(CreativeNodeRole::Reference), asset_id: Some(asset.id.clone()),
                 payload_json: serde_json::to_string(&AssetNodePayloadV1 {
+                    video_clip: None,
                     draft_document_id: None,
                     schema_version: 1, snapshot, execution: None, workflow_source: None, workflow_generation_group: None,
                 })?,
@@ -1079,6 +1080,7 @@ impl Database {
         } else {
             let mut node = new_node.clone();
             node.payload_json = serde_json::to_string(&AssetNodePayloadV1 {
+                video_clip: None,
                 schema_version: 1, snapshot: asset_snapshot(asset), execution: None,
                 draft_document_id: Some(document_id.into()),
                 workflow_source: None, workflow_generation_group: None,
@@ -1109,6 +1111,7 @@ impl Database {
             params![node_id, now],
         )?;
         touch_canvas_tx(&tx, project_id, now)?;
+        crate::core::canvas_sequence::restore_node_tx(&tx, project_id, node_id)?;
         let restored = get_node_tx(&tx, node_id)?;
         tx.commit()?;
         Ok(restored)
@@ -1126,7 +1129,8 @@ impl Database {
             [node_id],
             |row| row.get(0),
         )?;
-        let removal = if node_is_execution_owned(&node) || referenced_by_execution {
+        let used_in_sequence = crate::core::canvas_sequence::detach_node_tx(&tx, &node.project_id, node_id)?;
+        let removal = if node_is_execution_owned(&node) || referenced_by_execution || used_in_sequence {
             tx.execute(
                 "UPDATE canvas_nodes SET hidden_at=COALESCE(hidden_at,?2),updated_at=?2 WHERE id=?1",
                 params![node_id, now],

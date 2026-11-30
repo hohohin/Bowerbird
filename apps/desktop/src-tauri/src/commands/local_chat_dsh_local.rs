@@ -309,6 +309,7 @@ fn preset_source(handshake: &Path) -> String {
     include_str!("local_chat_dsh_profile_tool.mjs")
         .replace("__STATE__", &json!(handshake.to_string_lossy()).to_string())
         .replace("__TOOL__", &card_tool_spec().to_string())
+        .replace("__SEQUENCES__", &json!(super::sequence::specs()).to_string())
 }
 
 fn module_name(source: &str) -> String {
@@ -887,6 +888,10 @@ async fn tool_call(
             axum::Json(json!({"error":"当前对话工具授权已失效"})),
         );
     }
+    if let Some(tool)=body["name"].as_str().filter(|n|*n!="create_canvas_cards") {
+        let result=super::sequence::perform(&state.app,&state.db,&state.id,&state.turn,body["callId"].as_str().unwrap(),tool,&body["arguments"],None).await;
+        return (axum::http::StatusCode::OK,axum::Json(result.unwrap_or_else(|e|json!({"success":false,"error":e.to_string()}))));
+    }
     let auth = state.app.state::<AuthClient>();
     let entitlement = state.app.state::<EntitlementService>();
     let result = super::super::local_chat_cards::create_cards(
@@ -923,7 +928,8 @@ impl Gateway {
         mut cancel: watch::Receiver<bool>,
     ) -> AppResult<Self> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let endpoint = format!("http://{}/cards", listener.local_addr()?);
+        let route=if super::sequence::granted(db,id,turn)?.is_some(){"/sequence-tools"}else{"/cards"};
+        let endpoint = format!("http://{}{route}", listener.local_addr()?);
         let token = format!("{}{}", uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
         let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let state = GatewayState {
@@ -936,7 +942,7 @@ impl Gateway {
             active: active.clone(),
         };
         let router = axum::Router::new()
-            .route("/cards", axum::routing::post(tool_call))
+            .route(route, axum::routing::post(tool_call))
             .layer(axum::extract::DefaultBodyLimit::max(512_000))
             .with_state(state);
         let cancellation = active.clone();
@@ -967,9 +973,10 @@ impl Drop for Gateway {
 
 fn preset_source_for_turn(endpoint: &str, token: &str, session: &str) -> String {
     format!(
-        "const connection = {};\nconst tool = {};\n{}",
+        "const connection = {};\nconst cardTool = {};\nconst sequenceTools = {};\n{}",
         json!({"endpoint":endpoint,"token":token,"session":session}),
         card_tool_spec(),
+        json!(if endpoint.ends_with("/sequence-tools"){super::sequence::specs()}else{vec![]}),
         include_str!("local_chat_dsh_tool.mjs")
     )
 }

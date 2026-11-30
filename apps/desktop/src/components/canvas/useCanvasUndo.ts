@@ -7,6 +7,7 @@ import type { WorkflowGeometry } from "../CanvasWorkflowLayer";
 import { useLatestCallback } from "../../lib/useCanvasFrame";
 
 export type CanvasUndoEntry =
+  | { kind: "sequence"; projectId: string; sequenceId: string; op: import("../../lib/canvasVideoSequence").SequenceEditOp }
   | { kind: "gallery"; projectId: string; edit: GalleryMerge }
   | { kind: "names"; projectId: string; before: Record<string, string | undefined> }
   | { kind: "content"; projectId: string; before: ProjectGraphNode; after: ProjectGraphNode; typedAt?: number; restoredMaterials?: CanvasNode[] }

@@ -21,7 +21,7 @@ use crate::db::Database;
 use crate::error::AppError;
 
 #[path = "library_video_frame.rs"]
-mod video_frame;
+pub(super) mod video_frame;
 use video_frame::VideoFrameOrigin;
 
 #[path = "library_annotation.rs"]

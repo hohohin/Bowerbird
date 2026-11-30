@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { chatResult, DSH_CHAT_ENGINE, DSH_CHAT_ENGINE_V2, h3OptimizationRunId, parseChatToolReceipt, type ChatInput, type ChatModelObservation } from "../../../cloud/supabase/functions/_shared/chat.ts";
+import { chatResult, DSH_CHAT_ENGINE, DSH_CHAT_ENGINE_V2, h3OptimizationRunId, parseChatToolReceipt, SEQUENCE_TOOL_NAMES, type ChatInput, type ChatModelObservation } from "../../../cloud/supabase/functions/_shared/chat.ts";
 import { NodeDshAcpPort } from "../harness/node-dsh-acp-port.ts";
 import { startLoopbackToolBridge } from "../harness/loopback-tool-bridge-server.ts";
 import { DEEPSEEK_CHAT_MAX_OUTPUT_TOKENS, isOfficialDeepSeekChatUpstream, startMeteredDeepSeekProxy, type MeteredDeepSeekProxyFetch } from "../harness/metered-deepseek-proxy.ts";
@@ -43,6 +43,7 @@ export async function runDshChat(input: ChatInput, identity: Identity, control: 
   const skill = input.skill && loadCloudTextSkill(input.skill.id === "text-editor"
     ? { id: input.skill.id, instruction: user.content } : input.skill, options.skillDir);
   const allowCards = !skill && input.tools_enabled;
+  const toolNames: string[] = allowCards ? ["create_canvas_cards", ...(input.video_sequence_tools ? SEQUENCE_TOOL_NAMES : [])] : [];
   const model = input.dsh_options?.model ?? options.upstream.model;
   const metering = native && nativeClaim?.model_metering === true;
   let paidMaxOutputTokens: number | undefined;
@@ -92,18 +93,19 @@ export async function runDshChat(input: ChatInput, identity: Identity, control: 
   let modelCallAllowed = true;
   const bridge = await startLoopbackToolBridge({
     async dispatch(call) {
-      if (!allowCards || call.toolName !== "create_canvas_cards" || !call.arguments || typeof call.arguments !== "object" || Array.isArray(call.arguments))
+      if (!toolNames.includes(call.toolName) || !call.arguments || typeof call.arguments !== "object" || Array.isArray(call.arguments))
         throw new Error("dsh_chat_tool_unavailable");
       const { acpCallId, args } = call.arguments as { acpCallId?: unknown; args?: unknown };
       if (typeof acpCallId !== "string" || !acpCallId || !args || typeof args !== "object" || Array.isArray(args))
         throw new Error("dsh_chat_tool_identity_invalid");
       const callId = createHash("sha256").update(JSON.stringify([identity.job_id, acpCallId])).digest("hex");
-      let response = await leased("tool_request", { call_id: callId, arguments: args });
+      let response = await leased("tool_request", { call_id: callId, arguments: args, ...(call.toolName === "create_canvas_cards" ? {} : { tool_name: call.toolName }) });
       while (!response.result) {
         await new Promise<void>(resolve => setTimeout(resolve, options.toolPollMs ?? 1000));
-        response = await leased("dsh_poll", { call_id: callId });
+        response = await leased("dsh_poll", { call_id: callId, ...(call.toolName === "create_canvas_cards" ? {} : { tool_name: call.toolName }) });
       }
       const value = parseChatToolReceipt(response.result);
+      if (("tool" in value ? value.tool : "create_canvas_cards") !== call.toolName) throw new Error("dsh_chat_receipt_mismatch");
       modelCallAllowed = true;
       return { callId, value };
     },
@@ -124,7 +126,7 @@ export async function runDshChat(input: ChatInput, identity: Identity, control: 
       { ...nativeClaim, previous_job_id: previous }, ephemeral);
     proxy = await startMeteredDeepSeekProxy({
       runId: identity.job_id, leaseId: identity.lease_id, phase: "chat", upstream: { ...options.upstream, model }, fetch: options.fetch,
-      signal: abort.signal, allowedToolNames: allowCards ? ["create_canvas_cards"] : [], paidMaxOutputTokens,
+      signal: abort.signal, allowedToolNames: toolNames, paidMaxOutputTokens,
       async beforeModel(request) {
         await leased("dsh_poll");
         const messages = request.messages as Array<{ role: string; content: unknown }>;
@@ -170,7 +172,7 @@ export async function runDshChat(input: ChatInput, identity: Identity, control: 
           new DeepSeekBackendError(code === "deepseek_transport_unknown" ? "deepseek_network_error" : "deepseek_invalid_response"));
       },
     });
-    port = await NodeDshAcpPort.create({ profileTemplateDir: options.profileTemplateDir, runtimeRoot: options.runtimeRoot, profileMode: "chat", chatOptions: input.dsh_options, imageCardProvider: input.image_card_provider, videoCardOptions: input.video_card_options, h3R2v: input.h3_r2v,
+    port = await NodeDshAcpPort.create({ profileTemplateDir: options.profileTemplateDir, runtimeRoot: options.runtimeRoot, profileMode: "chat", chatOptions: input.dsh_options, imageCardProvider: input.image_card_provider, videoCardOptions: input.video_card_options, videoSequenceTools: input.video_sequence_tools, h3R2v: input.h3_r2v,
       childEnvironment: bridge.childEnvironment(), providerEnvironment: proxy.childEnvironment(), promptTimeoutMs: 0, nativeSession: snapshot });
     await Promise.race([port.initialize(), stopped.promise]);
     sessionId = (await Promise.race([snapshot && previous

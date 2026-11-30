@@ -7,6 +7,12 @@
 - `get` 按原用户、job ID 或幂等键读取。`cancel` 停止原任务。旧 completion 与 v1 新单返回 426，已受理任务按原协议查单或结算；取消或结果未知按原任务身份处理。
 - `chat-worker` 校验专用 Worker Token 和租约。数据库派生账号隔离的会话键，Worker 按上次成功任务的原生快照续聊。持久会话卷只存原生会话状态，临时输入与输出沿私有 Storage 生命周期清理，账本与用量事实独立保存。[Worker](../agent-worker/README.md) · [Cloud 部署](DEPLOY.md)
 
+## 播放线工具协商（0105 已上线）
+
+`CHAT_VIDEO_SEQUENCE_TOOLS_ENABLED` 控制新单报价。桌面只在当轮授权且报价支持时提交 `video_sequence_tools: true`。`begin_chat_sequence_turn` 在原有免费/付费受理事务内持久化该能力。Worker 以 `poll_chat_named_tool` 递交工具名与参数；桌面按待办工具名回传经过字段白名单过滤的结果。`ack_chat_dsh` 核对用户、待办调用及租约，重复回执需与原结果一致。旧客户端继续用 `poll_chat_dsh` 调用普通建卡。
+
+生产已启用 0105 和两个 Edge Function，VPS 运行含 [工具规范](supabase/functions/_shared/chat-video-sequence-tools.json) 的 Worker。桌面需支持本轮授权。[上线与回退记录](#2026-11-30-播放线工具上线)关闭开关会停止新单协商，恢复已受理单使用其原有授权。检索回调接受候选句柄、摘要与时间码，序列回调接受本轮可操作的序列、槽位、备选与修订。生成或渲染仍由桌面显式执行。
+
 ## 测试期与正式计费
 
 DSH · Cloud 当前处于 DSH 上云测试阶段，用户暂时免费使用。现行测试价为 **0 Bcoin**，上游模型费用由 Bowerbird 承担。
@@ -70,6 +76,16 @@ where j.paid_billing is not null
        or h.status in ('held', 'pending_settlement'))
 group by j.status, h.status;
 ```
+
+### 2026-11-30 播放线工具上线
+
+11 月 30 日北京时间 23:49，共用 VPS Worker 切换到 `sha256:c2943f7b59e5fc64a84fa12e46277124e4051b27a376f9e2f8500058330099d6`。基础镜像 `sha256:8ea827b1c1de29e567c0414e9eee62e4f7d0088687ebf25c5c4f1544a977c68c` 仅叠加四个聊天运行文件和三个共享协议文件。基础镜像、断网候选和现役容器的统一技能经原 loader 校验均为 `82cbe0f330ca2a989eeb217c3a663ec8330b6ff115ae9fafb9c1aa546fd6a22e`。旧版 DSH 注册普通建卡工具，协商本轮授权的 DSH 另注册四个播放线工具。
+
+生产定向应用 `0105_chat_video_sequence_tools.sql`，LF 正文 SHA-256 为 `136c35313cc5f83ee386345f5acb2e9a281a55a1479fc03319f7a07418d9b2f4`。原 99 条迁移记录指纹相同，已有聊天任务的 `video_sequence_tools` 均为 false。原 `chat-proxy` v20 和 `chat-worker` v14 的源码分别合成发布候选。关闭态 v21／v15 的七份和三份运行文件经线上下载逐一比对。启用 `CHAT_VIDEO_SEQUENCE_TOOLS_ENABLED` 后，最终修订为 **chat-proxy v22**（JWT）和 **chat-worker v16**（专用 Worker 令牌），均为 ACTIVE。Supabase 自动刷新当时 21 个函数的配置版本，各自的打包摘要和 JWT 配置与开关切换前一致。
+
+无付费验收通过官网网关及 Supabase 直连进行。临时标记 QA 账号的两处报价都返回 0 Bcoin 和播放线能力，匿名报价均为 401。新旧回执针对不存在的原单均为 409。现役 Worker 对不存在租约的新旧协议均返回 200 和 `active:false`，拒绝未注册工具（400）和无效令牌（401）。QA 账号的聊天任务、积分预留均为零，删除后独立查询为 404。完整旧任务成功恢复、同键回放和真实素材编辑的覆盖来自隔离回归。本轮生产验收没有向模型提交任务。官网健康端点为 204。切换前后读回六类队列，活动任务及未到期租约均为零。Worker 的七个宿主与容器文件校验通过，运行配置和挂载指纹保持一致，重启 0、OOM 为 false。
+
+回退时先撤销本次功能开关，让已协商的任务及旧任务继续按原协议收尾。确认六条活动队列及有效租约为空后，可用 `sudo python3 /opt/bowerbird/deploy-backups/canvas-sequence-20261130/switch.py restore` 恢复前一镜像和七个宿主文件。原镜像标签为 `bowerbird/generation-worker:rollback-canvas-sequence-20261130`。VPS 的同一受保护目录保存旧 Edge 源码包 `rollback-edge-v20-v14.tgz`，SHA-256 为 `1e67c5f71b82860ebf09b588e8d92dc7255c9027767a9acb74dfc0686f7ac599`。两份旧 Edge 的独立源码备份在发布机 `%TEMP%/bowerbird-sequence-production-20261130/before-chat-proxy` 与 `before-chat-worker`，恢复时保留各自原 JWT 设置。保留 0105、原单、回执及计费历史。
 
 ### 2026-11-26 0096 关闭态部署
 

@@ -271,16 +271,18 @@ impl ActiveProjectContext {
 }
 
 fn project_from_row(row: &rusqlite::Row) -> rusqlite::Result<Project> {
+    // Migration 0021 used creation time independently for each missing timestamp.
+    let created_at = row.get("created_at")?;
     Ok(Project {
         id: row.get("id")?,
         name: row.get("name")?,
         workspace_path: row.get("workspace_path")?,
-        created_at: row.get("created_at")?,
+        created_at,
         asset_count: row.get("asset_count")?,
         kind: row.get("kind")?,
         title_source: row.get("title_source")?,
-        updated_at: row.get("updated_at")?,
-        last_opened_at: row.get("last_opened_at")?,
+        updated_at: row.get::<_, Option<i64>>("updated_at")?.unwrap_or(created_at),
+        last_opened_at: row.get::<_, Option<i64>>("last_opened_at")?.unwrap_or(created_at),
         archived_at: row.get("archived_at")?,
     })
 }
@@ -417,7 +419,7 @@ impl Database {
         let mut stmt = conn.prepare(
             "SELECT p.id, p.name, p.workspace_path, p.created_at, p.kind, p.title_source, p.updated_at, p.last_opened_at, p.archived_at, COUNT(pa.asset_id) AS asset_count \
              FROM projects p LEFT JOIN project_assets pa ON pa.project_id = p.id AND pa.asset_id IN (SELECT id FROM assets WHERE library_hidden=0) \
-             WHERE p.archived_at IS NULL GROUP BY p.id ORDER BY p.last_opened_at DESC, p.created_at DESC, p.id DESC",
+             WHERE p.archived_at IS NULL GROUP BY p.id ORDER BY COALESCE(p.last_opened_at, p.created_at) DESC, p.created_at DESC, p.id DESC",
         )?;
         let rows = stmt.query_map([], project_from_row)?;
         let mut out = Vec::new();
@@ -933,6 +935,43 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         db.migrate().unwrap();
         db
+    }
+
+    #[test]
+    fn legacy_project_timestamps_survive_reopen_without_rewriting_rows() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.db");
+        {
+            let mut conn = rusqlite::Connection::open(&path).unwrap();
+            crate::db::migrations::migrations().to_version(&mut conn, 65).unwrap();
+            conn.execute_batch(
+                "INSERT INTO projects(id,name,workspace_path,workspace_key,created_at,updated_at,last_opened_at) VALUES
+                 ('legacy','legacy','a','a',30,90,NULL),
+                 ('current','current','b','b',20,80,25),
+                 ('unfilled','unfilled','c','c',10,NULL,NULL),
+                 ('opened','opened','d','d',5,NULL,40);"
+            ).unwrap();
+        }
+        for _ in 0..2 {
+            let db = Database::open(&path).unwrap();
+            db.migrate().unwrap();
+            let projects = db.list_projects().unwrap();
+            let order: Vec<_> = projects.iter().map(|p| p.id.as_str()).collect();
+            assert_eq!(order, ["opened", "legacy", "current", "unfilled"]);
+            for (listed, expected) in projects.iter().zip([(5, 40), (90, 30), (80, 25), (10, 10)]) {
+                assert_eq!((listed.updated_at, listed.last_opened_at), expected);
+                let same = db.get_project(&listed.id).unwrap().unwrap();
+                assert_eq!((same.updated_at, same.last_opened_at), expected);
+            }
+            let untouched: i64 = db.conn.lock().unwrap().query_row(
+                "SELECT count(*) FROM projects WHERE
+                 (id='legacy' AND updated_at=90 AND last_opened_at IS NULL) OR
+                 (id='unfilled' AND updated_at IS NULL AND last_opened_at IS NULL) OR
+                 (id='opened' AND updated_at IS NULL AND last_opened_at=40)",
+                [], |row| row.get(0)
+            ).unwrap();
+            assert_eq!(untouched, 3);
+        }
     }
 
     fn prepare_quick_project(db: &Database) -> Project {

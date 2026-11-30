@@ -14,6 +14,14 @@ Agent 卡片和对话详情中的 DeepSeek 模型与思考强度必须是明确�
 
 旧 `deepseek-cloud` 与 `dsh-vps-v1` 新请求返回 426。旧卡片和草稿发新消息时映射到 DSH · Cloud，已受理原单仍用原协议、账号与键查询。Agent 卡片改动应同步验证三个 provider。独立异步 Agent Run 的入口见 [架构地图](Bowerbird开发计划.md#agent-与对话)。桌面安装包边界见 [发布记录](DESKTOP-UPDATES.md)。
 
+### 视频片段检索与播放线（源码候选）
+
+创作区、对话详情和画板 Agent 卡的「视频检索」共用本轮授权选择。选择素材范围、目标播放线及是否允许写入后，点击「允许本轮使用」；接受发送后需为下一轮重新授权。序列回执支持定位、预览与撤销。
+
+客户端发送 `sequenceGrant` 时，桌面按本轮记录项目、目录或全库范围、允许写入与否、选中或最近的播放线、发起账号。新工具共用 [JSON Schema](../apps/cloud/supabase/functions/_shared/chat-video-sequence-tools.json)。`search_library_video_segments` 返回带时间码的候选句柄，`get_canvas_sequence` 返回序列修订和槽位。`assemble_video_sequence` 和 `edit_canvas_sequence` 要求本轮写入授权及当前 Pro 权益。后者还校验 `slotId` 和 `expectedRevision`。片段、备选、分区和工具回执在同一桌面事务提交。生成占位等待用户手动启动。
+
+Codex 在新原生线程注册工具；旧原生线程需要新建对话以取得新工具。本机 DSH 通过仅绑定当前轮次的回环桥调用。DSH · Cloud 在报价、桌面授权和 Worker 工具集三者协商成功后可用。宿主只接收授权命中摘要、时间码和操作所需标识；本机保存素材映射和原件版本。相同轮次、调用号、工具名及参数重放最初结果。历史取回仅回放本机已提交的回执。
+
 ### DSH · Cloud 按量计费候选
 
 账号拿到付费报价后，手动运行 Agent 卡片或给工作流上发条时，在创建运行记录前按实际模型各取一次报价。统一确认展示涉及的 Agent 卡片数、各模型最多轮数、费率、单轮预冻和合计。取消时不创建运行记录或新对话。循环按已知项数或运行允许的最多项数授权。定时与完成触发无现场授权，遇到付费步骤时显示可操作的失败原因。

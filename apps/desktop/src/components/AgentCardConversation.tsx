@@ -1,3 +1,5 @@
+import { ChatSequenceGrantControl, useChatSequenceGrant } from "./ChatSequenceGrantControl";
+import { openChatSequence } from "../lib/localChatSequence";
 import { ArrowUp, Check, ChevronRight, Copy, History, LoaderCircle, RotateCw, Square, Wrench } from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { agentChatOptions, type ChatCardDefaults, type ChatSummary } from "../lib/localChat";
@@ -19,6 +21,7 @@ export function AgentCardConversation({ summary, busy, blocked, history, runProm
   onRerun: () => void;
 }) {
   const id = summary.id;
+  const sequence = useChatSequenceGrant(summary.projectId,summary.provider,id);
   const chat = useLocalChatStore(state => state.conversations[id]);
   const draft = useLocalChatStore(state => state.drafts[id]);
   const sending = useLocalChatStore(state => !!state.sending[id]);
@@ -66,7 +69,8 @@ export function AgentCardConversation({ summary, busy, blocked, history, runProm
     try {
       await store.send({ projectId: summary.projectId, conversationId: id, provider: summary.provider,
         codexOptions: agentChatOptions(summary.provider, snapshot.codexOptions ?? summary.codexOptions),
-        text: snapshot.text.trim(), referenceAssetIds: snapshot.referenceAssetIds, cardDefaults: getCardDefaults() }, true);
+        sequenceGrant: sequence.grant, text: snapshot.text.trim(), referenceAssetIds: snapshot.referenceAssetIds, cardDefaults: getCardDefaults() }, true);
+      sequence.accepted(sequence.grant);
       if (localChatDraft(id) === snapshot) store.setDraft(id, { ...snapshot, text: "", referenceAssetIds: [] });
     } catch (error) {
       if (!(error instanceof ChatPaymentCancelled)) notifyError(error, "消息暂未发送，请查看对话状态后重试");
@@ -133,7 +137,13 @@ export function AgentCardConversation({ summary, busy, blocked, history, runProm
                   onClick={() => setExpanded(previous => new Set([...previous].filter(key => key !== message.id)))}>收起</button>}
               </article>}
             {chat.messages[index + 1]?.turnId !== message.turnId && chat.actions?.filter(action => action.turnId === message.turnId).map(action =>
-              <button type="button" key={action.id} className="workflow-agent-tool" onClick={() => onOpen(id)}>
+              action.sequenceId ? <div key={action.id} className="workflow-agent-reply-actions">
+                {action.status === "created" && <>
+                  <button type="button" onClick={() => openChatSequence({projectId:summary.projectId,sequenceId:action.sequenceId!,slotId:action.slotId})}>定位播放线</button>
+                  <button type="button" onClick={() => openChatSequence({projectId:summary.projectId,sequenceId:action.sequenceId!,slotId:action.slotId,play:true})}>预览成片</button>
+                </>}
+                <button type="button" onClick={() => onOpen(id)}>{action.status === "created" ? "查看操作" : "已撤销"}</button>
+              </div> : <button type="button" key={action.id} className="workflow-agent-tool" onClick={() => onOpen(id)}>
                 <Wrench size={12} />{action.status === "created" ? "已创建" : "已撤销"} · {action.cards.map(card => card.title).join("、")}
               </button>)}
           </Fragment>;
@@ -152,6 +162,7 @@ export function AgentCardConversation({ summary, busy, blocked, history, runProm
       查看待发送的 {draft.referenceAssetIds.length} 个引用素材
     </button>}
     <span className="sr-only" role="status">{copied ? "已复制" : ""}</span>
+    <ChatSequenceGrantControl state={sequence} disabled={busy || blocked || sending} />
     <div className="workflow-agent-composer workflow-agent-input">
       <textarea ref={input} rows={1} aria-label="续聊消息" placeholder="继续对话…" value={draft?.text ?? ""}
         onChange={event => useLocalChatStore.getState().setDraft(id, { ...localChatDraft(id), text: event.target.value })}

@@ -4,6 +4,9 @@
 #[cfg(test)]
 #[path = "ingest_heic_tests.rs"]
 mod heic_tests;
+#[path = "sequence_publish.rs"]
+mod sequence_publish;
+pub(crate) use sequence_publish::recover as recover_sequence_publications;
 
 use std::fs;
 use std::net::{IpAddr, SocketAddr};
@@ -271,7 +274,7 @@ pub fn ingest_generated_with_visibility(
     source_tag: &str,
     library_hidden: bool,
 ) -> AppResult<Asset> {
-    persist_generated(paths, db, source, session_id, source_tag, library_hidden, None, |_, _| Ok(()))
+    persist_generated(paths, db, source, session_id, source_tag, library_hidden, None, None, |_, _| Ok(()))
 }
 
 pub(crate) struct GeneratedAudioClip<'a> {
@@ -297,7 +300,16 @@ pub(crate) fn ingest_generated_audio_with(
     source_tag: &str,
     record: impl FnOnce(&rusqlite::Transaction<'_>, &Asset) -> AppResult<()>,
 ) -> AppResult<Asset> {
-    persist_generated(paths, db, source, None, source_tag, false, Some(clip), record)
+    persist_generated(paths, db, source, None, source_tag, false, Some(clip), None, record)
+}
+
+/// Publish a verified export or private generation reference using the same transaction as its consumer.
+pub(crate) fn ingest_sequence_video_with(
+    paths: &LibraryPaths, db: &Database, source: &Path, id: &str, clip: GeneratedAudioClip<'_>,
+    source_tag: &str, hidden: bool,
+    record: impl FnOnce(&rusqlite::Transaction<'_>, &Asset) -> AppResult<()>,
+) -> AppResult<Asset> {
+    persist_generated(paths, db, source, None, source_tag, hidden, Some(clip), Some(id), record)
 }
 
 fn persist_generated(
@@ -308,10 +320,11 @@ fn persist_generated(
     source_tag: &str,
     library_hidden: bool,
     clip: Option<GeneratedAudioClip<'_>>,
+    fixed_id: Option<&str>,
     record: impl FnOnce(&rusqlite::Transaction<'_>, &Asset) -> AppResult<()>,
 ) -> AppResult<Asset> {
     let meta = media::probe::probe(source)?;
-    let id = Ulid::new().to_string();
+    let id = fixed_id.map(str::to_owned).unwrap_or_else(|| Ulid::new().to_string());
     let name = source
         .file_stem()
         .and_then(|s| s.to_str())
@@ -321,19 +334,27 @@ fn persist_generated(
     let store_path = paths.asset_store_path(&id, &meta.ext)?;
     let parent = store_path.parent().unwrap();
     fs::create_dir_all(parent)?;
-    let staged = clip.map(|clip| -> AppResult<_> {
-        let mut staged = tempfile::Builder::new().prefix(".audio-trim-").suffix(".tmp").tempfile_in(parent)?;
+    let mut publication = fixed_id.map(|id| sequence_publish::Publication::begin(paths, id, &store_path)).transpose()?;
+    let stage_original = publication.as_ref().map(|p|p.original_stage());
+    if let Some(target) = &stage_original {
+        let mut copy=fs::File::create_new(target)?;
+        std::io::copy(&mut fs::File::open(source)?, &mut copy)?;
+        copy.sync_all()?;
+    }
+    let staged = clip.as_ref().filter(|_|publication.is_none()).map(|_| -> AppResult<_> {
+        let mut staged = tempfile::Builder::new().prefix(".media-publish-").suffix(".tmp").tempfile_in(parent)?;
         std::io::copy(&mut fs::File::open(source)?, staged.as_file_mut())?;
         staged.as_file().sync_all()?;
-        Ok((clip, staged))
+        Ok(staged)
     }).transpose()?;
-    if staged.is_none() { fs::copy(source, &store_path)?; }
+    if clip.is_none() { fs::copy(source, &store_path)?; }
 
-    let mut decoded = if staged.is_some() { None } else { image::open(&store_path).ok() };
+    let mut decoded = if clip.is_some() { None } else { image::open(&store_path).ok() };
 
     let thumb_path = if media::probe::is_video(&meta.ext) {
-        let p = paths.thumb_path(&id);
-        if let Err(error) = media::thumb::generate_video(&store_path, &p, 480) {
+        let p = publication.as_ref().map(|p|p.thumb_stage()).unwrap_or_else(||paths.thumb_path(&id));
+        let video = if clip.is_some() { source } else { &store_path };
+        if let Err(error) = media::thumb::generate_video(video, &p, 480) {
             tracing::warn!("video thumb failed for {}: {error}", source.display());
         }
         decoded = image::open(&p).ok();
@@ -365,6 +386,12 @@ fn persist_generated(
     };
 
     let now = Utc::now().timestamp();
+    // A Windows file copy can preserve the original timestamp independently of the ingest time.
+    let saved_file = stage_original.as_deref()
+        .or_else(|| staged.as_ref().map(|file| file.path()))
+        .unwrap_or(&store_path);
+    let saved_mtime = fs::metadata(saved_file)?.modified()?.duration_since(UNIX_EPOCH)
+        .ok().map(|time| time.as_secs() as i64);
     let mut asset = Asset {
         id: id.clone(),
         name,
@@ -383,24 +410,28 @@ fn persist_generated(
         source_url: None,
         folder_id: None,
         created_at: Some(now),
-        file_mtime: Some(now),
+        file_mtime: saved_mtime,
         generation_session_id: session_id.map(|s| s.to_string()),
         reference_count: 0,
         library_hidden,
     };
-    if let Some((clip, staged)) = staged {
+    if let Some(clip) = clip {
+        if publication.is_some() {
+            asset.thumb_path = thumb_path.is_file().then(||paths.thumb_path(&id).to_string_lossy().into_owned());
+        }
         asset.name = clip.name;
         asset.origin_path = None;
         asset.duration = Some(clip.duration);
-        asset.file_mtime = staged.as_file().metadata().and_then(|value| value.modified()).ok()
-            .and_then(|value| value.duration_since(UNIX_EPOCH).ok()).map(|value| value.as_secs() as i64);
         let mut published = false;
         let saved = db.insert_saved_asset_for_project(&asset, false, None, clip.project_id, |tx| {
             record(tx, &asset)?;
-            staged.persist_noclobber(&store_path).map_err(|error| error.error)?;
-            published = true;
+            if let Some(attempt) = publication.as_mut() {attempt.publish()?;}
+            else {staged.unwrap().persist_noclobber(&store_path).map_err(|error| error.error)?;published=true;}
             Ok(())
         });
+        if let Some(attempt)=publication.as_mut() {
+            if let Err(error)=attempt.finish(saved.is_ok()) {tracing::warn!("sequence publication cleanup deferred: {error}");}
+        }
         if let Err(error) = saved {
             if published { let _ = fs::remove_file(&store_path); }
             return Err(error);
@@ -831,6 +862,22 @@ mod tests {
         let mut bytes = Cursor::new(Vec::new());
         image.write_to(&mut bytes, ImageFormat::Png).unwrap();
         bytes.into_inner()
+    }
+
+    #[test]
+    fn generated_file_records_the_stored_copy_timestamp() {
+        let (_temp, paths, db) = setup();
+        let original = paths.root.join("generated.png");
+        make_png(&original, 20, 12, [2, 40, 127]);
+        let historical = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        fs::OpenOptions::new().write(true).open(&original).unwrap().set_modified(historical).unwrap();
+        let saved = ingest_generated(&paths, &db, &original, Some("run"), "comfy-video").unwrap();
+        let stored = db.get_asset(&saved.id).unwrap().unwrap();
+        let on_disk = fs::metadata(stored.store_path.unwrap()).unwrap().modified().unwrap()
+            .duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        assert_eq!(stored.file_mtime, Some(on_disk));
+        #[cfg(windows)]
+        assert_ne!(stored.file_mtime, stored.created_at);
     }
 
     #[test]

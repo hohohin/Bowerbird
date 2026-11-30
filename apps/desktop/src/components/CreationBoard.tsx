@@ -1,3 +1,4 @@
+import { ChatSequenceGrantControl, useChatSequenceGrant } from "./ChatSequenceGrantControl";
 import { generationTaskNavigation, agentTaskNavigation } from "../lib/projectActivity";
 import { TacticalSelect } from "./TacticalSelect";
 import { userErrorMessage } from "../lib/userError";
@@ -205,6 +206,7 @@ export function CreationBoard({
   const selectedImageProvider = useStore((s) => s.activeGenProvider);
   const [generation, setGeneration] = useState<GenerationSettings>(() => initialDraft?.generation ?? { media: "image" });
   const isChat = composerMode === "chat";
+  const sequence = useChatSequenceGrant(prepareProject ? projectId : galleryProjectId ?? undefined, chatProvider, composerMode);
   const chatAccess = useChatProviderAccess();
   const chatModels = useChatCodexModels();
   const isVideo = generation.media === "video";
@@ -718,8 +720,9 @@ export function CreationBoard({
         const route = useStore.getState();
         if ((prepareProject && (!mounted.current || route.libraryHomeView !== origin.libraryHomeView))
           || !isWorkspaceOperationCurrent(originId, route.activeProjectId, route.projectRoutePending, origin.projectRouteRevision, route.projectRouteRevision)) return;
-        await onSendChat({ prompt: finalPrompt.trim(), references: [...references], provider: chatProvider,
+        await onSendChat({ sequenceGrant:sequence.grant, prompt: finalPrompt.trim(), references: [...references], provider: chatProvider,
           ...(chatCodexOptions !== undefined ? { codexOptions: { ...chatCodexOptions } } : {}) }, targetProjectId, sentDraft);
+        sequence.accepted(sequence.grant);
         const current = useStore.getState();
         if (mounted.current && (!prepareProject || current.libraryHomeView === origin.libraryHomeView)
           && claim.isCurrent() && isWorkspaceOperationCurrent(originId, current.activeProjectId, current.projectRoutePending, origin.projectRouteRevision, current.projectRouteRevision)) exitCreationMode();
@@ -1552,7 +1555,7 @@ export function CreationBoard({
             </div>
           </div>}
           <div className="composer-parameters">
-          {isChat ? <><ChatProviderSelect value={chatProvider} onChange={onChatProviderChange} access={chatAccess} disabled={submitting} />
+          {isChat ? <><ChatSequenceGrantControl state={sequence} disabled={submitting} /><ChatProviderSelect value={chatProvider} onChange={onChatProviderChange} access={chatAccess} disabled={submitting} />
             <CodexModelSelect allowServiceDefault provider={chatProvider} value={chatCodexOptions ?? {}} onChange={options => onChatCodexOptionsChange?.(options)} catalog={chatModels} disabled={submitting} /></> : <>
           {isVideo && <VideoControls composer channel={generation.videoChannel} options={videoOptions} onChange={(options, videoChannel = generation.videoChannel) => setGeneration({ ...generation, localVideo: undefined, media: "video", videoChannel, videoOptions: options, ratio })} ratio={ratio} onRatioChange={selectRatio}
             local={onGenerateLocalVideo ? { options: generation.localVideo, onSelect: () => { setLocalEnvironment({ ready: false, checking: true, message: "正在检测环境…" }); setGeneration({ ...generation, localVideo: { ...DEFAULT_COMFY_VIDEO } }); }, onChange: localVideo => setGeneration({ ...generation, localVideo }) } : undefined} />}

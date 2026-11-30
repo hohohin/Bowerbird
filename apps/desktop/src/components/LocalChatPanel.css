@@ -1197,3 +1197,17 @@ html[data-theme] .project-inspector-shell.local-chat-panel[data-chat-provider="c
     forced-color-adjust: none;
   }
 }
+
+.chat-sequence-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
+  font-size: 11px;
+  color: var(--bb-secondary);
+  white-space: nowrap;
+}
+.chat-sequence-trigger[aria-pressed="true"], .chat-sequence-trigger:hover:not(:disabled) { color: var(--bb-accent); }
+.chat-sequence-settings { display: grid; gap: 12px; }
+.chat-sequence-settings label { display: flex; align-items: center; gap: 8px; }
+.chat-sequence-settings p { margin: 0; color: var(--bb-muted); font-size: 12px; }

@@ -22,6 +22,10 @@ pub struct VideoAnalysis {
     text: String,
 }
 
+pub(super) fn sequence_description(db: &Database, asset_id: &str) -> AppResult<Option<String>> {
+    Ok(current_description(db,asset_id)?.map(|description| description.text))
+}
+
 fn current_description(db: &Database, asset_id: &str) -> AppResult<Option<VideoAnalysis>> {
     let Some(payload) = db.current_video_analysis_payload(asset_id)? else {
         return Ok(None);

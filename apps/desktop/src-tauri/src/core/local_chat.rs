@@ -1,4 +1,7 @@
 //! Durable chat identity and public transcript. Provider sessions are opaque resume tokens.
+#[path = "video_segment_search.rs"]
+pub(crate) mod video_segment_search;
+
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -113,6 +116,8 @@ pub struct ChatSendInput {
     pub reference_asset_ids: Vec<String>,
     pub placement: Option<ChatPlacement>,
     pub card_defaults: Option<super::local_chat_cards::ChatCardDefaults>,
+    pub sequence_grant: Option<video_segment_search::SequenceGrant>,
+    pub sequence_grant_account: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -340,6 +345,12 @@ fn request_fingerprint(input: &ChatSendInput, provider: ChatProvider) -> AppResu
     // Placement belongs to the first projection, not the identity of a replayed send.
     let mut fingerprint =
         serde_json::json!({"text":input.text.trim(),"referenceAssetIds":input.reference_asset_ids});
+    if let Some(grant) = &input.sequence_grant {
+        if input.dsh_skill.is_some() || input.agent_node_id.is_some() && !input.manual_card_run {
+            return Err(error("请在本轮手动对话中授权检索素材"));
+        }
+        fingerprint["sequenceGrant"] = serde_json::to_value(grant)?;
+    }
     if let Some(defaults) = &input.card_defaults {
         fingerprint["cardDefaults"] = serde_json::to_value(defaults)?;
     }
@@ -399,7 +410,10 @@ fn replay(conn: &Connection, input: &ChatSendInput) -> AppResult<Option<StartedC
     };
     let conversation = read(conn, &id)?.ok_or_else(|| error("对话记录不存在"))?;
     let mut original: serde_json::Value = serde_json::from_str(&request)?;
-    if let Some(object) = original.as_object_mut() { object.remove("resolvedCodexOptions"); }
+    if input.sequence_grant.is_some() && input.sequence_grant_account.as_deref().is_some_and(|id|original["sequenceAccount"].as_str()!=Some(id)) {
+        return Err(error("账号已切换，请重新授权本轮视频检索"));
+    }
+    if let Some(object) = original.as_object_mut() { object.remove("resolvedCodexOptions"); object.remove("sequenceAccount"); object.remove("sequenceSelected"); }
     if original["provider"] == "deepseek-cloud" {
         original["provider"] = serde_json::json!(ChatProvider::DshCloud);
     }
@@ -597,6 +611,9 @@ impl Database {
     }
 
     pub fn begin_local_chat(&self, input: &ChatSendInput) -> AppResult<StartedChat> {
+        self.begin_local_chat_bound(input,None)
+    }
+    pub fn begin_local_chat_bound(&self, input: &ChatSendInput, owner: Option<&str>) -> AppResult<StartedChat> {
         if let Some(options) = &input.codex_options { options.validate()?; }
         if let Some(defaults) = &input.card_defaults {
             defaults.validate()?;
@@ -694,6 +711,23 @@ impl Database {
         };
         let turn_id = ulid::Ulid::new().to_string();
         let mut request: serde_json::Value = serde_json::from_str(&request_fingerprint(input,provider)?)?;
+        if let Some(grant) = &input.sequence_grant {
+            let selected: Option<String> = if let Some(id) = &grant.sequence_id {
+                Some(tx.query_row(
+                    "SELECT id FROM canvas_video_sequences WHERE project_id=?1 AND id=?2 AND deleted=0",
+                    params![input.project_id, id], |r| r.get(0),
+                ).optional()?.ok_or_else(|| error("当前项目没有所选播放线"))?)
+            } else {
+                tx.query_row(
+                    "SELECT id FROM canvas_video_sequences WHERE project_id=?1 AND deleted=0 ORDER BY updated_at DESC,id LIMIT 1",
+                    [&input.project_id], |r| r.get(0),
+                ).optional()?
+            };
+            request["sequenceSelected"] = serde_json::json!(selected);
+        }
+        if let Some(owner)=owner.filter(|_|input.sequence_grant.is_some()) {
+            request["sequenceAccount"]=serde_json::json!(owner);
+        }
         if let Some(options) = &options { request["resolvedCodexOptions"] = serde_json::to_value(options)?; }
         tx.execute("INSERT INTO local_chat_turns(id,conversation_id,request_id,request_json,status,created_at,updated_at) VALUES(?1,?2,?3,?4,'running',?5,?5)",params![turn_id,id,input.request_id,request.to_string(),now])?;
         if let Some(defaults) = &input.card_defaults {
