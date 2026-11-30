@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile, unlink, writeFile } from 'node:fs/promises';
+import fs, { readFile, unlink, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import path from 'node:path';
 import { callTool } from '../core.mjs';
@@ -57,11 +57,94 @@ test('console publishes local branch commits and dirty working trees without tou
   assert.equal((await f.post('topic/green')).status, 202);
   const failedCheckout = await f.finished();
   assert.equal(failedCheckout.job.status, 'failed');
-  assert.match(failedCheckout.job.error, /filter|checkout/i);
+  assert.equal(failedCheckout.job.error, '创建临时工作树失败（Git checkout），请检查本机 Git 配置。');
   await unlink(attributes);
   assert.equal(f.git('worktree', 'list', '--porcelain'), worktrees);
   assert.equal(f.git('status', '--porcelain'), before);
   assert.deepEqual(await readFile(f.output), saved);
+});
+
+test('console publishes a linked branch from its working tree or clean HEAD without changing either checkout', async t => {
+  const f = await fixture(t);
+  const linked = await f.linkTopic();
+  const expected = f.branches.find(row => row.branch === 'topic/green');
+  assert.deepEqual(await f.listBranches(), f.branches.map(row => row.branch === expected.branch ? {
+    ...row, linkedWorktree: true, worktreeName: path.basename(linked.root),
+  } : row));
+  assert.deepEqual(Object.keys(expected).sort(), ['branch', 'committedAt', 'current', 'linkedWorktree', 'revision', 'worktreeName']);
+  assert.equal(expected.current, false);
+  assert.equal(expected.linkedWorktree, false);
+  assert.equal(expected.worktreeName, null);
+  const forged = await fetch(f.app.origin + '/api/export', {
+    method: 'POST', headers: { Origin: f.app.origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ branch: expected.branch, revision: expected.revision, clean: false, worktreePath: f.root }),
+  });
+  assert.equal(forged.status, 400);
+
+  const checkoutState = () => Promise.all([f, linked].map(async ({ root, git }) => ({
+    status: git('status', '--porcelain'),
+    branch: git('branch', '--show-current'),
+    index: await readFile(git('rev-parse', '--path-format=absolute', '--git-path', 'index').trim()),
+    project: await readFile(path.join(root, 'PROJECT.md'), 'utf8'),
+  })));
+  const before = await checkoutState();
+  assert.match(before[1].status, /^A  AGENTS\.md\r?\n M PROJECT\.md/);
+  const worktrees = f.git('worktree', 'list', '--porcelain', '-z');
+  const reader = createSnapshotReader(f.output);
+  for (const clean of [false, true]) {
+    assert.equal((await f.post(expected.branch, clean)).status, 202);
+    const { job, snapshot } = await f.finished();
+    assert.equal(job.status, 'done', JSON.stringify(job));
+    assert.equal(job.coverageStatus, 'checked');
+    const data = reader();
+    const overview = callTool(data, 'project_overview');
+    assert.equal(overview.branch, expected.branch);
+    assert.equal(overview.revision, expected.revision);
+    assert.equal(overview.isDirty, !clean);
+    assert.equal(snapshot.isDirty, !clean);
+    assert.equal(callTool(data, 'read_file', { path: 'PROJECT.md' }).lines[0].text, clean ? 'topic commit' : 'linked unstaged');
+    if (clean) assert.throws(() => callTool(data, 'read_file', { path: 'AGENTS.md' }), /unavailable/);
+    else assert.equal(callTool(data, 'read_file', { path: 'AGENTS.md' }).lines[0].text, 'linked staged');
+    assert.deepEqual(await checkoutState(), before);
+    assert.equal(f.git('worktree', 'list', '--porcelain', '-z'), worktrees);
+  }
+
+  f.git('worktree', 'remove', '--force', linked.root);
+  assert.deepEqual(await f.listBranches(), f.branches);
+  assert.equal((await f.post(expected.branch, false)).status, 409);
+  assert.equal((await f.post('broken', false)).status, 409);
+});
+
+test('console keeps the previous snapshot when a checkout changes during linked branch export', async t => {
+  for (const [change, clean, description] of [
+    ['detach', false, 'linked worktree detaches during working tree export'],
+    ['advance', true, 'linked branch advances during clean HEAD export'],
+    ['dirty', true, 'temporary checkout becomes dirty during clean HEAD export'],
+  ]) {
+    await t.test(description, async t => {
+      const f = await fixture(t);
+      const linked = await f.linkTopic();
+      assert.equal((await f.post('main', false)).status, 202);
+      assert.equal((await f.finished()).job.status, 'done');
+      const saved = await readFile(f.output);
+      const worktrees = f.git('worktree', 'list', '--porcelain', '-z');
+      const readSource = fs.open;
+      t.mock.method(fs, 'open', async (file, ...options) => {
+        if (typeof file === 'string' && path.basename(file) === 'PROJECT.md') {
+          if (change === 'detach') linked.git('switch', '--detach');
+          else if (change === 'advance') f.git('update-ref', 'refs/heads/topic/green', f.git('rev-parse', 'refs/heads/broken').trim());
+          else await writeFile(file, 'unexpected change in temporary worktree');
+        }
+        return readSource(file, ...options);
+      });
+      assert.equal((await f.post('topic/green', clean)).status, 202);
+      const { job } = await f.finished();
+      assert.equal(job.status, 'failed');
+      assert.match(job.error, /所选分支或提交已变化/);
+      assert.deepEqual(await readFile(f.output), saved);
+      if (change === 'dirty') assert.equal(f.git('worktree', 'list', '--porcelain', '-z'), worktrees);
+    });
+  }
 });
 
 test('console reuses a matching instance and exports the current working tree from the top action', async t => {

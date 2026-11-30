@@ -43,7 +43,8 @@ export async function fixture(t, consoleOptions) {
   await writeFile(path.join(root, 'untracked.txt'), 'untracked');
   app = await startBranchConsole(root, output, 0, consoleOptions);
   const state = () => fetch(app.origin + '/api/status').then(res => res.json());
-  const branches = await fetch(app.origin + '/api/branches').then(res => res.json());
+  const listBranches = () => fetch(app.origin + '/api/branches').then(res => res.json());
+  const branches = await listBranches();
   const post = (branch, clean = true, headers = {}) => fetch(app.origin + '/api/export', {
     method: 'POST', headers: { Origin: app.origin, 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify({ branch, clean, revision: branches.find(row => row.branch === branch)?.revision ?? '0'.repeat(40) }),
@@ -56,5 +57,14 @@ export async function fixture(t, consoleOptions) {
     }
     assert.fail('Export did not finish');
   }
-  return { root, output, git, app, state, branches, post, finished };
+  async function linkTopic() {
+    const worktree = path.join(dir, 'topic linked 工作树');
+    git('worktree', 'add', worktree, 'topic/green');
+    const linkedGit = (...args) => git('-C', worktree, ...args);
+    await writeFile(path.join(worktree, 'AGENTS.md'), 'linked staged');
+    linkedGit('add', 'AGENTS.md');
+    await writeFile(path.join(worktree, 'PROJECT.md'), 'linked unstaged');
+    return { root: worktree, git: linkedGit };
+  }
+  return { root, output, git, app, state, branches, listBranches, post, finished, linkTopic };
 }

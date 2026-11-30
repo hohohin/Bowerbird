@@ -127,15 +127,17 @@ async function load() {
   const branches = await api('branches');
   rows.replaceChildren();
   for (const entry of branches) {
+    const hasWorktree = entry.current || entry.linkedWorktree;
     const row = el('tr');
     const name = el('td', entry.branch);
     if (entry.current) name.append(el('small', '当前工作区'));
+    else if (entry.linkedWorktree) name.append(el('small', entry.worktreeName ? '外部工作树 · ' + entry.worktreeName : '外部工作树'));
     const revision = el('td');
     revision.append(el('code', entry.revision.slice(0, 9)));
     const options = el('td');
     const clean = el('input');
     clean.type = 'checkbox';
-    if (entry.current) {
+    if (hasWorktree) {
       const label = el('label');
       label.append(clean, ' 仅导出干净 HEAD');
       options.append(el('small', '默认含工作区改动'), label);
@@ -143,7 +145,7 @@ async function load() {
     const action = el('td');
     const button = el('button', '更新快照');
     button.setAttribute('aria-label', '更新快照 ' + entry.branch);
-    button.onclick = () => exportSnapshot({ branch: entry.branch, revision: entry.revision, clean: !entry.current || clean.checked });
+    button.onclick = () => exportSnapshot({ branch: entry.branch, revision: entry.revision, clean: !hasWorktree || clean.checked });
     action.append(button);
     row.append(name, revision, el('td', time(entry.committedAt)), options, action);
     rows.append(row);
