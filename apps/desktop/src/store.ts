@@ -287,8 +287,6 @@ interface State {
   setBoardActive: (active: boolean) => void;
   focusedThreadId: string | null;
   setFocusedThreadId: (id: string | null) => void;
-  projectTimelineScope: "focused" | "all";
-  setProjectTimelineScope: (scope: "focused" | "all") => void;
   projectUnreadThreads: Record<string, string[]>;
   markProjectThreadUnread: (projectId: string, threadId: string) => void;
   clearProjectThreadUnread: (projectId: string, threadId?: string | null) => void;
@@ -883,8 +881,6 @@ export const useStore = create<State>((set, get) => {
   boardOpen: false, // 创作模式未激活（对话框仍常驻显示；focus 编辑框激活）
   focusedThreadId: null,
   setFocusedThreadId: (focusedThreadId) => set({ focusedThreadId }),
-  projectTimelineScope: "focused",
-  setProjectTimelineScope: (projectTimelineScope) => set({ projectTimelineScope }),
   projectUnreadThreads: {},
   markProjectThreadUnread: (projectId, threadId) => set((state) => ({
     projectUnreadThreads: markThreadUnread(state.projectUnreadThreads, projectId, threadId),
@@ -1105,7 +1101,6 @@ export const useStore = create<State>((set, get) => {
     set((state) => ({
       projects: [project, ...state.projects.filter((candidate) => !candidate.provisional)],
       ...createProjectResetPatch(id),
-      projectTimelineScope: "focused",
     }));
     return id;
   }),

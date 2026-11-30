@@ -9,11 +9,9 @@ import type {
   CanvasEdge,
   CanvasNodeLayoutUpdate,
   CanvasViewInput,
-  CreativeViewMode,
   NewCanvasGroup,
   NewCanvasNode,
   ProjectCanvasSnapshot,
-  ProjectTimelineScope,
 } from "./types";
 
 export interface CanvasAssetSnapshot {
@@ -162,7 +160,6 @@ export interface HydratedProjectCanvas {
   pan: CanvasPoint;
   zoom: number;
   sourceWidth: number | null;
-  viewMode: CreativeViewMode;
 }
 
 interface AssetPayload {
@@ -383,9 +380,7 @@ export function projectCanvasViewInput(
   zoom: number,
   sourceWidth: number,
   workspaceWidth?: number,
-  viewMode: CreativeViewMode = "canvas",
   focusedThreadId: string | null = null,
-  timelineScope: ProjectTimelineScope = "focused",
   activeNodeId: string | null = null,
 ): CanvasViewInput {
   return {
@@ -397,8 +392,9 @@ export function projectCanvasViewInput(
     workspaceWidth: workspaceWidth ?? null,
     activeNodeId,
     focusedThreadId,
-    viewMode,
-    timelineScope,
+    // Keep the native canvas_views contract for databases created before the timeline was retired.
+    viewMode: "canvas",
+    timelineScope: "focused",
   };
 }
 
@@ -505,6 +501,5 @@ export function hydrateProjectCanvas(
     pan: { x: snapshot.view?.panX ?? 0, y: snapshot.view?.panY ?? 0 },
     zoom: snapshot.view?.zoom ?? 1,
     sourceWidth: snapshot.view?.sourcePanelWidth ?? null,
-    viewMode: snapshot.view?.viewMode ?? "canvas",
   };
 }

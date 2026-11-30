@@ -43,6 +43,7 @@ const canvasLibrary = new URLSearchParams(location.search).has("canvas-library")
 const resizeLibrary = new URLSearchParams(location.search).has("resize-library");
 const strictCanvas = new URLSearchParams(location.search).has("strict-canvas");
 const detailRoute = new URLSearchParams(location.search).has("detail-route");
+const legacyTimeline = new URLSearchParams(location.search).has("legacy-timeline");
 let canvasExists = !strictCanvas || !!sessionStorage.getItem("reference-fixture");
 w.store = useStore;
 const callbacks = new Map();
@@ -84,7 +85,8 @@ let snapshot = JSON.parse(sessionStorage.getItem("reference-fixture") || "null")
   canvas, nodes: [{ ...base, id: "old", x: 400, y: 300, payloadJson: payload("existing") },
     { ...base, id: "far", kind: "note", role: null, assetId: null, x: 20000, y: 88, payloadJson: '{"schema_version":1,"text":"远处既有节点"}' }],
   edges: [], groups: [], groupItems: [], threads: [{ id: "t", projectId: "p", title: "合成线程", archivedAt: null }],
-  executionLinks: [], view: { projectId: "p", panX: 100, panY: 60, zoom: 0.9, sourcePanelWidth: 300, viewMode: "canvas", timelineScope: "all" },
+  executionLinks: [], view: { projectId: "p", panX: 100, panY: 60, zoom: 0.9, sourcePanelWidth: 300, viewMode: legacyTimeline ? "timeline" : "canvas", timelineScope: "all",
+    ...(legacyTimeline ? { activeNodeId: "old", focusedThreadId: "t" } : {}) },
 };
 w.calls = [];
 function createFixtureNode(value: any) {

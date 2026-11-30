@@ -12,7 +12,6 @@ import {
   isOutsideFocusedThread,
   markThreadUnread,
   projectGraphVisibility,
-  projectTimelineProjection,
   resolveProjectFocusNode,
   resolveProjectFocusThread,
   summarizeProjectActivity,
@@ -24,23 +23,6 @@ import {
   agentArtifactNodeId,
   generationOutputNodeId,
 } from "../src/lib/projectNodeIds.ts";
-
-test("timeline focus filters only the projection, never the project graph", () => {
-  const nodes = [
-    { id: "a", threadId: "t1" },
-    { id: "b", threadId: "t2" },
-    { id: "free", threadId: null },
-  ];
-  const edges = [
-    { id: "e1", threadId: "t1" },
-    { id: "e2", threadId: "t2" },
-  ];
-  const focused = projectTimelineProjection(nodes, edges, "focused", "t1");
-  assert.deepEqual(focused.nodes.map((node) => node.id), ["a"]);
-  assert.deepEqual(focused.edges.map((edge) => edge.id), ["e1"]);
-  assert.equal(nodes.length, 3);
-  assert.equal(projectTimelineProjection(nodes, edges, "all", "t1").nodes.length, 3);
-});
 
 test("canvas thread focus subdues only nodes owned by another thread", () => {
   assert.equal(isOutsideFocusedThread("t2", "t1"), true);
@@ -221,7 +203,7 @@ test("thread-only task focus overrides an older saved workspace thread only afte
   assert.equal(resolveProjectFocusThread(threads, null), "rejected");
 });
 
-test("archived threads stay out of default canvas/activity but remain explicitly restorable", () => {
+test("archived threads stay out of the canvas projection without changing the source graph", () => {
   const nodes = [
     { id: "free", threadId: null },
     { id: "active", threadId: "thread-active" },
@@ -235,25 +217,6 @@ test("archived threads stay out of default canvas/activity but remain explicitly
   const defaultProjection = projectGraphVisibility(nodes, edges, archived);
   assert.deepEqual(defaultProjection.nodes.map((node) => node.id), ["free", "active"]);
   assert.deepEqual(defaultProjection.edges.map((edge) => edge.id), ["active-edge"]);
-
-  const restoreProjection = projectGraphVisibility(nodes, edges, archived, "thread-archived");
-  assert.deepEqual(restoreProjection.nodes.map((node) => node.id), ["free", "active", "archived"]);
-  assert.deepEqual(restoreProjection.edges.map((edge) => edge.id), ["active-edge", "archived-edge"]);
-});
-
-test("1000-node multi-thread timeline projection stays within the PB6 baseline", () => {
-  const nodes = Array.from({ length: 1000 }, (_, index) => ({
-    id: `node-${index}`,
-    threadId: `thread-${index % 20}`,
-  }));
-  const edges = Array.from({ length: 980 }, (_, index) => ({
-    id: `edge-${index}`,
-    threadId: `thread-${index % 20}`,
-  }));
-  const started = performance.now();
-  const projection = projectTimelineProjection(nodes, edges, "focused", "thread-7");
-  const elapsed = performance.now() - started;
-  assert.equal(projection.nodes.length, 50);
-  assert.equal(projection.edges.length, 49);
-  assert.ok(elapsed < 500, `timeline projection took ${elapsed.toFixed(2)}ms`);
+  assert.equal(nodes.length, 3);
+  assert.equal(edges.length, 2);
 });

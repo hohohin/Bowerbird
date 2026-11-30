@@ -1,11 +1,8 @@
-import { Archive, ArchiveRestore, LayoutDashboard, List, LoaderCircle, Magnet, Maximize2, Minus, Plus, Redo2, Undo2 } from "lucide-react";
+import { LoaderCircle, Magnet, Maximize2, Minus, Plus, Redo2, Undo2 } from "lucide-react";
 import type { RefObject } from "react";
-import { TacticalSelect } from "../TacticalSelect";
 import { notifyError } from "../../lib/notify";
-import type { CreativeThread, CreativeViewMode, ProjectTimelineScope } from "../../lib/types";
 import type { useImeGuard } from "../../lib/useImeGuard";
 import { userErrorMessage } from "../../lib/userError";
-import { useStore } from "../../store";
 import type { ActiveCanvasState } from "./canvasWorkspaceHelpers";
 
 interface CanvasWorkspaceHeaderProps {
@@ -15,7 +12,6 @@ interface CanvasWorkspaceHeaderProps {
   commitProjectTitle: () => void;
   cancelProjectTitle: () => void;
   titleIme: ReturnType<typeof useImeGuard>;
-  viewMode: CreativeViewMode;
   boardOpen: boolean;
   genEditing: string | null;
   selectedCanvasNodeIds: ReadonlySet<string>;
@@ -33,15 +29,7 @@ interface CanvasWorkspaceHeaderProps {
   redoCanvasAction: () => boolean;
   snapEnabled: boolean;
   toggleCanvasSnap: () => void;
-  threads: CreativeThread[];
-  timelineScope: ProjectTimelineScope;
-  focusedThreadId: string | null;
-  setProjectTimelineScope: (scope: ProjectTimelineScope) => void;
-  setFocusedThreadId: (threadId: string) => void;
-  markViewDirty: () => void;
-  focusedThreadIsArchived: boolean;
-  toggleFocusedThreadArchive: () => Promise<void>;
-  selectViewMode: (mode: CreativeViewMode) => void;
+  middleWheelZoomActive: boolean;
   stageRef: RefObject<HTMLDivElement>;
   zoomRef: { readonly current: number };
   zoomLabelRef: RefObject<HTMLSpanElement>;
@@ -52,11 +40,10 @@ interface CanvasWorkspaceHeaderProps {
 
 export function CanvasWorkspaceHeader({
   activeCanvas, activeCanvasRef, replaceActive, commitProjectTitle, cancelProjectTitle, titleIme,
-  viewMode, boardOpen, genEditing, selectedCanvasNodeIds, opening, savingVisible, loading,
+  boardOpen, genEditing, selectedCanvasNodeIds, opening, savingVisible, loading,
   currentWorkflowEntry, workflow, error, writeFailed, retryPendingWrites,
   canUndo, canRedo, undoCanvasAction, redoCanvasAction, snapEnabled, toggleCanvasSnap,
-  threads, timelineScope, focusedThreadId, setProjectTimelineScope, setFocusedThreadId, markViewDirty,
-  focusedThreadIsArchived, toggleFocusedThreadArchive, selectViewMode, stageRef, zoomRef, zoomLabelRef, zoomAround, fitCanvas, resetCanvasZoom,
+  middleWheelZoomActive, stageRef, zoomRef, zoomLabelRef, zoomAround, fitCanvas, resetCanvasZoom,
 }: CanvasWorkspaceHeaderProps) {
   return (
     <div className="canvas-board-toolbar">
@@ -88,12 +75,16 @@ export function CanvasWorkspaceHeader({
             }}
           />
         </span>
-        <small>
-          {viewMode === "canvas"
-            ? boardOpen || genEditing
-              ? "创作模式 · 点击素材加入创作"
-              : "浏览模式 · 双指移动 / 空格 + 左键 / 中键 平移"
-            : "项目内创作线程的顺序投影"}
+        <span className="canvas-toolbar-divider" aria-hidden="true" />
+        <div className="canvas-history-controls" role="group" aria-label="画板编辑历史">
+          <button type="button" title="撤销（Ctrl / ⌘ Z）" aria-label="撤销画布操作" disabled={!canUndo}
+            onPointerDown={event => event.preventDefault()} onClick={undoCanvasAction}><Undo2 size={14} /></button>
+          <button type="button" title="重做（Ctrl / ⌘ Shift Z）" aria-label="重做画布操作" disabled={!canRedo}
+            onPointerDown={event => event.preventDefault()} onClick={redoCanvasAction}><Redo2 size={14} /></button>
+        </div>
+        <span className="canvas-toolbar-divider" aria-hidden="true" />
+        <small className="canvas-board-mode" title={boardOpen || genEditing ? undefined : "双指滑动或按住空格加左键平移"}>
+          {boardOpen || genEditing ? "创作模式 · 点击素材加入创作" : "中键拖动平移 · 单击中键后滚轮缩放"}
         </small>
         {selectedCanvasNodeIds.size > 0 && (
           <small className="canvas-selection-count">
@@ -112,79 +103,13 @@ export function CanvasWorkspaceHeader({
         </small>}
       </div>
       <div className="canvas-zoom-controls" role="toolbar" aria-label="画板控制">
-        <button type="button" title="撤销（Ctrl / ⌘ Z）" aria-label="撤销画布操作" disabled={viewMode !== "canvas" || !canUndo}
-          onPointerDown={event => event.preventDefault()} onClick={undoCanvasAction}><Undo2 size={14} /></button>
-        <button type="button" title="重做（Ctrl / ⌘ Shift Z）" aria-label="重做画布操作" disabled={viewMode !== "canvas" || !canRedo}
-          onPointerDown={event => event.preventDefault()} onClick={redoCanvasAction}><Redo2 size={14} /></button>
         <button type="button" title="磁吸 N" aria-label="吸附对齐" aria-keyshortcuts="N" data-canvas-control="snap"
-          disabled={viewMode !== "canvas"} aria-pressed={snapEnabled} onClick={toggleCanvasSnap}><Magnet size={14} /></button>
-        <span className="canvas-toolbar-divider" aria-hidden="true" />
-        {viewMode === "timeline" && threads.length > 0 && (
-          <TacticalSelect
-            aria-label="时间线范围"
-            value={timelineScope === "all" ? "__all" : focusedThreadId ?? "__all"}
-            onValueChange={(value) => {
-              if (value === "__all") {
-                setProjectTimelineScope("all");
-              } else {
-                setFocusedThreadId(value);
-                setProjectTimelineScope("focused");
-                useStore.getState().clearProjectThreadUnread(activeCanvas.id, value);
-              }
-              markViewDirty();
-            }}
-          >
-            <option value="__all">项目全部活动</option>
-            <optgroup label="进行中的线程">
-              {threads.filter((thread) => thread.archivedAt == null).map((thread) => (
-                <option key={thread.id} value={thread.id}>{thread.title}</option>
-              ))}
-            </optgroup>
-            {threads.some((thread) => thread.archivedAt != null) && (
-              <optgroup label="已归档（选择后可恢复）">
-                {threads.filter((thread) => thread.archivedAt != null).map((thread) => (
-                  <option key={thread.id} value={thread.id}>{thread.title}</option>
-                ))}
-              </optgroup>
-            )}
-          </TacticalSelect>
-        )}
-        {viewMode === "timeline" && timelineScope === "focused" && focusedThreadId && threads.some((thread) => thread.id === focusedThreadId) && (
-          <button
-            type="button"
-            title={focusedThreadIsArchived ? "恢复当前线程" : "归档当前线程"}
-            aria-label={focusedThreadIsArchived ? "恢复当前线程" : "归档当前线程"}
-            onClick={() => void toggleFocusedThreadArchive()}
-          >
-            {focusedThreadIsArchived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
-          </button>
-        )}
-        <button
-          type="button"
-          className={viewMode === "canvas" ? "is-active" : ""}
-          title="画板视图"
-          aria-label="画板视图"
-          aria-pressed={viewMode === "canvas"}
-          onClick={() => selectViewMode("canvas")}
-        >
-          <LayoutDashboard size={14} />
-        </button>
-        <button
-          type="button"
-          className={viewMode === "timeline" ? "is-active" : ""}
-          title="时间线视图"
-          aria-label="时间线视图"
-          aria-pressed={viewMode === "timeline"}
-          onClick={() => selectViewMode("timeline")}
-        >
-          <List size={14} />
-        </button>
+          aria-pressed={snapEnabled} onClick={toggleCanvasSnap}><Magnet size={14} /></button>
         <span className="canvas-toolbar-divider" aria-hidden="true" />
         <button
           type="button"
           title="缩小"
           aria-label="缩小"
-          disabled={viewMode !== "canvas"}
           onClick={() => {
             const rect = stageRef.current?.getBoundingClientRect();
             if (rect) zoomAround(rect.left + rect.width / 2, rect.top + rect.height / 2, zoomRef.current - 0.15);
@@ -192,15 +117,15 @@ export function CanvasWorkspaceHeader({
         >
           <Minus size={14} />
         </button>
-        <button type="button" title="重置缩放到 100%（Shift+0）" aria-label="重置缩放到 100%" aria-keyshortcuts="Shift+0"
-          disabled={viewMode !== "canvas"} onClick={resetCanvasZoom} style={{ width: 44, fontSize: 10 }}>
+        <button type="button" className={middleWheelZoomActive ? "is-active" : undefined}
+          title="重置缩放到 100%（Shift+0）" aria-label="重置缩放到 100%" aria-keyshortcuts="Shift+0"
+          onClick={resetCanvasZoom} style={{ width: 44, fontSize: 10 }}>
           <span ref={zoomLabelRef}>{Math.round(zoomRef.current * 100)}%</span>
         </button>
         <button
           type="button"
           title="放大"
           aria-label="放大"
-          disabled={viewMode !== "canvas"}
           onClick={() => {
             const rect = stageRef.current?.getBoundingClientRect();
             if (rect) zoomAround(rect.left + rect.width / 2, rect.top + rect.height / 2, zoomRef.current + 0.15);
@@ -208,9 +133,10 @@ export function CanvasWorkspaceHeader({
         >
           <Plus size={14} />
         </button>
-        <button type="button" title="适应内容（Shift+1），适应选中项（Shift+2）" aria-label="适应内容" aria-keyshortcuts="Shift+1" disabled={viewMode !== "canvas"} onClick={fitCanvas}>
+        <button type="button" title="适应内容（Shift+1），适应选中项（Shift+2）" aria-label="适应内容" aria-keyshortcuts="Shift+1" onClick={fitCanvas}>
           <Maximize2 size={14} />
         </button>
+        <div className="canvas-wheel-zoom-status" role="status">{middleWheelZoomActive && "滚轮缩放中 · 中键或 Esc 退出"}</div>
       </div>
     </div>
   );

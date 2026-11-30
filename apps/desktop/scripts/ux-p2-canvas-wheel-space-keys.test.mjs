@@ -142,6 +142,102 @@ try {
   }
 
   const title = page.getByRole("textbox", { name: "项目名称", exact: true });
+  await zoom.click();
+  const [x, y, left, top] = await stage.evaluate(element => {
+    const rect = element.getBoundingClientRect();
+    for (const fraction of [0.65, 0.75, 0.55]) {
+      for (const distance of [340, 260, 160]) {
+        const x = Math.round(rect.left + rect.width * fraction), y = Math.round(rect.top + distance);
+        if ([x, x + 65].every(px => document.elementFromPoint(px, y) === element)) return [x, y, rect.left, rect.top];
+      }
+    }
+    throw new Error('No unoccupied stage point');
+  });
+  const mode = expected => page.waitForFunction(expected => document.querySelector("[data-canvas-stage]")
+    .classList.contains("is-wheel-zooming") === expected, expected);
+  const camera = () => plane.evaluate(element => {
+    const { a, e, f } = new DOMMatrix(element.style.transform);
+    return { scale: a, x: e, y: f };
+  });
+  const wheelAtPointer = async deltaY => {
+    const previous = await transform();
+    await page.mouse.move(x, y);
+    await page.mouse.wheel(0, deltaY);
+    await page.waitForFunction(before => document.querySelector(".canvas-plane").style.transform !== before, previous);
+    return camera();
+  };
+  const middle = () => page.mouse.click(x, y, { button: "middle" });
+  const activate = async () => { await middle(); await mode(true); };
+  const original = await camera();
+  await page.mouse.move(x, y);
+  await page.mouse.down({ button: "middle" });
+  await page.mouse.move(x + 2, y + 1);
+  await page.mouse.up({ button: "middle" });
+  await mode(true);
+  assert.deepEqual(await camera(), original, "sub-threshold movement does not pan");
+  assert.equal(await stage.evaluate(el => getComputedStyle(el).cursor), "ns-resize");
+  await page.getByRole("status").filter({ hasText: "滚轮缩放中" }).waitFor();
+  const zoomed = await wheelAtPointer(-150);
+  assert.ok(zoomed.scale > original.scale);
+  for (const [cursor, before, after] of [[x - left, original.x, zoomed.x], [y - top, original.y, zoomed.y]]) {
+    assert.ok(Math.abs((cursor - before) / original.scale - (cursor - after) / zoomed.scale) < 0.01, "scale is anchored at the mouse: " + JSON.stringify({ cursor, original, zoomed }));
+  }
+  assert.ok((await wheelAtPointer(150)).scale < zoomed.scale);
+  assert.equal(await wheel(grid), false, "active middle zoom preserves card scroll");
+  assert.equal(await wheel(workflowEditor), false, "active middle zoom preserves editor scroll");
+  await middle();
+  await mode(false);
+  const ordinaryWheel = await camera();
+  assert.deepEqual(await wheelAtPointer(70), { ...ordinaryWheel, y: ordinaryWheel.y - 70 });
+
+  await zoom.click();
+  const startPan = await camera();
+  await page.mouse.move(x, y);
+  await page.mouse.down({ button: "middle" });
+  await page.mouse.move(x + 4, y);
+  await page.mouse.up({ button: "middle" });
+  await mode(false);
+  assert.deepEqual(await camera(), { ...startPan, x: startPan.x + 4 }, "4px of movement pans the canvas");
+  await page.mouse.move(x, y);
+  await page.mouse.down({ button: "middle" });
+  await page.mouse.move(x + 65, y);
+  await page.mouse.move(x, y);
+  await page.mouse.up({ button: "middle" });
+  await mode(false);
+  assert.deepEqual(await camera(), { ...startPan, x: startPan.x + 4 }, "a drag back to the start is not a click");
+
+  for (const exit of [
+    () => title.click(),
+    () => page.keyboard.press("Escape"),
+    () => page.evaluate(() => window.dispatchEvent(new Event("blur"))),
+    () => page.evaluate(() => {
+      const dialog = document.createElement("div");
+      dialog.id = "middle-wheel-zoom-dialog";
+      dialog.role = "dialog";
+      dialog.setAttribute("aria-modal", "true");
+      document.body.append(dialog);
+    }),
+    () => page.evaluate(() => window.fixtureStore.setState(state => ({ projectRouteRevision: state.projectRouteRevision + 1 }))),
+  ]) {
+    await activate();
+    await exit();
+    await mode(false);
+    await page.evaluate(() => document.querySelector("#middle-wheel-zoom-dialog")?.remove());
+  }
+  await activate();
+  await page.mouse.click(x, y, { button: "right" });
+  await mode(false);
+  const canvasMenu = page.getByRole("menu");
+  await canvasMenu.waitFor();
+  await page.keyboard.press("Escape");
+  await canvasMenu.waitFor({ state: "hidden" });
+  await grid.click({ button: "middle" });
+  await mode(false);
+  await activate();
+  await page.waitForFunction(() => !document.querySelector("[data-canvas-stage]").classList.contains("is-wheel-zooming"), null, { timeout: 3000 });
+  await stage.focus();
+  await page.keyboard.press("Shift+Digit1");
+
   const savedTitle = await title.inputValue();
   await title.fill("取消这个项目名称");
   await title.press("Escape");
@@ -182,7 +278,8 @@ try {
   for (const theme of ["dark", "light"]) {
     await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
     await snap.focus();
-    await page.keyboard.press("Tab");
+    // Plain Tab toggles the canvas library and can restore focus on the next frame.
+    await page.keyboard.press("Shift+Tab");
     for (const id of ["document", "text", "section"]) {
       const node = stage.locator(`[data-canvas-node-id="${id}"]`);
       await node.focus();
@@ -245,7 +342,10 @@ try {
   await workflowAlert.getByRole("button", { name: "重试保存工作流", exact: true }).waitFor();
   assert.doesNotMatch(await workflowAlert.innerText(), /工作流加载失败/);
   assert.deepEqual(errors, []);
-  console.log("PASS canvas keyboard boundaries, non-passive wheel, edit recovery, focus outlines and diagonal hover");
+  console.log("PASS canvas keyboard boundaries, middle-wheel zoom, native scrolling, edit recovery, focus outlines and diagonal hover");
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
 } finally {
   await browser?.close();
   await server.close();

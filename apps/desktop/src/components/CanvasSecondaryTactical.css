@@ -195,21 +195,6 @@ html .app-popover.model-select-menu { border:1px solid var(--bb-line);border-rad
 .local-chat-history-entry-title svg { color:var(--bb-muted); }
 :is(.local-chat-panel,.local-chat-history) button:focus-visible { outline:1px dashed var(--holo-ink);outline-offset:3px; }
 
-/* Timeline rows use compact square records, with open separators and explicit focus. */
-.canvas-tactical .creative-timeline-layout { background:var(--cs-base); }
-.canvas-tactical .creative-timeline-list li { position:relative;border-color:transparent;border-radius:2px;background:var(--cs-card); }
-.canvas-tactical .creative-timeline-list li.is-selected { border-color:transparent;box-shadow:none;outline:1px dashed var(--holo-ink);outline-offset:2px; }
-.canvas-tactical .creative-timeline-list li.is-selected::after { content:"";position:absolute;right:4px;bottom:4px;width:3px;height:3px;background:var(--holo-pixel);box-shadow:var(--holo-glow);pointer-events:none; }
-.canvas-tactical .creative-timeline-list li strong { font-weight:500; }
-.canvas-tactical .creative-timeline-list li small { font-family:ui-monospace,Consolas,monospace; }
-.canvas-tactical .creative-timeline-locate { border-radius:2px;color:var(--cs-muted); }
-.canvas-tactical .creative-timeline-locate:hover { background:var(--holo-hover);color:var(--holo-ink); }
-.canvas-tactical .creative-timeline-agent-events { border-left-color:var(--cs-rule); }
-.canvas-tactical .creative-timeline-agent-events span { color:var(--cs-ink); }
-.canvas-tactical .creative-inspector { background:var(--cs-console);border-left-color:transparent; }
-.canvas-tactical .creative-inspector-heading { color:var(--cs-muted);font-family:ui-monospace,Consolas,monospace;letter-spacing:.5px; }
-.canvas-tactical .creative-inspector-relations { border-top-style:dashed;border-top-color:var(--cs-rule); }
-.canvas-tactical .creative-inspector-relations b { color:var(--cs-ink-soft,var(--cs-ink)); }
 .workflow-agent-input { border-color:transparent;border-radius:0;background:var(--holo-field); }
 .workflow-agent-events { border-left-width:1px;border-left-style:dashed; }
 .workflow-agent-events li { position:relative; }
@@ -294,7 +279,7 @@ html .app-popover.model-select-menu { border:1px solid var(--bb-line);border-rad
   .local-chat-history-entry:hover,.local-chat-card-action-buttons button:hover:not(:disabled),
   .workflow-generation-history-popover li button:hover,.workflow-template-library button:hover:not(:disabled),.workflow-reference-menu button:hover:not(:disabled),
   .canvas-tactical .canvas-text-stylebar button:hover,
-  .canvas-tactical .creative-timeline-locate:hover,.canvas-tactical .canvas-frequent-heading button:hover:not(:disabled) { animation:canvas-tactical-contact 160ms steps(1,end); }
+  .canvas-tactical .canvas-frequent-heading button:hover:not(:disabled) { animation:canvas-tactical-contact 160ms steps(1,end); }
 }
 @media (forced-colors:active) {
   .composer-glass .composer-mode-thumb,.composer-glass .generation-send-button:not(:disabled),.local-chat-send,

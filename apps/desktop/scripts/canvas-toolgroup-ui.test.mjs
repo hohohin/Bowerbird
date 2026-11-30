@@ -61,12 +61,12 @@ try {
   const y = bounds.y + bounds.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.clock.runFor(109);
+  await page.clock.runFor(150);
   assert.equal(await contentMenu.count(), 0);
   await page.mouse.up();
   assert.equal(await content.getAttribute("aria-pressed"), "true");
   await page.mouse.down();
-  await page.clock.runFor(110);
+  await page.clock.runFor(240);
   assert.equal(await contentMenu.count(), 1);
   const text = await contentMenu.getByRole("menuitem", { name: "文本卡片" }).boundingBox();
   await page.mouse.move(text.x + 50, text.y + text.height / 2, { steps: 4 });
@@ -75,7 +75,7 @@ try {
   assert.equal(await content.getAttribute("data-tip"), "文本卡片");
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.clock.runFor(110);
+  await page.clock.runFor(240);
   assert.equal(await contentMenu.count(), 1);
   await content.dispatchEvent("pointercancel", { pointerId: 1, pointerType: "mouse" });
   assert.equal(await contentMenu.count(), 0);
@@ -83,7 +83,7 @@ try {
   await page.reload({ timeout: 60000 });
   assert.equal(await group("content").getAttribute("data-tip"), "文本卡片");
   assert.deepEqual(errors, []);
-  console.log("PASS six slots, Agent SVG and shortcut order, paywall and focus, 109/110ms, slide release, tool memory");
+  console.log("PASS six slots, Agent SVG and shortcut order, paywall and focus, 150ms short click, 240ms hold, slide release, tool memory");
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

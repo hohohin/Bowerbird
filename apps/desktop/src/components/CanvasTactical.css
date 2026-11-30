@@ -59,11 +59,11 @@
 .canvas-tactical .canvas-source-toggle {--source-tab-background:var(--cs-screen);color:var(--cs-ink);}
 .canvas-tactical .canvas-source-toggle::before,
 .canvas-tactical .canvas-source-toggle::after {display:none;}
-.canvas-tactical .canvas-zoom-controls button,
+.canvas-tactical :is(.canvas-zoom-controls,.canvas-history-controls) button,
 .canvas-tactical .canvas-drawing-tools button {position:relative;border-radius:0;color:var(--cs-muted);background:transparent;}
-.canvas-tactical :is(.canvas-zoom-controls,.canvas-drawing-tools) button:is(:hover,:focus-visible) {color:var(--holo-ink);background:var(--holo-hover);animation:canvas-tactical-contact 160ms steps(1,end);}
-.canvas-tactical :is(.canvas-zoom-controls,.canvas-drawing-tools) button:is(.is-active,[aria-pressed=true]) {color:var(--cs-selected-ink);background:var(--cs-selected);}
-.canvas-tactical :is(.canvas-zoom-controls,.canvas-drawing-tools) button:is(.is-active,[aria-pressed=true])::before {content:"";position:absolute;right:3px;bottom:3px;width:2px;height:2px;background:var(--holo-pixel);box-shadow:var(--holo-glow);pointer-events:none;}
+.canvas-tactical :is(.canvas-zoom-controls,.canvas-history-controls,.canvas-drawing-tools) button:is(:hover,:focus-visible) {color:var(--holo-ink);background:var(--holo-hover);animation:canvas-tactical-contact 160ms steps(1,end);}
+.canvas-tactical :is(.canvas-zoom-controls,.canvas-history-controls,.canvas-drawing-tools) button:is(.is-active,[aria-pressed=true]) {color:var(--cs-selected-ink);background:var(--cs-selected);}
+.canvas-tactical :is(.canvas-zoom-controls,.canvas-history-controls,.canvas-drawing-tools) button:is(.is-active,[aria-pressed=true])::before {content:"";position:absolute;right:3px;bottom:3px;width:2px;height:2px;background:var(--holo-pixel);box-shadow:var(--holo-glow);pointer-events:none;}
 .canvas-tactical .canvas-drawing-tools hr {border-color:var(--cs-rule);margin:var(--tools-divider-gap,4px) 8px;}
 .canvas-tactical .canvas-drawing-tools button[data-tip]::after {border-radius:4px;}
 .canvas-workspace.canvas-tactical>.canvas-source-panel {background:var(--cs-console);border-color:transparent;border-radius:0 0 8px 0;box-shadow:8px 0 28px rgb(37 43 42 / .08);}
@@ -127,4 +127,4 @@
 @keyframes canvas-tactical-vertex-4{0%,20%{left:0;top:100%}100%{left:0;top:0}}
 @keyframes canvas-tactical-contact{0%,28%,62%,100%{opacity:1}14%,45%,78%{opacity:.25}}
 @keyframes canvas-tactical-signal{0%,80%,83%,87%,91%,100%{opacity:1}81%,85%,89%{opacity:.12}}
-@media(prefers-reduced-motion:reduce){.canvas-tactical :is(.canvas-zoom-controls,.canvas-drawing-tools,.app-topbar-leading,.library-view-segments,.workflow-card footer,.workflow-bindings) button,.canvas-tactical .workflow-card>header,.canvas-tactical .canvas-library-close,.canvas-tactical-image-pixels i,.canvas-tactical-telemetry i{animation:none}.canvas-tactical-image-pixels i:nth-child(1){left:0;top:0}.canvas-tactical-image-pixels i:nth-child(2){left:100%;top:0}.canvas-tactical-image-pixels i:nth-child(3){left:100%;top:100%}.canvas-tactical-image-pixels i:nth-child(4){left:0;top:100%}}
+@media(prefers-reduced-motion:reduce){.canvas-tactical :is(.canvas-zoom-controls,.canvas-history-controls,.canvas-drawing-tools,.app-topbar-leading,.library-view-segments,.workflow-card footer,.workflow-bindings) button,.canvas-tactical .workflow-card>header,.canvas-tactical .canvas-library-close,.canvas-tactical-image-pixels i,.canvas-tactical-telemetry i{animation:none}.canvas-tactical-image-pixels i:nth-child(1){left:0;top:0}.canvas-tactical-image-pixels i:nth-child(2){left:100%;top:0}.canvas-tactical-image-pixels i:nth-child(3){left:100%;top:100%}.canvas-tactical-image-pixels i:nth-child(4){left:0;top:100%}}

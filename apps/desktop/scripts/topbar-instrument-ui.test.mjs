@@ -83,6 +83,27 @@ try {
         const surface = { background: dark ? 'rgba(24, 24, 24, 0.94)' : 'rgba(239, 239, 239, 0.94)', border: '1px', radius: '0px',
           leftPadding: '8px', rightPadding: '8px', height: 34, blur: 'blur(8px)',
           shadow: dark ? 'rgba(0, 0, 0, 0.32) 0px 4px 14px 0px' : 'rgba(30, 35, 38, 0.1) 0px 4px 12px 0px' };
+        const [editing, viewport] = await page.locator('.canvas-board-toolbar > div').evaluateAll(groups =>
+          groups.map(group => [...group.querySelectorAll('button[aria-label]')].map(button => button.getAttribute('aria-label'))));
+        assert.deepEqual(editing, ['撤销画布操作', '重做画布操作']);
+        assert.deepEqual(viewport, ['吸附对齐', '缩小', '重置缩放到 100%', '放大', '适应内容']);
+        const boardShell = page.locator('.canvas-board-shell');
+        const titleField = page.getByRole('textbox', { name: '项目名称', exact: true });
+        await boardShell.evaluate(el => { el.style.width = '540px'; });
+        await titleField.fill('长项目名称用于验证窄画板标题缩略'.repeat(12));
+        const fit = await boardShell.evaluate(el => {
+          const [left, right] = el.querySelectorAll('.canvas-board-toolbar > div');
+          const area = el.getBoundingClientRect();
+          const buttons = [...left.querySelectorAll('.canvas-history-controls button')];
+          return {
+            contained: left.getBoundingClientRect().right <= right.getBoundingClientRect().left && right.getBoundingClientRect().right <= area.right,
+            sizes: buttons.map(button => [button.offsetWidth, button.offsetHeight]),
+          };
+        });
+        assert.equal(fit.contained, true, theme + ': long name and controls fit the narrow board');
+        assert.deepEqual(fit.sizes, [[30, 30], [30, 30]], theme + ': history buttons keep their target size');
+        await titleField.press('Escape');
+        await boardShell.evaluate(el => { el.style.width = ''; });
         assert.deepEqual(chrome, [surface, surface], `${theme}: project and canvas control bars keep readable surfaces`);
         const titleInk = await page.locator('.canvas-board-title').evaluate(el => getComputedStyle(el).color);
         const background = luminance(rgb(surface.background).map(component => component * 0.94 + (dark ? 255 : 0) * 0.06));

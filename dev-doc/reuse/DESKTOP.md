@@ -12,7 +12,7 @@
 
 - **用途／关键词**：平移、缩放、拖动、分批挂载、可见范围。
 - **入口**：[useCanvasFrame](../../apps/desktop/src/lib/useCanvasFrame.ts) 调度输入；[canvasDragPreview](../../apps/desktop/src/lib/canvasDragPreview.ts) 投射拖动位移；[canvasPaintWindow](../../apps/desktop/src/lib/canvasPaintWindow.ts) 裁剪屏外绘制。
-- **调用**：CanvasWorkspace 和 CanvasWorkflowLayer 按已恢复相机共用挂载范围；useWorkflowPortGeometry 随缩放测量受影响卡片。新连线通过 dragWire 登记实际显示端口。浮现的生成卡复用同一次拖动投影，随素材锚点移动。
+- **调用**：CanvasWorkspace 的中键滚轮缩放和修饰键缩放共用 [useCanvasCamera](../../apps/desktop/src/components/canvas/useCanvasCamera.ts) 与画板的指针锚定计算。CanvasWorkspace 和 CanvasWorkflowLayer 按已恢复相机共用挂载范围；useWorkflowPortGeometry 随缩放测量受影响卡片。新连线通过 dragWire 登记实际显示端口。浮现的生成卡复用同一次拖动投影，随素材锚点移动。
 - **边界／状态**：未挂载卡片用数据几何，未知拓扑回原计算；最终位置、撤销与持久化由 CanvasWorkspace 执行。[首屏响应](../PROJECT-CANVAS-PLAN.md#2026-11-21项目打开与首屏响应) · [Chrome／WebView2 夹具](../../apps/desktop/scripts/fixtures/canvas-interaction-performance/README.md)。
 
 ## 3D 导演预演

@@ -33,7 +33,9 @@ const dialog = page.getByRole("dialog", { name: "解锁 Pro" });
 const menu = page.getByRole("menu");
 const button = name => page.getByRole("button", { name, exact: true });
 const snap = controls.getByRole("button", { name: "吸附对齐" });
-const undo = controls.getByRole("button", { name: "撤销画布操作" });
+const history = page.getByRole("group", { name: "画板编辑历史" });
+const undo = history.getByRole("button", { name: "撤销画布操作" });
+const redo = history.getByRole("button", { name: "重做画布操作" });
 
 async function setAccount(tier) {
   await page.evaluate(tier => window.store.setState({
@@ -45,14 +47,16 @@ async function setAccount(tier) {
 
 async function checkToolbarActions() {
   assert.deepEqual(await controls.locator(":scope > button, :scope > .canvas-toolbar-divider").evaluateAll(elements => elements.map(el => el.getAttribute("aria-label") ?? "divider")),
-    ["撤销画布操作", "吸附对齐", "divider", "画板视图", "时间线视图", "divider", "缩小", "放大", "适应内容"]);
+    ["吸附对齐", "divider", "缩小", "重置缩放到 100%", "放大", "适应内容"]);
   assert.deepEqual(await controls.locator(".canvas-toolbar-divider").evaluateAll(elements => elements.map(el => {
     const box = el.getBoundingClientRect(); return [box.width, box.height, el.getAttribute("aria-hidden")];
-  })), [[1, 14, "true"], [1, 14, "true"]]);
+  })), [[1, 14, "true"]]);
   assert.equal(await undo.isDisabled(), true);
-  assert.equal(await button("画板视图").getAttribute("aria-pressed"), "true");
-  const picked = await button("画板视图").evaluate(el => getComputedStyle(el, "::after").height);
-  assert.equal(picked, "2px");
+  assert.equal(await redo.isDisabled(), true);
+  assert.deepEqual(await history.locator("button").evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label"))),
+    ["撤销画布操作", "重做画布操作"]);
+  assert.equal(await button("时间线视图").count(), 0);
+  assert.equal(await button("画板视图").count(), 0);
   await snap.hover();
   await page.waitForFunction(() => {
     const target = document.querySelector('[data-canvas-control="snap"]');
@@ -79,18 +83,6 @@ async function checkToolbarActions() {
   await page.keyboard.press("n");
   assert.equal(await snap.getAttribute("aria-pressed"), next, "typing in the project title does not change snapping");
   await page.keyboard.press("Escape");
-}
-
-async function checkTimeline() {
-  const pressed = await snap.getAttribute("aria-pressed");
-  await button("时间线视图").click();
-  assert.equal(await undo.isDisabled(), true);
-  assert.equal(await snap.isDisabled(), true);
-  assert.equal(await button("时间线视图").getAttribute("aria-pressed"), "true");
-  await page.keyboard.press("n");
-  assert.equal(await snap.getAttribute("aria-pressed"), pressed, "timeline route ignores canvas shortcuts");
-  await button("画板视图").click();
-  assert.equal(await snap.getAttribute("aria-pressed"), pressed);
 }
 
 async function checkToolGroups() {
@@ -172,6 +164,13 @@ async function checkToolGestures() {
     assert.equal(await content.getAttribute("aria-expanded"), "false");
     await page.clock.runFor(1);
     assert.equal(await content.getAttribute("aria-expanded"), "true");
+    assert.equal(await content.getAttribute("aria-pressed"), "false");
+    await page.mouse.click(...point);
+    assert.equal(await content.getAttribute("aria-expanded"), "false", "click closes the hover-open menu");
+    assert.equal(await content.getAttribute("aria-pressed"), "true", "click activates the outer tool");
+    await page.mouse.move(700, 100);
+    await page.mouse.move(...point);
+    await page.clock.runFor(240);
     await page.mouse.move(700, 100);
     await page.clock.runFor(139);
     assert.equal(await content.getAttribute("aria-expanded"), "true");
@@ -180,10 +179,14 @@ async function checkToolGestures() {
 
     await page.mouse.move(...point);
     await page.mouse.down();
-    await page.clock.runFor(109);
+    await page.clock.runFor(239);
     assert.equal(await content.getAttribute("aria-expanded"), "false");
     await page.clock.runFor(1);
     assert.equal(await content.getAttribute("aria-expanded"), "true");
+    await page.mouse.up();
+    assert.equal(await content.getAttribute("aria-expanded"), "true", "releasing a long press on the outer button leaves the menu open");
+    await page.mouse.down();
+    await page.clock.runFor(240);
     const bubble = menu.getByRole("menuitem", { name: "气泡便签", exact: true });
     const box = await bubble.boundingBox();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -217,6 +220,12 @@ async function checkFreeGeneration() {
   await canvas.focus();
   await page.keyboard.press("Control+z");
   await page.locator(`[data-workflow-card="${firstId}"]`).waitFor({ state: "detached" });
+  await redo.click();
+  await page.locator(`[data-workflow-card="${firstId}"]`).waitFor();
+  assert.equal(await canvas.evaluate(el => el === document.activeElement), true, "redo preserves canvas focus");
+  await undo.click();
+  await page.locator(`[data-workflow-card="${firstId}"]`).waitFor({ state: "detached" });
+  assert.equal(await canvas.evaluate(el => el === document.activeElement), true, "undo preserves canvas focus");
   await placeWorkflowCard(page, "生成卡片");
   const generation = page.locator(".workflow-card.is-generation").last();
   await generation.locator('[contenteditable="true"]').first().fill("画一只蓝色小鸟");
@@ -231,9 +240,14 @@ async function checkFreeGeneration() {
 }
 
 try {
-  await page.goto(fixtureUrl, { timeout: 90_000 });
+  await page.goto(fixtureUrl + "?legacy-timeline", { timeout: 90_000 });
   await page.locator('[data-canvas-node-id="old"]').waitFor();
   await page.waitForTimeout(400);
+  const legacyView = await page.evaluate(() => window.snapshot().view);
+  assert.equal(legacyView.viewMode, "timeline");
+  assert.equal(legacyView.timelineScope, "all");
+  assert.equal(await canvas.isVisible(), true);
+  assert.equal(await button("重置缩放到 100%").textContent(), "90%");
   await checkToolbarActions();
   const idle = await bounds();
   await page.evaluate(() => window.holdViewSave = true);
@@ -245,6 +259,12 @@ try {
   await page.evaluate(() => { window.holdViewSave = false; window.releaseViewSave(); window.releaseViewSave = null; });
   await page.locator(".canvas-save-state").waitFor({ state: "hidden" });
   assert.deepEqual(await bounds(), idle);
+  const savedView = await page.evaluate(() => window.snapshot().view);
+  assert.equal(savedView.viewMode, "canvas");
+  assert.equal(savedView.timelineScope, "focused");
+  assert.equal(savedView.activeNodeId, legacyView.activeNodeId);
+  assert.equal(savedView.focusedThreadId, legacyView.focusedThreadId);
+  assert.ok(savedView.zoom > legacyView.zoom);
   // Fast local saves must never flash the status, even for a single frame.
   await page.evaluate(() => {
     window.saveFrames = [];
@@ -314,7 +334,6 @@ try {
   await checkToolGroups();
   await checkToolGestures();
   await checkFreeGeneration();
-  await checkTimeline();
   if (native) {
     await mkdir(evidence, { recursive: true });
     await setAccount("free");
@@ -327,7 +346,7 @@ try {
     }
   }
   assert.deepEqual(errors, []);
-  console.log(`PASS [${native ? "WebView2" : "Chrome"}] stable save controls, canvas and timeline routing, undo/snap, tool groups, pointer and keyboard gestures, and account tiers.`);
+  console.log(`PASS [${native ? "WebView2" : "Chrome"}] stable save controls, legacy view restore/save, canvas-only toolbar, undo/redo/snap, tool groups, pointer and keyboard gestures, and account tiers.`);
 } catch (error) {
   console.error(error);
   throw error;

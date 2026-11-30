@@ -4,10 +4,9 @@ import type { canvasPaintWindow } from "../../lib/canvasPaintWindow";
 import { useCanvasFrame } from "../../lib/useCanvasFrame";
 
 export function useCanvasCamera({
-  projectId, viewMode, prioritize, repaintGesture, scheduleViewSave, cancelViewSave,
+  projectId, prioritize, repaintGesture, scheduleViewSave, cancelViewSave,
 }: {
   projectId: string | null;
-  viewMode: string;
   prioritize: (pan: CanvasPoint, zoom: number) => void;
   repaintGesture: () => void;
   scheduleViewSave: () => void;
@@ -34,7 +33,7 @@ export function useCanvasCamera({
       cancelEditorCenter();
       centeredEditorRef.current = null;
     };
-  }, [projectId, viewMode]);
+  }, [projectId]);
   const cameraSettleRef = useRef<ReturnType<typeof setTimeout>>();
   const cameraFrame = useCanvasFrame<void>(() => {
     paintCamera();

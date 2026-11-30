@@ -50,7 +50,6 @@ function png(width) {
 for (const size of [512, 1024, 2048, 4096]) png(size);
 const records = [];
 let displayPixelRatioEvents = [];
-let timelineVisibilityMode = null;
 async function open(scenario) {
   const page = await browser.newPage({ viewport: { width: 1800, height: 1200 }, deviceScaleFactor: 1 });
   const errors = [], requests = [];
@@ -123,17 +122,12 @@ try {
     assert.deepEqual(errors, []);
     records.push({ scenario, ...result, imageHttpRequests: requests.filter(url => url.endsWith('.png')).length });
     if (!baseline && scenario === 'mixed') {
-      const timelineButton = page.locator('button[aria-label="时间线视图"]');
-      const useViewButton = await timelineButton.isVisible();
-      timelineVisibilityMode = useViewButton ? 'real view controls' : 'stage class contract (view controls hidden)';
-      if (useViewButton) await timelineButton.click();
-      else await page.locator('.canvas-stage').evaluate(stage => stage.classList.add('is-view-hidden'));
+      await page.locator('.canvas-stage').evaluate(stage => stage.classList.add('is-view-hidden'));
       await page.waitForFunction(() => [...document.querySelectorAll('.canvas-stage img')].every(image => !image.src.includes('/__canvas_perf__/')));
       assert.equal(await page.locator('.canvas-stage [data-canvas-node-id]').count(), 330, 'Hidden view retains card geometry');
       assert.equal(await page.locator('.canvas-graph-edges path').count(), 9);
       assert.deepEqual(await page.evaluate(() => window.snapshot().nodes), beforeGeometry.nodes);
-      if (useViewButton) await page.locator('button[aria-label="画板视图"]').click();
-      else await page.locator('.canvas-stage').evaluate(stage => stage.classList.remove('is-view-hidden'));
+      await page.locator('.canvas-stage').evaluate(stage => stage.classList.remove('is-view-hidden'));
       await page.waitForFunction(() => [0, 1].every(index => document.querySelector(`[data-canvas-node-id="perf-node-${index}"] > img`)?.src.includes('/__canvas_perf__/')));
       await page.evaluate(() => document.querySelector('.canvas-stage').dispatchEvent(new WheelEvent('wheel', {
         bubbles: true, cancelable: true, deltaX: 20000, deltaY: 20000,
@@ -191,8 +185,8 @@ try {
   }
   const report = { mode: baseline ? 'before' : 'after', measuredAt: new Date().toISOString(), environment: 'Chrome headless; Vite development; synthetic IPC and compressed PNG fixtures; 1800x1200 DPR1',
     limitations: 'Decoded pixels count unique loaded img sources; this is a memory proxy, not process/GPU memory. Frame intervals include headless scheduling and development overhead; compare trends only, not native WebView2 FPS.',
-    checks: baseline ? ['330 mounted cards', '9 unchanged board-space edges'] : [...(tiersOnly ? [] : ['330 mounted cards', '9 unchanged board-space edges', 'zero offscreen poster extraction', 'visible-after-pan media loads', 'offscreen image source released', 'hidden timeline view releases media and canvas view restores it']), '512/1024/2048 upgrade', 'DPR upgrade/downgrade with real browser resize notification (CDP)', 'mock alpha 0/128 preserved', 'original image viewer'],
-    canvasWorkspaceSha256: createHash('sha256').update(await readFile(path.join(baseline ? frozen : live, 'components/CanvasWorkspace.tsx'))).digest('hex'), displayPixelRatioEvents, timelineVisibilityMode, records };
+    checks: baseline ? ['330 mounted cards', '9 unchanged board-space edges'] : [...(tiersOnly ? [] : ['330 mounted cards', '9 unchanged board-space edges', 'zero offscreen poster extraction', 'visible-after-pan media loads', 'offscreen image source released', 'hiding the stage releases media and revealing it restores media']), '512/1024/2048 upgrade', 'DPR upgrade/downgrade with real browser resize notification (CDP)', 'mock alpha 0/128 preserved', 'original image viewer'],
+    canvasWorkspaceSha256: createHash('sha256').update(await readFile(path.join(baseline ? frozen : live, 'components/CanvasWorkspace.tsx'))).digest('hex'), displayPixelRatioEvents, records };
   await writeFile(`${out}/${baseline ? 'before' : tiersOnly ? 'after-tiers' : 'after'}.json`, JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));
 } finally { await browser.close(); await server.close(); }

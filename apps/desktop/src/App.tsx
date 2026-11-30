@@ -245,7 +245,6 @@ function App() {
       if (state.activeProjectId !== target.projectId) return;
       state.setFocusedThreadId(target.threadId);
       if (target.threadId) {
-        state.setProjectTimelineScope("focused");
         state.clearProjectThreadUnread(target.projectId, target.threadId);
       }
     }).catch((error) => {

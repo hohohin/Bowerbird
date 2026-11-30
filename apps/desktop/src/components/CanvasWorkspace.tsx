@@ -139,7 +139,7 @@ import { canvasConversationTurn, canvasConversationTurns } from "../lib/canvasCo
 import { GenerationPanel } from "./GenerationPanel";
 import { CloudAgentSession } from "./CloudAgentPanel";
 import { AgentApprovalToggle } from "./AgentApprovalToggle";
-import { CreativeTimeline, generationStatusLabel } from "./CreativeTimeline";
+import { generationStatusLabel } from "../lib/generationStatus";
 import { api } from "../lib/api";
 import { externalFiles } from "../lib/externalFiles";
 import { selectCloudAgentResultArtifacts } from "../lib/cloudAgentResult";
@@ -150,7 +150,6 @@ import {
   supersededProjectTaskIds,
   isProjectNodeNavigable,
   projectGraphVisibility,
-  projectTimelineProjection,
   resolveProjectFocusNode,
   resolveProjectFocusThread,
 } from "../lib/projectActivity";
@@ -245,7 +244,6 @@ import type {
   CanvasNode as ProjectGraphNode,
   CreativeThread,
   GenJob,
-  CreativeViewMode,
 } from "../lib/types";
 
 const TextWorkspace = lazyModule(() => import("./TextWorkspace").then(module => ({ default: module.TextWorkspace })));
@@ -255,6 +253,11 @@ const FOLDER_WIDTH = 204;
 const FOLDER_HEIGHT = 178;
 
 const CANVAS_SNAP_ENABLED_KEY = "bowerbird.canvasSnapEnabled";
+const MIDDLE_WHEEL_ZOOM_IDLE_MS = 2000;
+const CANVAS_WHEEL_EDITOR = '.canvas-generation-revision, .workflow-agent-conversation, .workflow-agent-question-float, '
+  + '[data-workflow-card] :is(textarea, .workflow-prompt-editor, .workflow-preview, .workflow-text-result)';
+const CANVAS_SCROLL_CONTENT = '.canvas-text-grid, .text-file-excerpt.is-scrollable, .workflow-loop-results[open]';
+const CANVAS_WHEEL_ZOOM_OVERLAY = '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], dialog[open]';
 
 interface CanvasMarqueePress {
   origin: CanvasPoint;
@@ -359,11 +362,9 @@ export function CanvasWorkspace({
   const projectRouteRevision = useStore((state) => state.projectRouteRevision);
   const focusedThreadId = useStore((state) => state.focusedThreadId);
   const setFocusedThreadId = useStore((state) => state.setFocusedThreadId);
-  const timelineScope = useStore((state) => state.projectTimelineScope);
-  const setProjectTimelineScope = useStore((state) => state.setProjectTimelineScope);
   const canvasScope = useCanvasScope(() => ({
     activeCanvas: provisionalCanvas(project), nodes: [] as CanvasNode[], graphNodes: [] as ProjectGraphNode[], graphEdges: [] as CanvasEdge[],
-    snapshotPromptId: null as string | null, focusedNodeId: focusNodeId, viewMode: "canvas" as CreativeViewMode, frequentPicking: false,
+    snapshotPromptId: null as string | null, focusedNodeId: focusNodeId, frequentPicking: false,
     loading: true, loadFailed: false, entryCardIds: EMPTY_ENTRY_CARDS as ReadonlySet<string> | null, entryViewportReady: false,
     snapEnabled: (() => { try { return localStorage.getItem(CANVAS_SNAP_ENABLED_KEY) !== "false"; } catch { return true; } })(),
     selectedCanvasNodeIds: new Set<string>(), expandedFolderIds: new Set<string>(), guides: [] as CanvasSnapGuide[],
@@ -401,13 +402,12 @@ export function CanvasWorkspace({
   const [pendingNewCards, setPendingNewCards] = useState<string[]>([]);
   const pendingNewReferencesRef = useRef(new Map<string, ProjectGraphNode>());
   const appliedFocusRequestRef = useRef<string | null>(null);
-  const [viewMode, setViewMode, viewModeRef] = useCanvasScopeValue(canvasScope, "viewMode");
   const {
     pan, setPan, zoom, setZoom, panRef, zoomRef, stageRef, planeRef, gridElement, zoomLabelRef,
     centeredEditorRef, editorCenterFrameRef, cameraSettleRef, paintWindow, mediaZoomHandle, wheelStageRect,
     cameraFrame, paintCamera, settleCamera, scheduleCamera, cancelEditorCenter, readCanvasZoom, toBoardPoint,
   } = useCanvasCamera({
-    projectId, viewMode,
+    projectId,
     prioritize: (currentPan, currentZoom) => prioritizeEntry.current?.(currentPan, currentZoom),
     repaintGesture: () => { const marquee = marqueePressRef.current; if (marquee?.active) updatePan(marquee.cursor); },
     scheduleViewSave, cancelViewSave: () => clearTimeout(viewSaveTimer.current),
@@ -486,7 +486,7 @@ export function CanvasWorkspace({
   const videoTrimSaves = useRef(new Map<string, () => Promise<Asset>>());
   const [promptMenu, setPromptMenu] = useState<CanvasContextMenuState | null>(null);
   const transfer = useAssetTransferDialogs();
-  useEffect(() => { setPromptMenu(null); }, [projectId, viewMode]);
+  useEffect(() => { setPromptMenu(null); }, [projectId]);
   const viewSaveTimer = useRef<ReturnType<typeof setTimeout>>();
   const [documentEditor, setDocumentEditor] = useState<{ nodeId: string; projectId: string; initialDocument: TextWorkspaceDocument } | null>(null);
   const documentEditorSession = useRef(0);
@@ -495,7 +495,7 @@ export function CanvasWorkspace({
   const documentSaveRef = useRef<{ nodeId: string; payloadJson: string } | null>(null);
   const pendingDocumentInput = useRef<() => void>();
   const documentSaveTimer = useRef<ReturnType<typeof setTimeout>>();
-  useEffect(() => { setDocumentEditor(null); return () => { documentEditorSession.current++; flushDocumentCard(); }; }, [projectId, viewMode]);
+  useEffect(() => { setDocumentEditor(null); return () => { documentEditorSession.current++; flushDocumentCard(); }; }, [projectId]);
   useEffect(() => { setDocumentPromptLoad(null); }, [projectId]);
   const activeGenerationJob = useStore(state => activeJobId ? state.genJobs[activeJobId] ?? null : null, sameCanvasGenerationJob);
   const activeAgentRun = activeCloudAgentRunId ? cloudAgentRuns[activeCloudAgentRunId] ?? null : null;
@@ -525,7 +525,6 @@ export function CanvasWorkspace({
   const lastImportPointRef = useRef<{ projectId: string; routeRevision: number; point: CanvasPoint; at: number } | null>(null);
   const pastedNodeIds = useRef(new Set<string>());
   const focusedThreadIdRef = useMemo(() => ({ get current() { return useStore.getState().focusedThreadId; } }), []);
-  const timelineScopeRef = useMemo(() => ({ get current() { return useStore.getState().projectTimelineScope; } }), []);
   const sourceWidthRef = useRef(360); // Preserve the legacy saved view field; the library now fills the workspace.
   const groupsRef = useRef(new Map<string, CanvasGroup>());
   const { undoHistoryRef, redoHistoryRef, canUndo, canRedo, pushCanvasUndo, clearCanvasRedo, clearCanvasUndo, undoCanvasAction, redoCanvasAction } =
@@ -543,7 +542,7 @@ export function CanvasWorkspace({
   const titleBaselineRef = useRef(activeCanvas.title);
   const viewDirtyRef = useRef(false);
   const viewRevisionRef = useRef(0);
-  const { writeQueueRef, writeJournalRef, savingVisible, beginWrite, enqueueWrite, retryPendingWrites, flushCanvasWrites, flushDetachedView } = useCanvasPersistence({
+  const { writeQueueRef, writeJournalRef, savingVisible, enqueueWrite, retryPendingWrites, flushCanvasWrites, flushDetachedView } = useCanvasPersistence({
     reportError, clearError: () => setError(null),
     prepareFlush: () => {
       panFrame.flush();
@@ -564,8 +563,18 @@ export function CanvasWorkspace({
   const suppressNodeClickRef = useRef(false);
   const canvasDragHold = useRef(createCanvasDragHold());
   const canvasExportRef = useRef<AbortController | null>(null);
+  const [middleWheelZoomActive, setMiddleWheelZoomActive] = useState(false);
+  const middleWheelZoomRef = useRef(false);
+  const middleWheelZoomTimer = useRef<number>();
+  const stopMiddleWheelZoom = useCallback(() => {
+    window.clearTimeout(middleWheelZoomTimer.current);
+    middleWheelZoomRef.current = false;
+    setMiddleWheelZoomActive(false);
+  }, []);
   const panDragRef = useRef<{
     pointerId: number;
+    button: number;
+    middleClickAllowed: boolean;
     startX: number;
     startY: number;
     panX: number;
@@ -582,7 +591,7 @@ export function CanvasWorkspace({
   const localVideoAllowed = useStore(state => canUseComfyVideo(state.cloudAuth, state.cloudEntitlement));
   const toolboxTestAccount = useStore(({ cloudAuth, cloudEntitlement }) => cloudAuth?.logged_in === true
     && !!cloudAuth.user_id && cloudEntitlement?.user_id === cloudAuth.user_id && cloudEntitlement.is_test_account === true);
-  useEffect(() => { setToolUpgradeOpen(false); setTriggerArmed(false); }, [projectId, viewMode]);
+  useEffect(() => { setToolUpgradeOpen(false); setTriggerArmed(false); }, [projectId]);
   const [artboardDialog, setArtboardDialog] = useState<{ nodeId: string; projectId: string; revision: number; composition: ArtboardComposition } | null>(null);
   useEffect(() => { setArtboardDialog(null); }, [projectId]);
   const workflowRef = useRef<WorkflowLayerHandle>(null);
@@ -871,7 +880,7 @@ export function CanvasWorkspace({
   }
   function activateToolbarTool(group: CanvasToolGroupId, tool: CanvasToolbarTool, point?: CanvasToolActivation) {
     const state = useStore.getState();
-    if (loadingRef.current || state.projectRoutePending || viewModeRef.current !== "canvas") return;
+    if (loadingRef.current || state.projectRoutePending) return;
     if (toolbarToolLocked(tool, state)) {
       setToolUpgradeOpen(true);
       return;
@@ -932,22 +941,22 @@ export function CanvasWorkspace({
       window.removeEventListener("keydown", escape, true);
       window.removeEventListener("blur", hold.cancel);
     };
-  }, [projectId, projectRouteRevision, projectRoutePending, viewMode, exploring]);
+  }, [projectId, projectRouteRevision, projectRoutePending, exploring]);
   // The refs own the live camera during gestures; React catches up when input settles.
   const activeDragId = layoutDragId ?? (activeDragRef.current?.moved ? activeDragRef.current.nodeId : null);
   const manyCanvasCards = Math.max(graphNodes.length, nodes.length) + workflowNodes.length >= 150;
   useLayoutEffect(() => {
-    if (!manyCanvasCards || !planeRef.current || !stageRef.current || loading || viewMode !== "canvas") return;
+    if (!manyCanvasCards || !planeRef.current || !stageRef.current || loading) return;
     const window = canvasPaintWindow(planeRef.current, stageRef.current);
     paintWindow.current = window;
     return () => { window.dispose(); paintWindow.current = null; };
-  }, [manyCanvasCards, projectId, loading, viewMode]);
+  }, [manyCanvasCards, projectId, loading]);
   useLayoutEffect(() => {
-    if (loading || viewMode !== "canvas" || !planeRef.current || !stageRef.current) return;
+    if (loading || !planeRef.current || !stageRef.current) return;
     const hover = canvasWireHover(planeRef.current, stageRef.current);
     return () => hover.dispose();
-  }, [projectId, loading, viewMode]);
-  useLayoutEffect(paintCamera, [pan.x, pan.y, zoom, projectId, loading, viewMode, manyCanvasCards, entryCardIds]);
+  }, [projectId, loading]);
+  useLayoutEffect(paintCamera, [pan.x, pan.y, zoom, projectId, loading, manyCanvasCards, entryCardIds]);
   useEffect(() => () => {
     clearTimeout(cameraSettleRef.current);
     clearDragProjection(activeDragRef.current);
@@ -983,7 +992,7 @@ export function CanvasWorkspace({
   const alignRequestedNodes = useLatestCallback((event: Event) => {
     const detail = (event as CustomEvent<CanvasAlignNodesEventDetail>).detail;
     if (!detail || detail.projectId !== activeCanvasRef.current.id || loadingRef.current
-      || viewModeRef.current !== "canvas" || useStore.getState().projectRoutePending) return;
+      || useStore.getState().projectRoutePending) return;
     alignNodes(detail);
   });
   useEffect(() => {
@@ -994,7 +1003,7 @@ export function CanvasWorkspace({
   const changeLayers = useLatestCallback((event: Event) => {
     const detail = (event as CustomEvent<CanvasLayerStepDetail>).detail;
     if (!detail || detail.projectId !== activeCanvasRef.current.id || loadingRef.current
-      || viewModeRef.current !== "canvas" || useStore.getState().projectRoutePending) return;
+      || useStore.getState().projectRoutePending) return;
     const sections = new Set(graphNodesRef.current.filter(node => node.kind === "note"
       && readCanvasNote(node).note_type === "section").map(node => node.id));
     const anchors = new Map(selectionAnchors().filter(node => !sections.has(node.id)).map(node => [node.id, node]));
@@ -1065,6 +1074,7 @@ export function CanvasWorkspace({
   }
 
   function lockWorkspaceInteraction() {
+    stopMiddleWheelZoom();
     const workspace = workspaceRef.current;
     if (!workspace) return;
     const focused = document.activeElement;
@@ -1207,9 +1217,7 @@ export function CanvasWorkspace({
       zoomRef.current,
       sourceWidthRef.current,
       workspaceRef.current?.getBoundingClientRect().width,
-      viewModeRef.current,
       focusedThreadIdRef.current,
-      timelineScopeRef.current,
       persistedProjectActiveNodeId(focusedNodeIdRef.current, graphNodesRef.current),
     );
     return enqueueWrite(async () => {
@@ -1288,9 +1296,7 @@ export function CanvasWorkspace({
       sourceWidthRef.current = hydrated.sourceWidth ?? 360;
       setPan(hydrated.pan);
       setZoom(hydrated.zoom);
-      setViewMode(hydrated.viewMode);
       setFocusedThreadId(snapshot.view?.focusedThreadId ?? null);
-      setProjectTimelineScope(snapshot.view?.timelineScope ?? "focused");
       const activeNodeId = snapshot.view?.activeNodeId ?? null;
       setFocusedNodeId(activeNodeId && snapshot.nodes.some((node) => (
         node.id === activeNodeId && isProjectNodeNavigable(node, archivedThreadIds)
@@ -1319,7 +1325,6 @@ export function CanvasWorkspace({
     sourceWidthRef.current = 360;
     setPan({ x: 0, y: 0 });
     setZoom(1);
-    setViewMode("canvas");
     titleBaselineRef.current = draft.title;
     setComposerSeedIds([]);
     viewDirtyRef.current = false;
@@ -1475,7 +1480,7 @@ export function CanvasWorkspace({
     const nextPan = { x: 60 - left * nextZoom, y: (stage.height - height * nextZoom) / 2 - top * nextZoom };
     zoomRef.current = nextZoom; panRef.current = nextPan;
     setZoom(nextZoom); setPan(nextPan); setSelectedCanvasNodeIds(new Set(rects.map(rect => rect.id)));
-    setViewMode("canvas"); markViewDirty();
+    markViewDirty();
   }
 
   async function startLocalChat(request: ChatComposeRequest) {
@@ -1531,7 +1536,6 @@ export function CanvasWorkspace({
     const activate = (threadId: string, parentNodeId: string | null) => {
       assertCurrentWorkspace();
       setFocusedThreadId(threadId);
-      setProjectTimelineScope("focused");
       useStore.getState().clearProjectThreadUnread(projectId, threadId);
       markViewDirty();
       return { threadId, parentNodeId, continuationRequestId };
@@ -1630,7 +1634,6 @@ export function CanvasWorkspace({
     }
     setThreads((current) => current.some((item) => item.id === created.id) ? current : [...current, created]);
     setFocusedThreadId(created.id);
-    setProjectTimelineScope("focused");
     useStore.getState().clearProjectThreadUnread(draft.id, created.id);
     markViewDirty();
     return { threadId: created.id, parentNodeId: null, continuationRequestId };
@@ -1941,8 +1944,7 @@ export function CanvasWorkspace({
       const eventProjectId = event.payload.projectId ?? projectId;
       const threadId = event.payload.threadId ?? null;
       const navigation = useStore.getState();
-      const threadIsOutsideFocus = navigation.projectTimelineScope === "focused"
-        && !!navigation.focusedThreadId
+      const threadIsOutsideFocus = !!navigation.focusedThreadId
         && navigation.focusedThreadId !== threadId;
       if (eventProjectId && threadId && (eventProjectId !== activeCanvasRef.current.id || threadIsOutsideFocus)) {
         navigation.markProjectThreadUnread(eventProjectId, threadId);
@@ -2004,7 +2006,6 @@ export function CanvasWorkspace({
         setPan(nextPan); setZoom(1);
         setSelectedCanvasNodeIds(new Set([target.id]));
         setFocusedNodeId(target.id); setFocusedThreadId(focusThreadId);
-        setViewMode("canvas");
         if (projectId && focusThreadId) useStore.getState().clearProjectThreadUnread(projectId, focusThreadId);
         markViewDirty();
       }
@@ -2029,12 +2030,10 @@ export function CanvasWorkspace({
       setZoom(1);
       if (focusProjectNode) {
         setSelectedCanvasNodeIds(new Set([target.id]));
-        setViewMode("canvas");
       }
       focusGraphNode(target.id);
     } else if (resolution.state === "thread-only" && threadResolution === "ready" && focusThreadId) {
       setFocusedThreadId(focusThreadId);
-      setProjectTimelineScope("focused");
       if (projectId) useStore.getState().clearProjectThreadUnread(projectId, focusThreadId);
       markViewDirty();
     }
@@ -2048,14 +2047,14 @@ export function CanvasWorkspace({
     // Wait for the project picker to close and restore its trigger focus first.
     const frame = requestAnimationFrame(() => {
       entryFocusProject.current = projectId;
-      if (exploring || viewMode !== "canvas" || !sourceCollapsed || scopedInspectorOpen
+      if (exploring || !sourceCollapsed || scopedInspectorOpen
         || workspaceRef.current?.closest("[inert]") || document.querySelector('[role="dialog"], [role="menu"]')) return;
       const focused = document.activeElement as HTMLElement | null;
       if (workspaceRef.current?.contains(focused) && focused?.closest('input, textarea, select, [role="combobox"], [contenteditable="true"]')) return;
       stageRef.current?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [projectId, opening, loadFailed, projectRoutePending, exploring, viewMode, sourceCollapsed, scopedInspectorOpen]);
+  }, [projectId, opening, loadFailed, projectRoutePending, exploring, sourceCollapsed, scopedInspectorOpen]);
 
   useEffect(() => {
     if (explainTutorialSources) { useLocalFileMode.getState().selectHierarchy({ kind: "projects", projectId }); setSourceCollapsed(false); }
@@ -2124,7 +2123,7 @@ export function CanvasWorkspace({
       && pendingUndo?.kind === "workflow" && !!pendingUndo.connectedGenerationId
       && target.closest("[data-workflow-card]")?.getAttribute("data-workflow-card") === pendingUndo.connectedGenerationId;
     if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "z"
-      && (!editing || connectedPrompt || !!target?.closest(".canvas-text-grid")) && !event.defaultPrevented && !scopedInspectorOpen && viewModeRef.current === "canvas"
+      && (!editing || connectedPrompt || !!target?.closest(".canvas-text-grid")) && !event.defaultPrevented && !scopedInspectorOpen
       && !activeDragRef.current
       && !document.querySelector('[role="dialog"][aria-modal="true"]') && undoHistoryRef.current.length > 0) {
       event.preventDefault();
@@ -2132,7 +2131,7 @@ export function CanvasWorkspace({
       return;
     }
     if (isCanvasRedoShortcut(event) && (!editing || !!target?.closest(".canvas-text-grid"))
-      && !event.defaultPrevented && !scopedInspectorOpen && viewModeRef.current === "canvas" && !activeDragRef.current
+      && !event.defaultPrevented && !scopedInspectorOpen && !activeDragRef.current
       && !document.querySelector('[role="dialog"][aria-modal="true"]') && redoHistoryRef.current.length > 0) {
       event.preventDefault();
       redoCanvasAction();
@@ -2142,7 +2141,7 @@ export function CanvasWorkspace({
     const navigationKey = event.shiftKey && ["Digit1", "Digit2", "Digit0"].includes(event.code);
     if (navigationKey || ["v", "a", "b", "n"].includes(drawingKey)) {
       if (event.ctrlKey || event.metaKey || event.altKey || event.repeat || event.isComposing || event.keyCode === 229
-        || editing || exploring || scopedInspectorOpen || viewModeRef.current !== "canvas" || loadingRef.current
+        || editing || exploring || scopedInspectorOpen || loadingRef.current
         || promptMenu || useStore.getState().contextMenu
         || document.querySelector('[role="menu"], [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')) return;
       event.preventDefault();
@@ -2159,7 +2158,7 @@ export function CanvasWorkspace({
     if (event.code === "Space") {
       if (scopedInspectorOpen || target?.closest('button, a, summary, [role="button"], [role="menuitem"]')
         || document.querySelector('[role="menu"], [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')) return;
-      if (!editing && viewModeRef.current === "canvas") {
+      if (!editing) {
         event.preventDefault();
         clearTimeout(peekIntent.current);
         spacePressedRef.current = true;
@@ -2277,9 +2276,7 @@ export function CanvasWorkspace({
       zoomRef.current,
       sourceWidthRef.current,
       workspaceRef.current?.getBoundingClientRect().width,
-      viewModeRef.current,
       focusedThreadIdRef.current,
-      timelineScopeRef.current,
       persistedProjectActiveNodeId(focusedNodeIdRef.current, graphNodesRef.current),
     );
     void flushDetachedView(async () => { await api.projectCanvasViewFlush(input); })
@@ -2336,58 +2333,6 @@ export function CanvasWorkspace({
     };
     return registerProjectCanvasCallback("rename", rename);
   }, []);
-
-  async function toggleFocusedThreadArchive() {
-    if (!focusedThreadId) return;
-    const thread = threads.find((item) => item.id === focusedThreadId);
-    if (!thread) return;
-    const operationProjectId = activeCanvasRef.current.id;
-    const operationRouteRevision = useStore.getState().projectRouteRevision;
-    const isCurrentWorkspace = () => {
-      const state = useStore.getState();
-      return isWorkspaceOperationCurrent(
-        operationProjectId,
-        state.activeProjectId,
-        state.projectRoutePending,
-        operationRouteRevision,
-        state.projectRouteRevision,
-      );
-    };
-    if (!isCurrentWorkspace()) return;
-    const endWrite = beginWrite();
-    setError(null);
-    try {
-      await flushCanvasWrites(false);
-      await enqueueWrite(async () => {
-        if (!isCurrentWorkspace()) return;
-        if (thread.archivedAt == null) {
-          await api.projectThreadArchive(thread.id);
-        } else {
-          await api.projectThreadRestore(thread.id);
-        }
-        if (!isCurrentWorkspace()) return;
-        const readEpoch = originalDeletionEpoch();
-        const snapshot = await api.projectCanvasGet(operationProjectId);
-        if (!isCurrentWorkspace()) return;
-        const exactAssets = await api.getAssetsByIds(projectCanvasAssetIds(snapshot.nodes));
-        if (!isCurrentWorkspace()) return;
-        if (!applySnapshot(snapshot, { restoreView: false }, exactAssets, operationRouteRevision, readEpoch)) return;
-        if (thread.archivedAt == null) {
-          setFocusedThreadId(null);
-          setProjectTimelineScope("all");
-        } else {
-          setFocusedThreadId(thread.id);
-          setProjectTimelineScope("focused");
-        }
-        markViewDirty();
-      });
-      if (writeJournalRef.current.failure != null) throw writeJournalRef.current.failure;
-    } catch (cause) {
-      if (isCurrentWorkspace()) setError(String(cause));
-    } finally {
-      endWrite();
-    }
-  }
 
   function setFolderExpanded(id: string, expanded: boolean) {
     const next = new Set(expandedFolderIdsRef.current);
@@ -2956,7 +2901,7 @@ export function CanvasWorkspace({
     if (!stage) return;
     function prepareDrop(event: Event) {
       const detail = (event as CustomEvent<ExplorerCanvasDropDetail>).detail;
-      if (loadingRef.current || viewModeRef.current !== "canvas"
+      if (loadingRef.current
         || detail.projectId !== activeCanvasRef.current.id || useStore.getState().projectRoutePending) return;
       const { projectId, clipboard } = detail;
       const placementRevision = useStore.getState().projectRouteRevision;
@@ -4535,6 +4480,38 @@ export function CanvasWorkspace({
     }
   }
 
+  useLayoutEffect(() => {
+    stopMiddleWheelZoom();
+  }, [projectId, projectRouteRevision, projectRoutePending, exploring, loadFailed, stopMiddleWheelZoom]);
+
+  useEffect(() => {
+    if (!middleWheelZoomActive) return;
+    const onPointerDown = (event: globalThis.PointerEvent) => {
+      if (event.button === 0 || event.button === 2) stopMiddleWheelZoom();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") stopMiddleWheelZoom();
+    };
+    const checkOverlay = () => {
+      if (document.querySelector(CANVAS_WHEEL_ZOOM_OVERLAY)) stopMiddleWheelZoom();
+    };
+    const observer = new MutationObserver(checkOverlay);
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["role", "open"] });
+    checkOverlay();
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", stopMiddleWheelZoom);
+    document.addEventListener("contextmenu", stopMiddleWheelZoom, true);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", stopMiddleWheelZoom);
+      document.removeEventListener("contextmenu", stopMiddleWheelZoom, true);
+      window.clearTimeout(middleWheelZoomTimer.current);
+    };
+  }, [middleWheelZoomActive, stopMiddleWheelZoom]);
+
   function beginPan(event: PointerEvent<HTMLDivElement>) {
     if (!event.currentTarget.contains(event.target as Node)) return;
     clearTimeout(peekIntent.current);
@@ -4567,8 +4544,15 @@ export function CanvasWorkspace({
     }
     event.preventDefault();
     event.currentTarget.focus({ preventScroll: true });
+    const target = event.target instanceof Element ? event.target : null;
+    const middleClickAllowed = event.button === 1 && !loadingRef.current && !useStore.getState().projectRoutePending
+      && !target?.closest(CANVAS_WHEEL_EDITOR + ", " + CANVAS_SCROLL_CONTENT
+        + ', textarea, input, select, button, a, [contenteditable="true"], .canvas-drawing-tools, ' + CANVAS_WHEEL_ZOOM_OVERLAY)
+      && !document.querySelector(CANVAS_WHEEL_ZOOM_OVERLAY);
     panDragRef.current = {
       pointerId: event.pointerId,
+      button: event.button,
+      middleClickAllowed,
       startX: event.clientX,
       startY: event.clientY,
       panX: panRef.current.x,
@@ -4583,7 +4567,12 @@ export function CanvasWorkspace({
     const marquee = marqueePressRef.current;
     if (marquee?.pointerId === event.pointerId) marquee.crossedThreshold ||= exceedsCanvasDragThreshold(
       { x: marquee.startClientX, y: marquee.startClientY }, { x: event.clientX, y: event.clientY }, 4);
-    if (sectionDrawRef.current || marqueePressRef.current || panDragRef.current) panFrame.push(canvasPointerSample(event));
+    const drag = panDragRef.current;
+    if (drag?.pointerId === event.pointerId && drag.button === 1) {
+      // Keep a threshold crossing even when the frame coalesces a move back to the start.
+      drag.moved ||= exceedsCanvasDragThreshold({ x: drag.startX, y: drag.startY }, { x: event.clientX, y: event.clientY });
+    }
+    if (sectionDrawRef.current || marqueePressRef.current || drag) panFrame.push(canvasPointerSample(event));
   }
 
   function updatePan(event: CanvasPointerSample) {
@@ -4633,6 +4622,9 @@ export function CanvasWorkspace({
     }
     const drag = panDragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
+    if (drag.button === 1 && !drag.moved && !exceedsCanvasDragThreshold(
+      { x: drag.startX, y: drag.startY }, { x: event.clientX, y: event.clientY },
+    )) return;
     drag.moved = true;
     const next = {
       x: drag.panX + event.clientX - drag.startX,
@@ -4673,8 +4665,18 @@ export function CanvasWorkspace({
       }
       return;
     }
-    if (panDragRef.current?.pointerId !== event.pointerId) return;
-    if (panDragRef.current.moved) markViewDirty();
+    const drag = panDragRef.current;
+    if (drag?.pointerId !== event.pointerId) return;
+    if (drag.moved) markViewDirty();
+    else if (!cancelled && event.button === 1 && drag.middleClickAllowed
+      && !useStore.getState().projectRoutePending && !document.querySelector(CANVAS_WHEEL_ZOOM_OVERLAY)) {
+      if (middleWheelZoomRef.current) stopMiddleWheelZoom();
+      else {
+        middleWheelZoomRef.current = true;
+        setMiddleWheelZoomActive(true);
+        middleWheelZoomTimer.current = window.setTimeout(stopMiddleWheelZoom, MIDDLE_WHEEL_ZOOM_IDLE_MS);
+      }
+    }
     settleCamera();
     // 平移手势从节点或节点按钮起步时，即使没有明显位移也不能落成一次 click。
     suppressNodeClickRef.current = true;
@@ -4754,7 +4756,7 @@ export function CanvasWorkspace({
     const animate = (now: number) => {
       // A new camera owner (navigation, fit, placement) takes precedence.
       if (panRef.current !== livePan || zoomRef.current !== liveZoom) { cancelEditorCenter(); return; }
-      if (!stage.contains(editor) || !editor.contains(document.activeElement) || viewModeRef.current !== "canvas"
+      if (!stage.contains(editor) || !editor.contains(document.activeElement)
         || loadingRef.current || useStore.getState().projectRoutePending) { settleCamera(); return; }
       const progress = duration ? Math.max(0, Math.min(1, (now - started) / duration)) : 1;
       const eased = 1 - (1 - progress) ** 3;
@@ -4772,13 +4774,19 @@ export function CanvasWorkspace({
   const onCanvasWheel = useLatestCallback((event: WheelEvent, stage: HTMLDivElement) => {
     if (event.defaultPrevented) return;
     const target = event.target instanceof Element ? event.target : null;
-    const zooming = event.ctrlKey || event.metaKey;
+    const modified = event.ctrlKey || event.metaKey;
+    const middleZooming = middleWheelZoomRef.current;
+    const zooming = modified || middleZooming;
     // React's child wheel handlers run after this native stage listener.
-    if (target?.closest('.canvas-generation-revision, .workflow-agent-conversation, .workflow-agent-question-float, '
-      + '[data-workflow-card] :is(textarea, .workflow-prompt-editor, .workflow-preview, .workflow-text-result)')
-      || !zooming && target?.closest('.canvas-text-grid, .text-file-excerpt.is-scrollable, .workflow-loop-results[open]')) return;
+    if (target?.closest(CANVAS_WHEEL_EDITOR)
+      || !modified && target?.closest(CANVAS_SCROLL_CONTENT)
+      || middleZooming && !modified && target?.closest('textarea, [contenteditable="true"], .canvas-drawing-tools, ' + CANVAS_WHEEL_ZOOM_OVERLAY)) return;
     event.preventDefault();
     if (zooming) {
+      if (middleZooming) {
+        window.clearTimeout(middleWheelZoomTimer.current);
+        middleWheelZoomTimer.current = window.setTimeout(stopMiddleWheelZoom, MIDDLE_WHEEL_ZOOM_IDLE_MS);
+      }
       zoomAround(event.clientX, event.clientY, zoomRef.current * Math.exp(-event.deltaY * 0.0015),
         wheelStageRect.current ??= stage.getBoundingClientRect());
     } else {
@@ -4854,7 +4862,7 @@ export function CanvasWorkspace({
   }
 
   const { copyCanvasSelection, refreshClipboardCanvas, pasteCanvasClipboardAt } = useCanvasClipboard({
-    activeCanvasRef, nodesRef, graphNodesRef, groupsRef, stageRef, panRef, zoomRef, viewModeRef, loadingRef,
+    activeCanvasRef, nodesRef, graphNodesRef, groupsRef, stageRef, panRef, zoomRef, loadingRef,
     selectedCanvasNodeIdsRef, lastImportPointRef, pastedNodeIds, writeJournalRef,
     exploring, loadFailed, scopedInspectorOpen, workflowInteractive,
     nodeRect, expandArtboardSelection, applySnapshot, selectionAnchors, enqueueWrite, ensureMaterialized,
@@ -5022,7 +5030,7 @@ export function CanvasWorkspace({
 
   const { pushGeometryUndo, applyCanvasUndo, undoGenerationConnection, pushMaterialsUndo } = useCanvasHistoryExecutor({
     activeCanvasRef, nodesRef, graphNodesRef, groupsRef, workflowRef, writeQueueRef,
-    workspaceRef, viewModeRef, activeDragRef, scopedInspectorOpen,
+    workspaceRef, activeDragRef, scopedInspectorOpen,
     undoHistoryRef, pushCanvasUndo, clearCanvasRedo, undoCanvasAction,
     setGraphNodes, commitNodes, enqueueWrite, ensureMaterialized, persistGeometries,
     refreshClipboardCanvas, removeNodes, claimSectionMembers, updateCanvasNote,
@@ -5087,13 +5095,6 @@ export function CanvasWorkspace({
     persistGeometries(next.filter((candidate) => selectedIds.has(candidate.id)));
   }
 
-  function selectViewMode(next: CreativeViewMode) {
-    if (viewModeRef.current === next) return;
-    if (next !== "canvas") workflowRef.current?.cancelPlacement();
-    setViewMode(next);
-    markViewDirty();
-  }
-
   function focusGraphNode(nodeId: string) {
     setFocusedNodeId(nodeId);
     markViewDirty();
@@ -5103,31 +5104,7 @@ export function CanvasWorkspace({
     useStore.getState().clearProjectThreadUnread(activeCanvasRef.current.id, threadId);
   }
 
-  function locateGraphNode(nodeId: string) {
-    const history = graphNodesRef.current.find(node => node.id === nodeId && workflowHistoryIds.has(node.id));
-    if (history) { openWorkflowGeneration(history); return; }
-    const targetId = conversationCardsRef.current.aliases.get(nodeId) ?? agentPromptGroupMap(graphNodesRef.current, graphEdges).get(nodeId)?.id ?? nodeId;
-    const persistedTarget = graphNodesRef.current.find((node) => node.id === targetId && node.hiddenAt == null);
-    const target = persistedTarget
-      ? projectGraphNodesWithLiveLayout([persistedTarget], nodesRef.current)[0]
-      : null;
-    if (!target) return;
-    const rect = stageRef.current?.getBoundingClientRect();
-    if (rect) {
-      const nextPan = {
-        x: rect.width / 2 - (target.x + target.width / 2) * zoomRef.current,
-        y: rect.height / 2 - (target.y + target.height / 2) * zoomRef.current,
-      };
-      panRef.current = nextPan;
-      setPan(nextPan);
-    }
-    focusGraphNode(targetId);
-    setViewMode("canvas");
-    markViewDirty();
-  }
-
   const hoverTargetId = hoverIntent?.targetId ?? null;
-  const focusedThreadIsArchived = !!focusedThreadId && archivedThreadIds.has(focusedThreadId);
   const activeGraph = useMemo(
     () => projectGraphVisibility(shownGraph, graphEdges, archivedThreadIds),
     [archivedThreadIds, graphEdges, shownGraph],
@@ -5203,10 +5180,6 @@ export function CanvasWorkspace({
     const nodeId = pendingNewCards[0];
     if (!nodeId || opening || projectRoutePending || panning || activeDragId) return;
     const finishPlacement = () => setPendingNewCards(pending => pending.filter(id => id !== nodeId));
-    if (viewMode !== "canvas") {
-      setViewMode("canvas");
-      return;
-    }
     const target = [...promptGraphNodes, ...agentGraphNodes].find((node) => node.id === nodeId);
     if (projectId && canvasWorkflowController(projectId).document.nodes.some(node => node.sessionNodeIds?.includes(nodeId))) {
       finishPlacement();
@@ -5313,7 +5286,7 @@ export function CanvasWorkspace({
     focusGraphNode(nodeId);
     setSelectedCanvasNodeIds(new Set([nodeId]));
     element?.focus({ preventScroll: true });
-  }, [pendingNewCards, promptGraphNodes, agentGraphNodes, opening, projectRoutePending, panning, activeDragId, viewMode, scopedInspectorOpen]);
+  }, [pendingNewCards, promptGraphNodes, agentGraphNodes, opening, projectRoutePending, panning, activeDragId, scopedInspectorOpen]);
   const continuationCandidates = useMemo(
     () => activeGraphNodes.flatMap((node) => (
       node.kind === "asset"
@@ -5421,18 +5394,6 @@ export function CanvasWorkspace({
     },
     [graphEdges, graphNodeById, agentPromptGroups, nodes, conversationCards],
   );
-  const timelineProjection = useMemo(
-    () => {
-      const visible = focusedThreadIsArchived
-        ? projectGraphVisibility(shownGraph, graphEdges, archivedThreadIds, focusedThreadId)
-        : activeGraph;
-      return projectTimelineProjection(visible.nodes, visible.edges, timelineScope, focusedThreadId);
-    },
-    [activeGraph, archivedThreadIds, focusedThreadId, focusedThreadIsArchived, graphEdges, shownGraph, timelineScope],
-  );
-  const timelineNodes = timelineProjection.nodes;
-  const timelineEdges = timelineProjection.edges;
-
   const workflowMaterials = useMemo(() => visibleMaterials.flatMap<MaterialAnchor>(node => node.kind === "folder"
     ? [{ id: node.id, groupId: node.id, assetIds: [...new Set(node.assets.filter(asset => !isVideoPath(asset.storePath) && !isAudioPath(asset.storePath)).flatMap(asset => asset.assetId ? [asset.assetId] : []))], mediaAssetIds: [...new Set(node.assets.flatMap(asset => asset.assetId ? [asset.assetId] : []))], ...nodeRect(node) }]
     : node.kind === "asset" && node.asset.assetId ? [{ id: node.id, assetId: node.asset.assetId, video: isVideoPath(node.asset.storePath), audio: isAudioPath(node.asset.storePath), ...nodeRect(node) }] : []),
@@ -5561,7 +5522,7 @@ export function CanvasWorkspace({
   });
 
   const { gesture: creationImage, preview: creationImagePreview } = useCreationImageInteraction({
-    root: workspaceRef, enabled: !loading && !loadFailed, scope: `${projectId}:${viewMode}`,
+    root: workspaceRef, enabled: !loading && !loadFailed, scope: projectId ?? "",
     resolve: creationImageTarget, onCapture: cancelConversationImageClick,
     onCanvasVideoPreview: (path, media, asset) => {
       if (!stageRef.current?.contains(media)) return false;
@@ -5720,7 +5681,7 @@ export function CanvasWorkspace({
         <button type="button" onClick={() => setFrequentPicking(false)}>完成添加</button>
       </div>}
 
-      <section ref={boardShellRef} className={`canvas-board-shell${(selectedChatId || scopedInspectorOpen && !inspectorEditing || workflowAgentDetail?.projectId === projectId && !loading && !genPanelOpen) ? " has-project-inspector" : ""}`}>
+      <section ref={boardShellRef} className="canvas-board-shell">
         {opening && <div ref={openingStatus} className="canvas-opening" role="status" tabIndex={-1} onKeyDown={event => {
           if (event.key === "Escape" && onExit) { event.stopPropagation(); onExit(); }
         }}><LoaderCircle aria-hidden="true" size={18} />正在打开项目</div>}
@@ -5741,16 +5702,13 @@ export function CanvasWorkspace({
         <CanvasWorkspaceHeader
           activeCanvas={activeCanvas} activeCanvasRef={activeCanvasRef} replaceActive={replaceActive}
           commitProjectTitle={commitProjectTitle} cancelProjectTitle={cancelProjectTitle} titleIme={titleIme}
-          viewMode={viewMode} boardOpen={boardOpen} genEditing={genEditing} selectedCanvasNodeIds={selectedCanvasNodeIds}
+          boardOpen={boardOpen} genEditing={genEditing} selectedCanvasNodeIds={selectedCanvasNodeIds}
           opening={opening} savingVisible={savingVisible} loading={loading} currentWorkflowEntry={currentWorkflowEntry}
           workflow={workflow} error={error} writeFailed={writeJournalRef.current.failure != null}
           retryPendingWrites={retryPendingWrites} canUndo={canUndo} canRedo={canRedo}
           undoCanvasAction={undoCanvasAction} redoCanvasAction={redoCanvasAction}
           snapEnabled={snapEnabled} toggleCanvasSnap={toggleCanvasSnap}
-          threads={threads} timelineScope={timelineScope} focusedThreadId={focusedThreadId}
-          setProjectTimelineScope={setProjectTimelineScope} setFocusedThreadId={setFocusedThreadId} markViewDirty={markViewDirty}
-          focusedThreadIsArchived={focusedThreadIsArchived} toggleFocusedThreadArchive={toggleFocusedThreadArchive}
-          selectViewMode={selectViewMode} stageRef={stageRef} zoomRef={zoomRef} zoomLabelRef={zoomLabelRef}
+          middleWheelZoomActive={middleWheelZoomActive} stageRef={stageRef} zoomRef={zoomRef} zoomLabelRef={zoomLabelRef}
           zoomAround={zoomAround} fitCanvas={fitCanvas} resetCanvasZoom={resetCanvasZoom}
         />
 
@@ -5759,7 +5717,7 @@ export function CanvasWorkspace({
           tabIndex={-1}
           data-canvas-stage
           data-overlay-scrollbars-suspended={opening || activeDragId ? "" : undefined}
-          className={`canvas-stage ${drawingTool !== "select" && drawingTool !== "pan" ? "is-drawing" : ""} ${drawingTool === "pan" ? "is-hand" : ""} ${externalDragOver ? "is-drag-over" : ""} ${spacePanReady ? "is-pan-ready" : ""} ${panning ? "is-panning" : ""} ${boardOpen || genEditing ? "is-creation-mode" : ""} ${viewMode !== "canvas" ? "is-view-hidden" : ""}`}
+          className={`canvas-stage ${drawingTool !== "select" && drawingTool !== "pan" ? "is-drawing" : ""} ${drawingTool === "pan" ? "is-hand" : ""} ${externalDragOver ? "is-drag-over" : ""} ${spacePanReady ? "is-pan-ready" : ""} ${panning ? "is-panning" : ""} ${boardOpen || genEditing ? "is-creation-mode" : ""} ${middleWheelZoomActive ? "is-wheel-zooming" : ""}`}
           style={{
             backgroundPosition: `${panRef.current.x}px ${panRef.current.y}px`,
             backgroundSize: `${72 * zoomRef.current}px ${72 * zoomRef.current}px`,
@@ -5775,6 +5733,9 @@ export function CanvasWorkspace({
             beginDrawing(event);
           }}
           onPointerDown={beginPan}
+          onAuxClick={event => {
+            if (event.button === 1 && event.currentTarget.contains(event.target as Node)) event.preventDefault();
+          }}
           onClickCapture={centerCanvasEditor}
           onDoubleClick={event => {
             if (blankPressCount.current < 2 || event.defaultPrevented || drawingTool !== "select" || spacePressedRef.current
@@ -5802,7 +5763,7 @@ export function CanvasWorkspace({
               || event.ctrlKey || event.altKey || event.shiftKey) return;
             const target = event.target as HTMLElement;
             if (target.isContentEditable || target.closest('input, textarea, select, [role="combobox"]')) return;
-            if (viewModeRef.current !== "canvas" || loadingRef.current || useStore.getState().projectRoutePending
+            if (loadingRef.current || useStore.getState().projectRoutePending
               || scopedInspectorOpen || canvasLightbox || promptMenu || useStore.getState().contextMenu
               || activeDragRef.current || marqueePressRef.current || panDragRef.current
               || document.querySelector('[role="dialog"][aria-modal="true"]')
@@ -5831,7 +5792,7 @@ export function CanvasWorkspace({
           onDrop={onCanvasDrop}
         >
           <div ref={gridElement} className="canvas-camera-grid" aria-hidden="true" />
-          {viewMode === "canvas" && <CanvasToolGroups hoverBlocked={() => {
+          <CanvasToolGroups hoverBlocked={() => {
             const state = useStore.getState();
             return loadingRef.current || state.projectRoutePending || !!(activeDragRef.current || panDragRef.current
               || marqueePressRef.current || sectionDrawRef.current || externalDragOver || workflowRef.current?.isConnecting()
@@ -5877,7 +5838,7 @@ export function CanvasWorkspace({
             <CanvasToolbox workflowReady={workflowInteractive} pro={workflowToolsPro} canUseLocalVideo={localVideoAllowed}
               isTestAccount={toolboxTestAccount} active={drawingTool} remembered={rememberedTool.toolbox}
               onTool={tool => activateToolbarTool("toolbox", tool)} />
-          </CanvasToolGroups>}
+          </CanvasToolGroups>
           <CanvasMediaProvider key={loading ? "loading" : projectId} zoom={zoomRef.current} zoomHandle={mediaZoomHandle} planeId={planeId}><div
             id={planeId}
             ref={planeRef}
@@ -6257,7 +6218,7 @@ export function CanvasWorkspace({
             })}
           <CanvasMediaHover root={stageRef}/></div></CanvasMediaProvider>
 
-          <CanvasTacticalOverlay key={projectId} stageRef={stageRef} active={viewMode === "canvas" && !opening && !projectRoutePending} />
+          <CanvasTacticalOverlay key={projectId} stageRef={stageRef} active={!opening && !projectRoutePending} />
           <div ref={marqueeElement} className="canvas-selection-marquee" aria-hidden="true" hidden />
 
           {shownMaterials.length === 0 && promptGraphNodes.length === 0 && agentGraphNodes.length === 0 && chatGraphNodes.length === 0
@@ -6271,15 +6232,6 @@ export function CanvasWorkspace({
           )}
           {externalDragOver && <div className="canvas-drop-label">松开放到画布</div>}
         </div>
-        {viewMode === "timeline" && !opening && (
-          <CreativeTimeline
-            nodes={timelineNodes}
-            edges={timelineEdges}
-            selectedNodeId={focusedNodeId}
-            onSelect={id => { const node = graphNodes.find(node => node.id === id); const chatId = node && canvasChatId(node); if (chatId) openLocalChat(chatId); else focusGraphNode(id); }}
-            onLocate={locateGraphNode}
-          />
-        )}
         {!selectedChatId && shouldMountProjectComposer(opening, activeSessionKind === "generation" && !!genEditing) && (
           <CreativeComposer
             key={`${activeCanvas.id}:${composerDraftRevision}`}

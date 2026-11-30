@@ -449,22 +449,19 @@ html[data-theme] .canvas-tactical .canvas-board-toolbar > div:first-child::befor
 html[data-theme] .canvas-tactical .canvas-board-toolbar .canvas-board-title { background: transparent; }
 html[data-theme] .canvas-tactical .canvas-board-toolbar .canvas-board-title:hover { background: var(--cs-hover); }
 html[data-theme] .canvas-tactical .canvas-board-toolbar .canvas-zoom-controls { gap: 4px; }
-html[data-theme] .canvas-tactical .canvas-zoom-controls > button {
+html[data-theme] .canvas-tactical :is(.canvas-zoom-controls, .canvas-history-controls) > button {
   width: 30px; height: 30px; background: transparent; box-shadow: none; border: 0; animation: none;
 }
-html[data-theme] .canvas-tactical .canvas-zoom-controls > .tactical-select-trigger {
-  width: auto; min-width: 0;
-}
-html[data-theme] .canvas-tactical .canvas-zoom-controls > button:not(:disabled):is(:hover, :focus-visible) {
+html[data-theme] .canvas-tactical :is(.canvas-zoom-controls, .canvas-history-controls) > button:not(:disabled):is(:hover, :focus-visible) {
   background: var(--cs-hover);
   color: rgb(var(--industrial-accent-rgb));
 }
-html[data-theme] .canvas-tactical .canvas-zoom-controls > button:focus-visible {
+html[data-theme] .canvas-tactical :is(.canvas-zoom-controls, .canvas-history-controls) > button:focus-visible {
   outline: 1px solid rgb(var(--industrial-accent-rgb));
   outline-offset: -1px;
 }
-html[data-theme] .canvas-tactical .canvas-zoom-controls > button:is(.is-active, [aria-pressed="true"])::before { content: none; }
-html[data-theme] .canvas-tactical .canvas-zoom-controls > button:not(:disabled):is(.is-active, [aria-pressed="true"])::after {
+html[data-theme] .canvas-tactical :is(.canvas-zoom-controls, .canvas-history-controls) > button:is(.is-active, [aria-pressed="true"])::before { content: none; }
+html[data-theme] .canvas-tactical :is(.canvas-zoom-controls, .canvas-history-controls) > button:not(:disabled):is(.is-active, [aria-pressed="true"])::after {
   content: "";
   position: absolute;
   inset: auto 4px 0;

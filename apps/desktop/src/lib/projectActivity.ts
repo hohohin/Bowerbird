@@ -1,4 +1,4 @@
-import type { CanvasEdge, CanvasNode, ProjectTimelineScope } from "./types";
+import type { CanvasEdge, CanvasNode } from "./types";
 import {
   agentGroupNodeId,
   agentPromptNodeId,
@@ -145,21 +145,6 @@ export function summarizeProjectActivity(input: ProjectActivityInput): ProjectAc
   };
 }
 
-export function projectTimelineProjection(
-  nodes: readonly CanvasNode[],
-  edges: readonly CanvasEdge[],
-  scope: ProjectTimelineScope,
-  focusedThreadId: string | null,
-) {
-  if (scope === "all" || !focusedThreadId) {
-    return { nodes: [...nodes], edges: [...edges] };
-  }
-  return {
-    nodes: nodes.filter((node) => node.threadId === focusedThreadId),
-    edges: edges.filter((edge) => edge.threadId === focusedThreadId),
-  };
-}
-
 /** Project-wide material stays prominent; only nodes owned by another thread are subdued. */
 export function isOutsideFocusedThread(
   threadId: string | null | undefined,
@@ -196,17 +181,14 @@ export function supersededProjectTaskIds(
   return superseded;
 }
 
-/** Archived threads are hidden from the default canvas/activity projection.
- * Passing an explicit archived thread keeps only that thread available for inspection/restoration.
- */
+/** Archived threads are hidden from the canvas projection. */
 export function projectGraphVisibility(
   nodes: readonly CanvasNode[],
   edges: readonly CanvasEdge[],
   archivedThreadIds: ReadonlySet<string>,
-  explicitlyIncludedThreadId: string | null = null,
 ) {
   const visibleThread = (threadId: string | null) =>
-    !threadId || !archivedThreadIds.has(threadId) || threadId === explicitlyIncludedThreadId;
+    !threadId || !archivedThreadIds.has(threadId);
   return {
     nodes: nodes.filter((node) => visibleThread(node.threadId)),
     edges: edges.filter((edge) => visibleThread(edge.threadId)),

@@ -10,7 +10,7 @@ import { prepareExplorerCanvasDrop } from "../../lib/explorerCanvasDrop";
 import { importDroppedMedia, prepareMediaImport, readClipboardMediaPaths } from "../../lib/mediaImport";
 import { notify, notifyError } from "../../lib/notify";
 import { originalDeletionEpoch } from "../../lib/pendingOriginalDeletion";
-import type { Asset, CanvasGroup, CanvasNode as ProjectGraphNode, CreativeViewMode, ProjectCanvasSnapshot } from "../../lib/types";
+import type { Asset, CanvasGroup, CanvasNode as ProjectGraphNode, ProjectCanvasSnapshot } from "../../lib/types";
 import { isWorkspaceOperationCurrent } from "../../lib/workspaceRoute";
 import { useStore } from "../../store";
 import type { ActiveCanvasState, CanvasNode } from "./canvasWorkspaceHelpers";
@@ -27,7 +27,6 @@ interface CanvasClipboardDeps {
   stageRef: { readonly current: HTMLDivElement | null };
   panRef: MutableRefObject<CanvasPoint>;
   zoomRef: MutableRefObject<number>;
-  viewModeRef: { readonly current: CreativeViewMode };
   loadingRef: { readonly current: boolean };
   selectedCanvasNodeIdsRef: { readonly current: Set<string> };
   lastImportPointRef: { readonly current: { projectId: string; routeRevision: number; point: CanvasPoint; at: number } | null };
@@ -60,7 +59,7 @@ interface CanvasClipboardDeps {
 }
 
 export function useCanvasClipboard({
-  activeCanvasRef, nodesRef, graphNodesRef, groupsRef, stageRef, panRef, zoomRef, viewModeRef, loadingRef,
+  activeCanvasRef, nodesRef, graphNodesRef, groupsRef, stageRef, panRef, zoomRef, loadingRef,
   selectedCanvasNodeIdsRef, lastImportPointRef, pastedNodeIds, writeJournalRef,
   exploring, loadFailed, scopedInspectorOpen, workflowInteractive,
   nodeRect, expandArtboardSelection, applySnapshot, selectionAnchors, enqueueWrite, ensureMaterialized,
@@ -160,7 +159,7 @@ export function useCanvasClipboard({
       const stage = stageRef.current, target = event.target, route = useStore.getState();
       return !!stage && !event.defaultPrevented && !clipboardEditing(event)
         && (target === document.body || (target instanceof Node && stage.contains(target)))
-        && viewModeRef.current === "canvas" && !route.projectRoutePending && !loadingRef.current && !loadFailed && !scopedInspectorOpen
+        && !route.projectRoutePending && !loadingRef.current && !loadFailed && !scopedInspectorOpen
         && route.activeProjectId === activeCanvasRef.current.id && !exploring && !stage.closest("[inert]");
     };
     const copy = (event: ClipboardEvent) => {

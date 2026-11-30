@@ -274,7 +274,7 @@ test("one project snapshot retains multiple thread nodes and one shared view", (
     view: {
       projectId: "project-a", panX: 12, panY: 24, zoom: 1.4, sourcePanelWidth: 420,
       workspaceWidth: 1400, activeNodeId: "thread-b-node", focusedThreadId: "thread-b",
-      viewMode: "canvas", timelineScope: "focused", updatedAt: 1,
+      viewMode: "timeline", timelineScope: "all", updatedAt: 1,
     },
   }), new Map());
   assert.deepEqual(result.pan, { x: 12, y: 24 });
@@ -288,13 +288,12 @@ test("project view persistence keeps the selected projection node", () => {
     1.2,
     360,
     1400,
-    "timeline",
     "thread-a",
-    "focused",
     "node-a",
   );
   assert.equal(input.activeNodeId, "node-a");
   assert.equal(input.focusedThreadId, "thread-a");
+  assert.equal(input.viewMode, "canvas");
   assert.equal(input.timelineScope, "focused");
 });
 
@@ -847,7 +846,7 @@ test("canvas Ctrl+Z undoes removal without taking over text editing or adding to
   ]) {
     let undone = 0;
     let prevented = 0;
-    const bindings = { promptMenuRef: { current: null }, workflowAgentDetail: null, scopedInspectorOpen: false, viewModeRef: { current: "canvas" },
+    const bindings = { promptMenuRef: { current: null }, workflowAgentDetail: null, scopedInspectorOpen: false,
       activeDragRef: { current: null }, undoHistoryRef: { current: [{}] },
       document: { querySelector: () => null }, undoCanvasAction: () => undone++, HTMLTextAreaElement: class {},
       newConnectedTextarea: { current: null },

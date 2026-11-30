@@ -29,7 +29,7 @@ type CanvasToolSection<T extends string> = {
 };
 type ToolPress = { end: () => void; held: boolean };
 const HOVER_MS = 240;
-const HOLD_MS = 110;
+const HOLD_MS = 240;
 const EXIT_MS = 140;
 
 const GroupContext = createContext<{
@@ -155,7 +155,6 @@ export function CanvasToolGroup<T extends string>({
     const pointerId = event.pointerId;
     const owner = event.currentTarget;
     const start = { x: event.clientX, y: event.clientY };
-    const wasOpen = isOpen;
     if (owner.hasPointerCapture(pointerId)) owner.releasePointerCapture(pointerId);
     let timer: number | undefined;
     const binding: ToolPress = { held: false, end: cleanup };
@@ -177,8 +176,7 @@ export function CanvasToolGroup<T extends string>({
       if (binding.held) {
         chooseOnRelease(target, { x: release.clientX, y: release.clientY });
       } else if (outer && owner.contains(target)) {
-        if (wasOpen) close(true);
-        else invoke(tool, { x: release.clientX, y: release.clientY });
+        invoke(tool, { x: release.clientX, y: release.clientY });
       }
     };
     const cancel = (sample: globalThis.PointerEvent) => {
@@ -313,8 +311,7 @@ export function CanvasToolGroup<T extends string>({
       }}
       onClick={event => {
         if (event.detail !== 0) return;
-        if (isOpen) close(true);
-        else invoke(current);
+        invoke(current);
       }}>
       <CurrentIcon size={18} />{current.locked && <ProBadge />}<span className="canvas-tool-fold" aria-hidden="true" />
     </button>

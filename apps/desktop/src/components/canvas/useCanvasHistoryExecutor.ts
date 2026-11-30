@@ -5,7 +5,7 @@ import type { CanvasRect } from "../../lib/canvasLogic";
 import { canvasWorkflowController } from "../../lib/canvasWorkflowRuntime";
 import { newProjectCanvasAssetNode, newProjectCanvasGroup, projectCanvasGroupUpdate, projectCanvasNodeLayoutUpdate } from "../../lib/creativeCanvas";
 import { notify, notifyError } from "../../lib/notify";
-import type { CanvasGroup, CanvasNode as ProjectGraphNode, CreativeViewMode } from "../../lib/types";
+import type { CanvasGroup, CanvasNode as ProjectGraphNode } from "../../lib/types";
 import { useLatestCallback } from "../../lib/useCanvasFrame";
 import { isWorkspaceOperationCurrent } from "../../lib/workspaceRoute";
 import { invertWorkflowEditUndo, restoreWorkflowEdit, workflowEditUndo, type WorkflowEditUndo } from "../../lib/workflowUndo";
@@ -26,7 +26,6 @@ interface CanvasHistoryExecutorDeps {
   workflowRef: { readonly current: WorkflowLayerHandle | null };
   writeQueueRef: { readonly current: Promise<void> };
   workspaceRef: { readonly current: HTMLDivElement | null };
-  viewModeRef: { readonly current: CreativeViewMode };
   activeDragRef: { readonly current: CanvasDrag | null };
   scopedInspectorOpen: boolean;
   undoHistoryRef: ReturnType<typeof useCanvasUndo>["undoHistoryRef"];
@@ -46,7 +45,7 @@ interface CanvasHistoryExecutorDeps {
 
 export function useCanvasHistoryExecutor({
   activeCanvasRef, nodesRef, graphNodesRef, groupsRef, workflowRef, writeQueueRef,
-  workspaceRef, viewModeRef, activeDragRef, scopedInspectorOpen,
+  workspaceRef, activeDragRef, scopedInspectorOpen,
   undoHistoryRef, pushCanvasUndo, clearCanvasRedo, undoCanvasAction,
   setGraphNodes, commitNodes, enqueueWrite, ensureMaterialized, persistGeometries,
   refreshClipboardCanvas, removeNodes, claimSectionMembers, updateCanvasNote,
@@ -306,7 +305,7 @@ export function useCanvasHistoryExecutor({
     if (!entry || entry.kind !== "workflow" || entry.connectedGenerationId !== nodeId
       || entry.projectId !== activeCanvasRef.current.id || !isWorkspaceOperationCurrent(entry.projectId, route.activeProjectId, route.projectRoutePending)
       || workspaceRef.current?.closest("[inert]")
-      || scopedInspectorOpen || viewModeRef.current !== "canvas" || activeDragRef.current
+      || scopedInspectorOpen || activeDragRef.current
       || document.querySelector('[data-context-owner], [role="dialog"][aria-modal="true"]')) return false;
     return undoCanvasAction();
   });

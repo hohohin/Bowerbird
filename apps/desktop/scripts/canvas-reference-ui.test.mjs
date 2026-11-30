@@ -2,25 +2,35 @@ import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "vite";
 const { chromium } = await import(process.env.BOWERBIRD_PLAYWRIGHT_MODULE || "../../html-renderer/node_modules/playwright/index.mjs");
-const server = await createServer({ configFile: false, root: process.cwd(), cacheDir: '.tmp/card-placement-vite', server: { host: "127.0.0.1", port: 1446, strictPort: true, hmr: false, watch: null } });
+const server = await createServer({ root: process.cwd(), cacheDir: '.tmp/card-placement-vite', server: { host: "127.0.0.1", port: 1446, strictPort: true, hmr: false, watch: null } });
 await server.listen();
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
 const errors = [];
 page.on("pageerror", error => errors.push(error.message));
 const evidence = [];
+const waitForReferenceUpdates = count => page.waitForFunction(count => window.calls
+  .flatMap(call => call.command === 'project_canvas_nodes_batch_update' ? call.args.updates : [])
+  .filter(update => update.nodeId.includes('reference:')).length >= count, count);
+const countGeometryWrites = () => page.evaluate(() => window.calls.filter(call =>
+  ['project_canvas_node_update', 'project_canvas_nodes_batch_update'].includes(call.command)).length);
 await mkdir(".tmp/reference-placement", { recursive: true });
 try {
   for (const [agent, withReferences] of [[false, true], [true, true], [false, false]]) {
-    await page.goto("http://127.0.0.1:1446/scripts/fixtures/canvas-reference/preview.html");
+    await page.goto("http://127.0.0.1:1446/scripts/fixtures/canvas-reference/preview.html" + (agent ? "?legacy-timeline" : ""));
     await page.waitForFunction(() => window.launch && document.querySelector('[data-canvas-node-id="old"]'));
     const initial = await page.evaluate(() => window.snapshot());
-    if (agent) await page.getByRole('button', { name: '时间线视图', exact: true }).click();
+    if (agent) {
+      assert.equal(initial.view.viewMode, "timeline");
+      assert.equal(initial.view.timelineScope, "all");
+      assert.equal(await page.locator("[data-canvas-stage]").isVisible(), true);
+      assert.equal(await page.getByRole("button", { name: "时间线视图", exact: true }).count(), 0);
+    }
     await page.evaluate(([agent, withReferences]) => window.launch(agent, withReferences), [agent, withReferences]);
-    if (withReferences) await page.waitForFunction(() => window.calls.filter(c => c.command === "project_canvas_node_update" && c.args.nodeId.includes("reference:")).length >= 4);
+    if (withReferences) await waitForReferenceUpdates(4);
     if (agent) {
       await page.evaluate(() => window.addAgentGroup());
-      await page.waitForFunction(() => window.calls.filter(c => c.command === "project_canvas_node_update" && c.args.nodeId.includes("reference:")).length >= 8);
+      await waitForReferenceUpdates(8);
     }
     await page.waitForFunction(agent => {
       const id = agent ? 'agent-group:run:0:0' : 'gen-prompt:job:turn:0';
@@ -53,17 +63,17 @@ try {
     }
     evidence.push({ agent, withReferences, card, references: refs, view: snapshot.view });
     await page.screenshot({ path: `.tmp/reference-placement/${agent ? "agent" : withReferences ? "ordinary" : "no-references"}.png` });
-    const writes = await page.evaluate(() => window.calls.filter(c => c.command === "project_canvas_node_update").length);
+    const writes = await countGeometryWrites();
     await page.evaluate(() => window.emitChange());
     await page.waitForTimeout(500);
-    assert.equal(await page.evaluate(() => window.calls.filter(c => c.command === "project_canvas_node_update").length), writes);
+    assert.equal(await countGeometryWrites(), writes);
     assert.deepEqual((await page.evaluate(() => window.snapshot())).view, snapshot.view);
     await page.evaluate(() => window.save());
     await page.reload();
     await page.waitForFunction(() => document.querySelector('[data-canvas-node-id="old"]'));
     assert.deepEqual((await page.evaluate(() => window.snapshot())).nodes, snapshot.nodes);
     assert.deepEqual((await page.evaluate(() => window.snapshot())).view, snapshot.view);
-    assert.equal(await page.evaluate(() => window.calls.filter(c => c.command === "project_canvas_node_update").length), 0);
+    assert.equal(await countGeometryWrites(), 0);
     await page.evaluate(() => sessionStorage.clear());
   }
   for (const grouped of [false, true]) {
