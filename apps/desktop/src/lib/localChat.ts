@@ -53,7 +53,7 @@ export function chatCodexOptionError(options: ChatCodexOptions, models: ChatCode
   return options.reasoningEffort && !selected.supportedReasoningEfforts.some(item => item.reasoningEffort === options.reasoningEffort)
     ? "所选模型不支持此推理强度，请重新选择。" : null;
 }
-export interface ChatComposeRequest { prompt: string; references: import("./types").Asset[]; provider: ChatProvider; codexOptions?: ChatCodexOptions; dshSkill?: import("./dshSkill").DshSkill }
+export interface ChatComposeRequest { sequenceGrant?: ChatSequenceGrant; prompt: string; references: import("./types").Asset[]; provider: ChatProvider; codexOptions?: ChatCodexOptions; dshSkill?: import("./dshSkill").DshSkill }
 export interface ChatQuote { service: "chat_deepseek"; available: boolean; unit_cost: number | null; currency: "Bcoin"; pricing_version: number | null; dsh_vps_v2_available?: boolean; dsh_vps_skills_available?: boolean; paid_available?: boolean }
 export interface ChatPaidAuthorization { account_id: string; model: string; pricing_version: number; max_credits: number; max_output_tokens: number }
 export type ChatPaidQuote = { available: false } | (ChatPaidAuthorization & {
@@ -111,8 +111,10 @@ export interface ChatMessage {
 export interface ChatCardAction {
   id: string; conversationId: string; turnId: string; callId: string;
   status: "created" | "undone";
+  sequenceId?: string;
+  slotId?: string;
   runStatus?: "requested" | "dispatching" | "started" | "failed" | "unknown";
-  cards: { alias: string; id: string; kind: "generation" | "comfy-video" | "content" | "trigger" | "loop" | "section"; title: string }[];
+  cards: { alias: string; id: string; kind: "generation" | "comfy-video" | "content" | "trigger" | "loop" | "section" | "asset"; title: string }[];
   createdAt: number; undoneAt: number | null;
 }
 export interface ChatCardDefaults {
@@ -129,7 +131,15 @@ export interface AgentQuestionBatch {
   questions: { id: string; question: string; options: { label: string; description?: string | null }[]; multiSelect: boolean }[];
 }
 export interface AgentQuestionAnswer { id: string; selected: string[]; custom?: string }
+export interface ChatSequenceGrant {
+  library: { scope: "project" | "all" } | { scope: "folder"; folderId: string };
+  allowWrite: boolean;
+  sequenceId?: string;
+}
+
 export interface LocalChatSendInput {
+  sequenceGrantAccount?: string;
+  sequenceGrant?: ChatSequenceGrant;
   projectId: string;
   dshSkill?: import("./dshSkill").DshSkill;
   provider?: ChatProvider;

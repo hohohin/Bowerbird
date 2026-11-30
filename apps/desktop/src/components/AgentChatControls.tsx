@@ -1,3 +1,7 @@
+import { ChatSequenceGrantControl, useChatSequenceGrant } from "./ChatSequenceGrantControl";
+import { useEffect } from "react";
+import { useStore } from "../store";
+import { holdManualSequenceGrant } from "../lib/localChatSequence";
 import type { WorkflowNode } from "../lib/canvasWorkflow";
 import { agentChatOptions, rememberAgentDshOptions, type ChatProvider } from "../lib/localChat";
 import { workflowAgentProvider } from "../lib/workflowAgentChat";
@@ -7,12 +11,20 @@ import { localChatDraft, useLocalChatStore } from "../lib/localChatStore";
 import "./AgentChatControls.css";
 
 /** Agent cards use the exact provider/model controls and availability checks of the composer. */
-export function AgentChatControls({ node, busy, onChange, onProviderChange, newChatAction }: {
+export function AgentChatControls({ node, projectId, allowManualGrant, busy, onChange, onProviderChange, newChatAction }: {
   newChatAction: React.ReactNode;
+  projectId: string; allowManualGrant: boolean;
   onProviderChange: (provider: ChatProvider) => void;
   node: WorkflowNode; busy: boolean; onChange: (patch: Partial<WorkflowNode>) => void;
 }) {
   const provider = workflowAgentProvider(node);
+  const state = useChatSequenceGrant(projectId,provider,node.id);
+  const account = useStore(s => s.cloudAuth?.user_id);
+  useEffect(() => {
+    if (!allowManualGrant || !state.grant || !account) return;
+    const grant=state.grant;
+    return holdManualSequenceGrant(projectId,node.id,provider,account,{grant,consume:() => state.accepted(grant)});
+  },[allowManualGrant,projectId,node.id,provider,account,state.grant]);
   const access = useChatProviderAccess();
   const models = useChatCodexModels();
   const conversationId = node.chatConversationId;
@@ -28,6 +40,7 @@ export function AgentChatControls({ node, busy, onChange, onProviderChange, newC
           if (conversationId) useLocalChatStore.getState().setDraft(conversationId, { ...localChatDraft(conversationId), codexOptions: chatCodexOptions });
           else onChange({ chatCodexOptions });
         }} />
+      {allowManualGrant && <ChatSequenceGrantControl state={state} disabled={busy} />}
       {newChatAction}
     </div>
   </div>;

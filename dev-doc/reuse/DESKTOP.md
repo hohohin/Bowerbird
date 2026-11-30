@@ -143,6 +143,8 @@
 
 ## 播放视频、悬停预览并保存截帧
 
+画板多镜头剪辑使用 [SequenceEditorDock](../../apps/desktop/src/components/SequenceEditorDock.tsx) 与 [SequencePlaybackEngine](../../apps/desktop/src/lib/sequencePlaybackEngine.ts)。读取、预览、冻结导出和显式运行时生成参考的公共边界见 [画板播放线与成片导出](../VIDEO-MEDIA.md#画板播放线磁吸播放条与成片导出)。
+
 - 用途／关键词：VideoPlayer、视频播放、悬停、当前帧、尾帧、sourceKey、来源版本。
 - 完整播放器入口：[VideoPlayer.tsx](../../apps/desktop/src/components/VideoPlayer.tsx) 的 `VideoPlayer`；实际调用：[AssetDetail.tsx](../../apps/desktop/src/components/AssetDetail.tsx) 与 [Lightbox.tsx](../../apps/desktop/src/components/Lightbox.tsx)。传本机 `path`，组件内部 `convertFileSrc`；Asset 来源版本通过 [videoSourceKey.ts](../../apps/desktop/src/lib/videoSourceKey.ts) 的 `videoSourceKey` 同步到 `sourceKey`／React key，避免原文件改变后沿用旧媒体。`onAddFrame`／`onAddFrameToCanvas`／`onReferenceFrame` 接收 [videoFrame.ts](../../apps/desktop/src/lib/videoFrame.ts) 的 `VideoFrame`，宿主决定保存／投递目标。
 - 素材库弹层推荐 [LibraryVideoPreview.tsx](../../apps/desktop/src/components/LibraryVideoPreview.tsx)，封装 Lightbox 与 [saveVideoFrame.ts](../../apps/desktop/src/lib/saveVideoFrame.ts) 的 `saveVideoFrame`，保留源视频路径／时间并冻结目标项目；[CategorizedLibrary.tsx](../../apps/desktop/src/components/CategorizedLibrary.tsx) 有真实调用。被动悬停使用 [VideoHoverPreview.tsx](../../apps/desktop/src/components/VideoHoverPreview.tsx)，[FileMediaCard.tsx](../../apps/desktop/src/components/FileMediaCard.tsx) 传 `version`／`enabled`，500ms 后静音、全局单 owner，依赖祖先 button 并在滚动／隐藏等条件释放；它不承担截帧。另有 [MediaPreview.tsx](../../apps/desktop/src/components/MediaPreview.tsx) 的 `playback` 原生 video controls 分支，仅是轻量预览，不能视为全部播放入口已统一。

@@ -53,7 +53,7 @@ export type DshChatOptionsSelection = { model: "deepseek-flash" | "deepseek-v4-p
 export function isDshChatModel(value: unknown): value is DshChatOptionsSelection["model"] {
   return value === "deepseek-flash" || value === "deepseek-v4-pro";
 }
-export type ChatInput = { dsh_options?: DshChatOptionsSelection; messages: ChatMessage[]; tools_enabled: boolean; image_card_provider?: true; video_card_options?: true; h3_r2v?: true; engine?: DshChatEngine; conversation_id?: string; skill?: ChatSkill };
+export type ChatInput = { dsh_options?: DshChatOptionsSelection; messages: ChatMessage[]; tools_enabled: boolean; video_sequence_tools?: true; image_card_provider?: true; video_card_options?: true; h3_r2v?: true; engine?: DshChatEngine; conversation_id?: string; skill?: ChatSkill };
 export class ChatInputError extends Error {}
 const invalid = () => new ChatInputError("对话内容格式无效，请重新发送");
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -109,7 +109,7 @@ function parseMessage(value: unknown): ChatMessage {
 
 export function validateChatInput(value: unknown): ChatInput {
   if (
-    !record(value) || !keys(value, ["messages", "tools_enabled", "engine", "skill", "conversation_id", "image_card_provider", "video_card_options", "h3_r2v", "dsh_options"]) ||
+    !record(value) || !keys(value, ["messages", "tools_enabled", "engine", "skill", "conversation_id", "image_card_provider", "video_card_options", "h3_r2v", "dsh_options", "video_sequence_tools"]) ||
     (value.engine !== undefined && !isDshChatEngine(value.engine)) ||
     (value.skill !== undefined && !isDshChatEngine(value.engine)) ||
     (value.engine !== DSH_CHAT_ENGINE_V2 && value.conversation_id !== undefined) ||
@@ -117,6 +117,7 @@ export function validateChatInput(value: unknown): ChatInput {
     value.messages.length < 1 || value.messages.length > 128 ||
     (value.image_card_provider !== undefined && (value.image_card_provider !== true || value.engine !== DSH_CHAT_ENGINE_V2 || value.skill !== undefined || value.tools_enabled === false)) ||
     (value.video_card_options !== undefined && (value.video_card_options !== true || value.engine !== DSH_CHAT_ENGINE_V2 || value.skill !== undefined || value.tools_enabled === false)) ||
+    (value.video_sequence_tools !== undefined && (value.video_sequence_tools !== true || value.engine !== DSH_CHAT_ENGINE_V2 || value.skill !== undefined || value.tools_enabled !== true)) ||
     (value.h3_r2v !== undefined && (value.h3_r2v !== true || value.video_card_options !== true)) ||
     (value.tools_enabled !== undefined &&
       typeof value.tools_enabled !== "boolean")
@@ -152,6 +153,7 @@ export function validateChatInput(value: unknown): ChatInput {
       ...(options === undefined ? {} : { dsh_options: options as DshChatOptionsSelection }),
       ...(value.image_card_provider === true ? { image_card_provider: true as const } : {}),
       ...(value.video_card_options === true ? { video_card_options: true as const } : {}),
+      ...(value.video_sequence_tools === true ? { video_sequence_tools: true as const } : {}),
       ...(value.h3_r2v === true ? { h3_r2v: true as const } : {}),
       ...(value.skill === undefined ? {} : { skill: parseChatSkill(value.skill) }) };
   }
@@ -183,7 +185,49 @@ export type ChatModelObservation =
   | { status: "http_error"; http_status: number }
   | { status: "unknown" };
 
+export const SEQUENCE_TOOL_NAMES = [
+  "search_library_video_segments", "assemble_video_sequence", "get_canvas_sequence", "edit_canvas_sequence",
+] as const;
+export type ChatSequenceTool = typeof SEQUENCE_TOOL_NAMES[number];
+export function isChatSequenceTool(name: unknown): name is ChatSequenceTool {
+  return SEQUENCE_TOOL_NAMES.some((tool) => tool === name);
+}
+const timeMs = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
+const boundedText = (value: unknown, limit: number) =>
+  typeof value === "string" && [...value].length <= limit;
+
+function sequenceReceipt(value: Record<string, unknown>) {
+  const tool = value.tool;
+  if (!isChatSequenceTool(tool)) throw invalid();
+  if (value.success === false && keys(value, ["tool", "success", "error"]) &&
+      ["sequence_unavailable", "revision_conflict"].includes(String(value.error))) return value;
+  if (value.success !== true) throw invalid();
+  if (tool === "search_library_video_segments") {
+    if (!keys(value, ["tool", "success", "hits"]) || !Array.isArray(value.hits) || value.hits.length > 30) throw invalid();
+    for (const hit of value.hits) {
+      if (!record(hit) || !keys(hit, ["segments"]) || !Array.isArray(hit.segments) ||
+          !hit.segments.length || hit.segments.length > 8) throw invalid();
+      for (const s of hit.segments) {
+        if (!record(s) || !keys(s, ["candidate", "inMs", "outMs", "source", "summary"]) ||
+            !validChatCallId(s.candidate) || !timeMs(s.inMs) || !timeMs(s.outMs) || s.outMs - s.inMs < 200 ||
+            !["shot", "transcript", "description"].includes(String(s.source)) || !boundedText(s.summary, 200)) throw invalid();
+      }
+    }
+  } else {
+    if (!keys(value, ["tool", "success", "sequenceId", "revision", "durationMs", "slots"]) ||
+        !validChatCallId(value.sequenceId) || !timeMs(value.revision) || value.revision < 1 ||
+        !timeMs(value.durationMs) || !Array.isArray(value.slots) || value.slots.length > 120) throw invalid();
+    for (const s of value.slots) {
+      if (!record(s) || !keys(s, ["slotId", "kind", "inMs", "outMs", "takes"]) || !validChatCallId(s.slotId) ||
+          !["clip", "generation", "bridge"].includes(String(s.kind)) || !timeMs(s.inMs) || !timeMs(s.outMs) ||
+          s.outMs < s.inMs || !Array.isArray(s.takes) || s.takes.length > 3 || !s.takes.every(validChatCallId)) throw invalid();
+    }
+  }
+  return value;
+}
+
 export function parseChatToolReceipt(value: unknown) {
+  if (record(value) && value.tool !== undefined) return sequenceReceipt(value);
   if (record(value)) {
     if (value.success === true && keys(value, ["success", "created_count", "run_status"]) &&
         (value.run_status === undefined || value.run_status === "started" || value.run_status === "failed" || value.run_status === "unknown") &&

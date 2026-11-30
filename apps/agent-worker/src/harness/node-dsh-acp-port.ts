@@ -52,6 +52,7 @@ export type NodeDshAcpPortOptions = {
   activity?: ToolActivity;
   imageCardProvider?: boolean;
   videoCardOptions?: boolean;
+  videoSequenceTools?: boolean;
   h3R2v?: boolean;
   chatOptions?: import("../../../cloud/supabase/functions/_shared/chat.ts").DshChatOptionsSelection;
   planningReasoningEffort?: "high";
@@ -215,6 +216,7 @@ export class NodeDshAcpPort implements DshAcpPort {
       chat: options.profileMode === "chat",
       imageCardProvider: options.imageCardProvider,
       videoCardOptions: options.videoCardOptions,
+      videoSequenceTools: options.videoSequenceTools,
       h3R2v: options.h3R2v,
       chatOptions: options.chatOptions,
       planningReasoningEffort: options.planningReasoningEffort,

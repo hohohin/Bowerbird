@@ -1,3 +1,5 @@
+import { ChatSequenceGrantControl, useChatSequenceGrant } from "./ChatSequenceGrantControl";
+import { openChatSequence } from "../lib/localChatSequence";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { ArrowDown, ArrowUp, Check, ChevronRight, Coins, Copy, History, ImagePlus, LoaderCircle, LocateFixed, MessageCircle, Plus, RotateCw, Search, Square, Undo2, UserRound, Wrench, X } from "lucide-react";
@@ -145,7 +147,8 @@ export function LocalChatHistory({ projectId, activeConversationId, onOpen, onCl
   </div>;
 }
 
-function CardAction({ action, onLocate, onUndo }: {
+function CardAction({ action, projectId, onLocate, onUndo }: {
+  projectId: string;
   action: ChatCardAction; onLocate?: (action: ChatCardAction) => Promise<void>; onUndo?: (action: ChatCardAction) => Promise<ChatConversation>;
 }) {
   const [busy, setBusy] = useState(false);
@@ -155,18 +158,22 @@ function CardAction({ action, onLocate, onUndo }: {
     setBusy(true); setError(null);
     try {
       if (undo && onUndo) useLocalChatStore.getState().applyConversation(await onUndo(action));
+      else if (action.sequenceId) openChatSequence({projectId, sequenceId:action.sequenceId, slotId:action.slotId});
       else await onLocate?.(action);
     } catch (reason) { setError(userErrorMessage(reason, undo ? "卡片暂未撤销，请稍后重试。" : "暂时无法定位卡片，请稍后重试。")); }
     finally { setBusy(false); }
   };
-  const labels = { generation: "生成", "comfy-video": "本地 H3", content: "内容", trigger: "触发", loop: "循环", section: "分区" };
+  const labels = { asset: "素材", generation: "生成", "comfy-video": "本地 H3", content: "内容", trigger: "触发", loop: "循环", section: "分区" };
   const sections = action.cards.filter(card => card.kind === "section").length;
+  const sequenceEdit = !!action.sequenceId && !sections;
   return <div className="local-chat-card-action" data-chat-action-id={action.id}>
-    <strong><Check size={14} />{action.status === "undone" ? "已撤销此次创建" : `已创建 ${action.cards.length - sections} 张卡片${sections ? ` · ${sections} 个分区` : ""}`}</strong>
-    <ul>{action.cards.map(card => <li key={card.id}><span>{labels[card.kind]}</span>{card.title}</li>)}</ul>
+    <strong><Check size={14} />{action.status === "undone" ? "已撤销此次操作" : sequenceEdit ? "已更新播放线" : `已创建 ${action.cards.length - sections} 张卡片${sections ? ` · ${sections} 个分区` : ""}`}</strong>
+    <ul>{action.cards.slice(0,12).map(card => <li key={card.id}><span>{labels[card.kind]}</span>{card.title}</li>)}</ul>
+    {action.cards.length > 12 && <small>另有 {action.cards.length - 12} 张卡片</small>}
     {action.status === "created" && <><small>{action.runStatus === "started" ? "已启动，可在画板查看运行结果。" : action.runStatus === "failed" ? "卡片已创建，启动失败。" : action.runStatus ? "已请求运行，请在画板核对状态。" : "已放入画板。"}</small><div className="local-chat-card-action-buttons">
-      {onLocate && <button type="button" disabled={busy} onClick={() => void act(false)}><LocateFixed size={13} />定位卡片</button>}
-      {onUndo && <button type="button" className="is-danger" disabled={busy} onClick={() => void act(true)}><Undo2 size={13} />撤销此次创建</button>}
+      {onLocate && <button type="button" disabled={busy} onClick={() => void act(false)}><LocateFixed size={13} />{action.sequenceId ? "定位播放线" : "定位卡片"}</button>}
+      {action.sequenceId && <button type="button" disabled={busy} onClick={() => openChatSequence({projectId,sequenceId:action.sequenceId!,slotId:action.slotId,play:true})}>预览成片</button>}
+      {onUndo && <button type="button" className="is-danger" disabled={busy} onClick={() => void act(true)}><Undo2 size={13} />{sequenceEdit ? "撤销此次修改" : "撤销此次创建"}</button>}
     </div></>}
     {error && <p className="local-chat-notice" role="alert">{error}</p>}
   </div>;
@@ -205,6 +212,7 @@ export function LocalChatPanel({ conversationId, projectId, onClose, onOpenLibra
   const followRef = useRef(true);
   const ownedChat = chat?.projectId === projectId ? chat : null;
   const provider = ownedChat?.provider ?? "codex-local";
+  const sequence = useChatSequenceGrant(projectId,provider,conversationId);
   const codexSkin = ownedChat?.provider === "codex-local";
   const latestTurnId = ownedChat?.messages[ownedChat.messages.length - 1]?.turnId;
   const terminalFailure = ownedChat && latestTurnId && terminalDshTurnFailure(ownedChat, latestTurnId);
@@ -328,7 +336,8 @@ export function LocalChatPanel({ conversationId, projectId, onClose, onOpenLibra
     const targetId = conversationId;
     setLocalError(null); followRef.current = true; setFollow(true);
     try {
-      await useLocalChatStore.getState().send({ projectId, conversationId: targetId, provider, ...(codexOptions !== undefined ? { codexOptions: { ...codexOptions } } : {}), text: snapshot.text.trim(), referenceAssetIds: snapshot.referenceAssetIds, cardDefaults: getCardDefaults?.() }, true);
+      await useLocalChatStore.getState().send({ projectId, conversationId: targetId, provider, sequenceGrant: sequence.grant, ...(codexOptions !== undefined ? { codexOptions: { ...codexOptions } } : {}), text: snapshot.text.trim(), referenceAssetIds: snapshot.referenceAssetIds, cardDefaults: getCardDefaults?.() }, true);
+      sequence.accepted(sequence.grant);
       const current = localChatDraft(targetId);
       // Preserve typing or newly selected references added while the request was being accepted.
       if (current.text === snapshot.text && JSON.stringify(current.referenceAssetIds) === JSON.stringify(snapshot.referenceAssetIds)) useLocalChatStore.getState().setDraft(targetId, emptyDraft);
@@ -460,7 +469,7 @@ export function LocalChatPanel({ conversationId, projectId, onClose, onOpenLibra
               </div>}
           </article>}
           {ownedChat.messages[index + 1]?.turnId !== message.turnId && ownedChat.actions?.filter(action => action.turnId === message.turnId).map(action =>
-            <CardAction key={action.id} action={action} onLocate={onLocateCards} onUndo={onUndoCards} />)}
+            <CardAction key={action.id} projectId={projectId} action={action} onLocate={onLocateCards} onUndo={onUndoCards} />)}
           </Fragment>;
         })}
         <span className="sr-only" role="status">{copied ? "已复制" : ""}</span>
@@ -483,6 +492,7 @@ export function LocalChatPanel({ conversationId, projectId, onClose, onOpenLibra
             onCompositionStart={() => { composingRef.current = true; }} onCompositionEnd={() => { composingRef.current = false; }}
             onKeyDown={event => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !composingRef.current && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); void send(); } }} />
           <div className="local-chat-reply-toolbar">
+            {ownedChat && !onApplyPrompt && <ChatSequenceGrantControl state={sequence} disabled={running || sending || recoverPending} />}
             {codexSkin && addReference}
             {ownedChat && !codexSkin && <span className="local-chat-provider" data-quota={cloud ? "bowerbird" : "chatgpt"} title={`${providerLabel} · ${providerQuota}`}>
               <ProviderIcon size={12} strokeWidth={2.8} aria-hidden="true" />

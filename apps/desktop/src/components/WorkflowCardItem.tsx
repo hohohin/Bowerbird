@@ -601,7 +601,7 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
       {node.kind === "skill" && <TacticalSelect aria-label="选择技能" disabled={busy} value={node.skill} onValueChange={value => patch(node.id, { skill: value })}>
         {WORKFLOW_SKILLS.map(skill => <option key={skill.id} value={skill.id}>{skill.label}</option>)}
       </TacticalSelect>}
-      {node.kind === "agent" && <AgentChatControls node={node} busy={busy} onChange={changes => patch(node.id, changes)}
+      {node.kind === "agent" && <AgentChatControls node={node} projectId={controller.projectId} allowManualGrant={!hasAgentMessages && node.skill !== "hyperframes"} busy={busy} onChange={changes => patch(node.id, changes)}
         newChatAction={<button type="button" className="workflow-new-chat-action" title={NEW_AGENT_CHAT_TOOLTIP} aria-label="新建对话"
           disabled={busy} onPointerDown={event => event.stopPropagation()} onClick={() => handle(handleAgentCard(node, conversationId, "new"))}>
           <MessageCirclePlus size={15} aria-hidden="true" />

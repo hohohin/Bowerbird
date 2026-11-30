@@ -3,13 +3,14 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { createDshRuntimeHome } from "./dsh-runtime-home.ts";
 
 function fixtureRoot(name: string): string {
   return join(tmpdir(), `bowerbird-${name}-${Date.now()}-${Math.random().toString(16).slice(2)}`);
 }
 
-test("DSH runtime home keeps dependencies immutable and cleans only its fresh child", () => {
+test("DSH runtime home keeps dependencies immutable and cleans only its fresh child", async () => {
   const root = fixtureRoot("dsh-home");
   const template = join(root, "template");
   const runtime = join(root, "runtime");
@@ -50,6 +51,26 @@ test("DSH runtime home keeps dependencies immutable and cleans only its fresh ch
       assert.match(profile, /id: deepseek-flash/);
       assert.equal(readFileSync(join(template, planningFile), "utf8"), templateProfile);
     } finally { optimizer.dispose(); }
+    writeFileSync(join(template, "plugins", "bowerbird-planning-rpc.mjs"),
+      "export const callBowerbirdPlanningBridge = async (name, body) => ({name, ...body});", "utf8");
+    for (const enabled of [false,true]) {
+      const home = createDshRuntimeHome({ templateDir: template, runtimeRoot: runtime, chat: true, videoSequenceTools: enabled });
+      try {
+        const path = join(home.home,"profiles",home.profileName,"plugins","chat-cards.mjs");
+        const plugin = await import(pathToFileURL(path).href);
+        type Tool = {name: string; execute(args: object, exec: object): Promise<unknown>};
+        const registry = new Map<string,Tool>();
+        plugin.apply({ tools: { register(tool: Tool) { registry.set(tool.name,tool); } } });
+        assert.equal(registry.size,enabled ? 5 : 1);
+        assert.ok(registry.has("create_canvas_cards"));
+        if (enabled) {
+          for (const name of ["search_library_video_segments","assemble_video_sequence","get_canvas_sequence","edit_canvas_sequence"]) {
+            const args={queries:["fixture"]};
+            assert.deepEqual(await registry.get(name)!.execute(args, {callId:"one"}), {name,acpCallId:"one",args});
+          }
+        }
+      } finally { home.dispose(); }
+    }
     for (const imageCardProvider of [false, true]) for (const videoCardOptions of [undefined, false, true]) for (const h3R2v of [false, true]) {
       const chat = createDshRuntimeHome({ templateDir: template, runtimeRoot: runtime, chat: true, imageCardProvider, videoCardOptions, h3R2v, chatOptions: { model: "deepseek-v4-pro", reasoningEffort: "max" } });
       try {

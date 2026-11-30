@@ -39,6 +39,11 @@
 - **调用**：本机 preset 通过官方插件加载用户 Skill；[Worker](../../apps/agent-worker/src/cloud-chat/dsh.ts) 只加载服务端 Skill。Cloud 通过报价和请求协商 h3_r2v，referenceAliases 按本轮实际附件解析。
 - **边界／状态**：桌面按图片、视频及独立音频端口核对类型，VPS 只返回建卡回执所需参数。[本机 Skill](../CHAT-PROVIDERS.md#2026-11-15-本机-dsh-在卡片第一轮使用-skill) · [Cloud 聊天](../../apps/cloud/CHAT.md)。
 
+## 通过 Agent 检索视频并装配播放线
+
+- 桌面从 `ChatSendInput.sequenceGrant` 冻结当轮范围。`core/video_segment_search.rs` 复用素材浏览器的项目和已连接目录筛选；`commands/local_chat_sequence.rs` 校验分镜、转录、整片描述及候选原件版本。
+- `core/local_chat_sequence.rs` 调用播放线 `snapshot_tx`、`mutate_tx` 和现有建卡回执。新增宿主复用 [四工具规范](../../apps/cloud/supabase/functions/_shared/chat-video-sequence-tools.json)；本机 Codex、DSH 和 Cloud DSH 共享桌面授权、幂等与撤销入口。范围与协商约定见 [对话服务](../CHAT-PROVIDERS.md) 和 [Cloud 对话](../../apps/cloud/CHAT.md)。
+
 ## 通过素材身份读取办公原件
 
 - **用途／关键词**：DOCX 正文编辑、XLSX／CSV、IPC。

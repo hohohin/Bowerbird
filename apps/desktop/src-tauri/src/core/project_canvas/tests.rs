@@ -444,6 +444,7 @@ fn output(project_id: &str, thread_id: &str, id: &str, asset_id: &str) -> NewCan
         asset_id: Some(asset_id.into()),
         role: Some(CreativeNodeRole::Output),
         payload_json: serde_json::to_string(&AssetNodePayloadV1 {
+            video_clip: None,
             draft_document_id: None,
             workflow_source: None,
             workflow_generation_group: None,
@@ -1769,6 +1770,7 @@ fn groups_are_project_wide_while_edges_are_thread_scoped_and_acyclic() {
     assert_eq!(group.project_id, "p1");
 
     let asset_payload = serde_json::to_string(&AssetNodePayloadV1 {
+        video_clip: None,
         draft_document_id: None,
         workflow_source: None,
         workflow_generation_group: None,
@@ -1996,6 +1998,7 @@ fn deleting_asset_keeps_tombstone_and_project_delete_detaches_running_work() {
     }
     db.add_assets_to_project("p1", &["kept".into()]).unwrap();
     let payload = serde_json::to_string(&AssetNodePayloadV1 {
+        video_clip: None,
         draft_document_id: None,
         workflow_source: None,
         workflow_generation_group: None,

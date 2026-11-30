@@ -285,6 +285,19 @@ fn save_final(db: &Database, root: &Path, asset_id: &str, record: &Record) -> Ap
     Ok(())
 }
 
+// Expose only timestamped text for a verified current source revision.
+pub(super) fn sequence_lines(db: &Database, asset_id: &str, stamp: &FileStamp, hash: &str)
+    -> AppResult<Vec<(i64, i64, String)>> {
+    let Some(record) = load(db, asset_id, None)? else { return Ok(vec![]); };
+    if !record.current || record.source_hash != hash || &record.stamp != stamp
+        || record.view.status != Status::Completed || !record.matches_registration(&registration(db,asset_id)?) {
+        return Ok(vec![]);
+    }
+    Ok(record.view.utterances.into_iter().filter(|line| line.start_ms.is_finite() && line.end_ms.is_finite()
+        && line.start_ms >= 0. && line.end_ms > line.start_ms)
+        .map(|line| (line.start_ms.round() as i64,line.end_ms.round() as i64,line.text)).collect())
+}
+
 fn current_view(
     db: &Database,
     root: &Path,

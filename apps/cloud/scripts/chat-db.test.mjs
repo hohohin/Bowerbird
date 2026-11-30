@@ -121,6 +121,8 @@ try {
   assert.equal((await q("select has_function_privilege('authenticated',$1,'execute') allowed",[sig]))[0].allowed,false);
  }
  console.log('DSH DB: mixed worker versions, scoped cancellation and leases, tool request/receipt replay, terminal cleanup, disabled tools, private RPC permissions passed');
+ await db.exec(fs.readFileSync(`${dir}/0105_chat_video_sequence_tools.sql`, 'utf8'));
+ await (await import('./chat-sequence-db.fixture.mjs')).verifyChatSequenceTools(q,user,other);
  const conversation = 'c-01EXAMPLE';
  await q('insert into auth.users values($1)',[other]);
  const createSession = async(key,owner=user,scope=conversation)=>{

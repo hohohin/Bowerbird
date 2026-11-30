@@ -50,6 +50,8 @@ export type WorkflowInput = WorkflowInputFields & (
 );
 export interface WorkflowPromptReference { slot?: number; id: string; type: "text" | "image"; input: WorkflowInput; assetId?: string; label: string; direction?: "output" }
 export interface WorkflowNode {
+  sequenceReference?: import("./sequenceSlotMedia").SequenceFrameBinding;
+  sequenceInputs?: import("./sequenceWorkflowInputs").SequenceWorkflowInputs;
   /** Duration of the library shot before rounding to a supported generation length. */
   sourceShotDurationMs?: number;
   directorDocument?: unknown;
@@ -112,6 +114,7 @@ export interface H3ImageGenerationInput {
   promptParts?: GenerationPromptParts;
 }
 export interface WorkflowStep {
+  frozenSequenceInputs?: import("./sequenceWorkflowInputs").FrozenSequenceInputs;
   needsProAuthorization?: boolean;
   dispatchAt?: number;
   generationRunInput?: { prompt: string; references: string[][] };

@@ -14,7 +14,7 @@ export type CanvasNode = ProjectCanvasUiNode;
 export type CanvasAssetNode = Extract<CanvasNode, { kind: "asset" }>;
 export type CanvasFolderNode = Extract<CanvasNode, { kind: "folder" }>;
 
-export type CanvasTool = "select" | "pan" | "section" | "artboard" | "bubble" | "document" | Exclude<WorkflowKind, "trigger">;
+export type CanvasTool = "select" | "pan" | "playline" | "section" | "artboard" | "bubble" | "document" | Exclude<WorkflowKind, "trigger">;
 export type CanvasToolbarTool = CanvasTool | CanvasToolboxTool | "trigger" | "templates";
 
 /** Board geometry and results depend on job identity, live preview and saved turns. */
@@ -30,7 +30,7 @@ export const workflowToolsAllowed = ({ cloudAuth, cloudEntitlement }: ReturnType
   cloudAuth?.logged_in === true && !!cloudAuth.user_id && cloudEntitlement?.user_id === cloudAuth.user_id
   && (cloudEntitlement.tier === "pro" || cloudEntitlement.tier === "studio")
   && (cloudEntitlement.offline_state === "fresh" || cloudEntitlement.offline_state === "grace");
-const freeCanvasTools = new Set<CanvasToolbarTool>(["select", "pan", "section", "artboard", "document", "text", "bubble", "generation", "replication", "video-to-doc"]);
+const freeCanvasTools = new Set<CanvasToolbarTool>(["select", "pan", "playline", "section", "artboard", "document", "text", "bubble", "generation", "replication", "video-to-doc"]);
 export function isToolbarToolLocked(tool: CanvasToolbarTool, pro: boolean, localVideoAllowed: boolean) {
   return tool === "comfy-video" ? !localVideoAllowed : !pro && !freeCanvasTools.has(tool);
 }

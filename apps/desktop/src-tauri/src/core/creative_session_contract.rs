@@ -96,9 +96,11 @@ pub struct AssetExecutionRefV1 {
     pub artifact_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssetNodePayloadV1 {
+    #[serde(default, rename = "videoClip", skip_serializing_if = "Option::is_none")]
+    pub video_clip: Option<crate::core::canvas_sequence::VideoClip>,
     pub schema_version: u8,
     pub snapshot: AssetSnapshotV1,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -359,6 +361,8 @@ pub enum CreativeContractError {
     InvalidNoteGridLayout,
     #[error("bubble notes require one cell and an edge position between 0 and 100")]
     InvalidBubbleNote,
+    #[error("invalid video clip range or settings")]
+    InvalidVideoClip,
     #[error("invalid creative JSON: {0}")]
     InvalidJson(#[from] serde_json::Error),
     #[error("creative node payload is missing integer schema_version")]
@@ -669,7 +673,13 @@ fn parse_node_payload_value(
         return Err(CreativeContractError::UnsupportedSchemaVersion(version));
     }
     Ok(match kind {
-        CreativeNodeKind::Asset => CreativeNodePayload::Asset(serde_json::from_value(value)?),
+        CreativeNodeKind::Asset => {
+            let asset: AssetNodePayloadV1 = serde_json::from_value(value)?;
+            if let Some(clip) = &asset.video_clip {
+                clip.validate(i64::MAX).map_err(|_| CreativeContractError::InvalidVideoClip)?;
+            }
+            CreativeNodePayload::Asset(asset)
+        }
         CreativeNodeKind::Prompt => CreativeNodePayload::Prompt(serde_json::from_value(value)?),
         CreativeNodeKind::AgentGroup => {
             CreativeNodePayload::AgentGroup(serde_json::from_value(value)?)

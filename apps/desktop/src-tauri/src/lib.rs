@@ -350,6 +350,7 @@ pub fn run() {
             db.recover_local_chats()?;
             db.initialize_classification_presets()?;
             db.recover_project_deletions(&paths)?;
+            commands::canvas_sequence_export::recover_exports(&db, &paths)?;
             // Execute explicitly requested file-root migration before any background writer.
             core::file_workspace_move::resume(&files, &db)?;
             app.asset_protocol_scope().allow_directory(files.proposed_root(), true)?;
@@ -567,6 +568,16 @@ pub fn run() {
             commands::project_canvas::project_canvas_group_set_items,
             commands::project_canvas::project_canvas_group_update,
             commands::project_canvas::project_canvas_group_delete,
+            commands::canvas_sequence::canvas_sequence_list,
+            commands::canvas_sequence::canvas_sequence_get,
+            commands::canvas_sequence::canvas_sequence_mutate,
+            commands::canvas_sequence_export::canvas_sequence_preview_plan,
+            commands::canvas_sequence_export::canvas_sequence_export_start,
+            commands::canvas_sequence_export::canvas_sequence_export_status,
+            commands::canvas_sequence_export::canvas_sequence_export_cancel,
+            commands::canvas_sequence_export::canvas_sequence_export_retry,
+            commands::canvas_sequence_media::canvas_sequence_boundary_frame,
+            commands::canvas_sequence_media::canvas_sequence_prepare_reference,
             commands::project_canvas::project_canvas_edge_create,
             commands::project_canvas::project_canvas_edge_delete,
             commands::project_canvas::project_canvas_view_upsert,

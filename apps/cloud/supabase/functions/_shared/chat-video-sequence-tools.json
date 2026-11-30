@@ -1,0 +1,231 @@
+[
+  {
+    "name": "search_library_video_segments",
+    "description": "Search only the video library scope selected by the user for this turn. Returns bounded summaries, source times and turn-scoped candidate handles. Use the handles in assembly or editing.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "queries"
+      ],
+      "properties": {
+        "queries": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "minItems": 1,
+          "maxItems": 8
+        },
+        "orientation": {
+          "type": "string",
+          "enum": [
+            "any",
+            "landscape",
+            "portrait"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        }
+      }
+    }
+  },
+  {
+    "name": "assemble_video_sequence",
+    "description": "Create an editable sequence in the current project in one undoable action. Existing clips require candidate, inMs and outMs. Generation placeholders require prompt and plannedDurationMs. This tool only creates cards.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "clips"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "aspectRatio": {
+          "type": "string",
+          "enum": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4"
+          ]
+        },
+        "clips": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "beatLabel"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "clip",
+                  "generation"
+                ]
+              },
+              "candidate": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "inMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "outMs": {
+                "type": "integer",
+                "minimum": 200
+              },
+              "speed": {
+                "type": "number",
+                "minimum": 0.5,
+                "maximum": 2
+              },
+              "beatLabel": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 60
+              },
+              "sourceReason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "altTakes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "candidate",
+                    "inMs",
+                    "outMs"
+                  ],
+                  "properties": {
+                    "candidate": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120
+                    },
+                    "inMs": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "outMs": {
+                      "type": "integer",
+                      "minimum": 200
+                    }
+                  }
+                },
+                "minItems": 0,
+                "maxItems": 3
+              },
+              "prompt": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "plannedDurationMs": {
+                "type": "integer",
+                "minimum": 2000,
+                "maximum": 15000
+              },
+              "referencePrevSlot": {
+                "type": "boolean"
+              }
+            }
+          },
+          "minItems": 1,
+          "maxItems": 30
+        }
+      }
+    }
+  },
+  {
+    "name": "get_canvas_sequence",
+    "description": "Read the current state of an authorized sequence. Returns the revision and stable slot identifiers for precise edits.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "sequenceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        }
+      }
+    }
+  },
+  {
+    "name": "edit_canvas_sequence",
+    "description": "Edit a specific slot in place using the latest revision. Trim uses source in/out milliseconds. Switch selects a reported alternate. Replace selects a candidate returned during this turn. On conflict read the sequence again.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sequenceId",
+        "slotId",
+        "expectedRevision",
+        "action"
+      ],
+      "properties": {
+        "sequenceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "slotId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "trim",
+            "switch",
+            "replace"
+          ]
+        },
+        "takeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "candidate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "inMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "outMs": {
+          "type": "integer",
+          "minimum": 200
+        }
+      }
+    }
+  }
+]

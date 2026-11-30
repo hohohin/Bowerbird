@@ -428,6 +428,7 @@ impl Database {
         let next_revision = revision + 1;
         tx.execute("INSERT INTO canvas_workflows(project_id,revision,document_json) VALUES (?1,?2,?3) ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision,document_json=excluded.document_json", params![project_id, next_revision, document.to_string()])?;
         sync_workflow_runs_tx(&tx, project_id, next_revision, document)?;
+        crate::core::canvas_sequence::sync_outputs_tx(&tx, project_id, document)?;
         tx.commit()?;
         Ok(next_revision)
     }

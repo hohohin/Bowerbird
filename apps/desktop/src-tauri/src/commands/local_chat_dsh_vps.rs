@@ -71,6 +71,8 @@ pub(super) struct Pending {
     pub(super) account: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) paid: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    sequence_tools: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     paid_upload: Option<Value>,
     #[serde(default)]
@@ -93,6 +95,7 @@ impl Pending {
             job: None,
             account,
             paid: false,
+            sequence_tools: false,
             paid_upload: None,
             cancel_requested: false,
             receipt: None,
@@ -172,7 +175,7 @@ pub(super) async fn run(
     let account = scoped_account.as_str();
     tokio::time::timeout(
         Duration::from_secs(1800),
-        drive(
+        drive_tools(
             db,
             cloud,
             auth,
@@ -181,7 +184,10 @@ pub(super) async fn run(
             pending,
             create,
             cancel,
-            |call: String, args: Value| async move {
+            |name: String, call: String, args: Value| async move {
+                if sequence::supported(&name) {
+                    return sequence::perform(app,db,id,turn,&call,&name,&args,Some(account)).await;
+                }
                 let action = super::super::local_chat_cards::create_cards_for_account(
                     app,
                     db,
@@ -212,7 +218,15 @@ fn card_receipt(action: &crate::core::local_chat_cards::ChatCardAction) -> Value
     result
 }
 
-async fn drive<Fut: Future<Output = AppResult<Value>> + Send>(
+#[cfg(test)]
+async fn drive<Fut: Future<Output=AppResult<Value>>+Send>(
+    db:&Database,cloud:&CloudClient,auth:&AuthClient,id:&str,turn:&str,pending:Pending,create:Option<Value>,
+    cancel:watch::Receiver<bool>,apply:impl Fn(String,Value)->Fut+Send+Sync,
+)->AppResult<&'static str>{
+    drive_tools(db,cloud,auth,id,turn,pending,create,cancel,|_,call,args|apply(call,args)).await
+}
+
+async fn drive_tools<Fut: Future<Output = AppResult<Value>> + Send>(
     db: &Database,
     cloud: &CloudClient,
     auth: &AuthClient,
@@ -221,7 +235,7 @@ async fn drive<Fut: Future<Output = AppResult<Value>> + Send>(
     mut pending: Pending,
     create: Option<Value>,
     mut cancel: watch::Receiver<bool>,
-    apply: impl Fn(String, Value) -> Fut + Send + Sync,
+    apply: impl Fn(String, String, Value) -> Fut + Send + Sync,
 ) -> AppResult<&'static str> {
     let account = pending.account.as_str();
     let request = |body: Value| async move {
@@ -237,6 +251,7 @@ async fn drive<Fut: Future<Output = AppResult<Value>> + Send>(
         if *cancel.borrow() {
             return Ok("stopped");
         }
+        pending.sequence_tools=body["video_sequence_tools"]==true;
         if pending.paid {
             pending.paid_upload = Some(body.clone());
         }
@@ -325,20 +340,25 @@ async fn drive<Fut: Future<Output = AppResult<Value>> + Send>(
                             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
                 })
                 .ok_or_else(|| error("云端建卡请求编号无效"))?;
-            if tool["name"] != "create_canvas_cards"
+            let name=tool["name"].as_str().unwrap_or("");
+            let sequence_tool=pending.sequence_tools && sequence::supported(name);
+            if (name != "create_canvas_cards" && !sequence_tool)
                 || !tool["arguments"].is_object()
                 || db.local_chat_turn_has_dsh_skill(turn)?
             {
                 return Err(error("本轮云端对话没有获准使用此工具"));
             }
             let args = &tool["arguments"];
-            let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(args)?));
+            let hash = format!("{:x}", Sha256::digest(if sequence_tool {serde_json::to_vec(&(name,args))?}else{serde_json::to_vec(args)?}));
             if let Some(receipt) = pending.receipt.as_ref().filter(|r| r.call == call) {
                 if receipt.arguments_hash != hash {
                     return Err(error("原建卡请求参数已变化"));
                 }
             } else {
-                let applied = if recovering {
+                let applied = if recovering && sequence_tool {
+                    sequence::replay(&db.conn.lock().unwrap(),id,turn,call,name,args)
+                        .and_then(|r|r.ok_or_else(||error("取回时不新增本地工具调用")))
+                } else if recovering {
                     // Retrieving a reply cannot authorize new local card mutations. The native
                     // transaction also covers a crash between card creation and receipt storage.
                     db.replay_local_chat_card_action(id, turn, call, args)
@@ -348,10 +368,11 @@ async fn drive<Fut: Future<Output = AppResult<Value>> + Send>(
                                 .ok_or_else(|| error("取回时不执行新建卡请求"))
                         })
                 } else {
-                    apply(call.into(), args.clone()).await
+                    apply(name.into(),call.into(), args.clone()).await
                 };
                 let result = match applied {
                     Ok(receipt) => receipt,
+                    Err(detail) if sequence_tool => json!({"success":false,"tool":name,"error":if detail.to_string().contains("REVISION_CONFLICT"){"revision_conflict"}else{"sequence_unavailable"}}),
                     Err(_) => json!({"success":false,"error":"card_creation_failed"}),
                 };
                 pending.receipt = Some(Receipt {

@@ -56,6 +56,7 @@ export function createDshRuntimeHome(options: {
   planningReasoningEffort?: "high";
   imageCardProvider?: boolean;
   videoCardOptions?: boolean;
+  videoSequenceTools?: boolean;
   h3R2v?: boolean;
   nativeSession?: {dir: string; sessionId:string};
   nativeTextOnly?: boolean;
@@ -109,6 +110,10 @@ export function createDshRuntimeHome(options: {
       }
       writeFileSync(join(profileDir, "cordis.chat.patch.yml"), chatPatch, "utf8");
       copyFileSync(join(import.meta.dirname, "../cloud-chat/chat-cards.mjs"), join(pluginDir, "chat-cards.mjs"));
+      const sequenceSchemas = options.videoSequenceTools
+        ? readFileSync(join(import.meta.dirname, "../../../cloud/supabase/functions/_shared/chat-video-sequence-tools.json"), "utf8")
+        : "[]";
+      writeFileSync(join(pluginDir, "chat-video-sequence-tools.json"), sequenceSchemas, "utf8");
       writeFileSync(join(pluginDir, "chat-card-tool.json"), JSON.stringify(loadChatCardTool(options)), "utf8");
       if (options.nativeSession) {
         copyFileSync(join(import.meta.dirname, "../cloud-chat/native-chat-acp.mjs"), join(pluginDir, "native-chat-acp.mjs"));

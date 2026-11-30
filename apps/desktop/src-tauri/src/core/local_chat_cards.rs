@@ -1,4 +1,7 @@
 //! Narrow chat-to-canvas compiler. Model arguments never contain storage IDs or execution state.
+#[path = "local_chat_sequence.rs"]
+pub(crate) mod sequence;
+
 use super::project_canvas::placement::{near, visible_obstacles, workflow_rect, Rect};
 use crate::{
     db::Database,
@@ -115,6 +118,10 @@ pub struct ChatCardAction {
     pub cards: Vec<CreatedChatCard>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_status: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub sequence_id: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub slot_id: Option<String>,
     #[serde(skip)]
     pub fresh: bool,
     pub created_at: i64,
@@ -1110,12 +1117,14 @@ fn action(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatCardAction> {
         status: row.get(4)?,
         cards,
         run_status: row.get(8)?,
+        sequence_id: row.get(9)?,
+        slot_id: row.get(10)?,
         fresh: false,
         created_at: row.get(6)?,
         undone_at: row.get(7)?,
     })
 }
-const ACTION_SELECT:&str="SELECT id,conversation_id,turn_id,call_id,status,cards_json,created_at,undone_at,json_extract(footprint_json,'$.runStatus') FROM local_chat_card_actions";
+const ACTION_SELECT:&str="SELECT id,conversation_id,turn_id,call_id,status,cards_json,created_at,undone_at,json_extract(footprint_json,'$.runStatus'),json_extract(footprint_json,'$.sequence.id'),json_extract(footprint_json,'$.sequence.slotId') FROM local_chat_card_actions";
 pub(crate) fn read_actions(conn: &Connection, id: &str) -> AppResult<Vec<ChatCardAction>> {
     let mut query = conn.prepare(&format!(
         "{ACTION_SELECT} WHERE conversation_id=?1 ORDER BY created_at,id"
@@ -1132,6 +1141,9 @@ fn replay(
     call: &str,
     args: &Value,
 ) -> AppResult<Option<ChatCardAction>> {
+    if conn.query_row("SELECT EXISTS(SELECT 1 FROM local_chat_sequence_calls WHERE conversation_id=?1 AND turn_id=?2 AND call_id=?3)",params![conversation,turn,call],|r|r.get::<_,bool>(0))? {
+        return Err(error("同一编号已用于视频序列工具"));
+    }
     let existing=conn.query_row("SELECT args_json FROM local_chat_card_actions WHERE conversation_id=?1 AND turn_id=?2 AND call_id=?3",params![conversation,turn,call],|r|r.get::<_,String>(0)).optional()?;
     if let Some(raw) = existing {
         if serde_json::from_str::<Value>(&raw)? != *args {
@@ -1145,7 +1157,7 @@ fn replay(
     }
     Ok(None)
 }
-fn workflow(conn: &Connection, project: &str) -> AppResult<(i64, Value)> {
+pub(crate) fn workflow(conn: &Connection, project: &str) -> AppResult<(i64, Value)> {
     let found = conn
         .query_row(
             "SELECT revision,document_json FROM canvas_workflows WHERE project_id=?1",
@@ -1158,7 +1170,7 @@ fn workflow(conn: &Connection, project: &str) -> AppResult<(i64, Value)> {
         None => Ok((0, json!({"schema_version":1,"nodes":[],"run":null}))),
     }
 }
-fn save_workflow(conn: &Connection, project: &str, revision: i64, doc: &Value) -> AppResult<()> {
+pub(crate) fn save_workflow(conn: &Connection, project: &str, revision: i64, doc: &Value) -> AppResult<()> {
     crate::commands::canvas_workflow::validate(doc)?;
     let changed=conn.execute("INSERT INTO canvas_workflows(project_id,revision,document_json) SELECT ?1,?2+1,?3 WHERE ?2=0 OR EXISTS(SELECT 1 FROM canvas_workflows WHERE project_id=?1) ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision,document_json=excluded.document_json WHERE canvas_workflows.revision=?2",params![project,revision,doc.to_string()])?;
     if changed != 1 {
@@ -1166,7 +1178,7 @@ fn save_workflow(conn: &Connection, project: &str, revision: i64, doc: &Value) -
     }
     Ok(())
 }
-fn contains_id(value: &Value, ids: &HashSet<String>) -> bool {
+pub(crate) fn contains_id(value: &Value, ids: &HashSet<String>) -> bool {
     match value {
         Value::String(s) => ids.contains(s),
         Value::Array(a) => a.iter().any(|v| contains_id(v, ids)),
@@ -1411,6 +1423,8 @@ impl Database {
             status: "created".into(),
             cards: compiled.cards,
             run_status,
+            sequence_id:None,
+            slot_id:None,
             fresh: true,
             created_at: now,
             undone_at: None,
@@ -1514,6 +1528,9 @@ impl Database {
             }
         }
         drop(statement);
+        if let Some(sequence) = footprint.get("sequence") {
+            sequence::undo(&tx,&project,sequence,&ids)?;
+        }
         for id in &ids {
             let linked:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM canvas_edges WHERE from_node_id=?1 OR to_node_id=?1) OR EXISTS(SELECT 1 FROM canvas_group_items WHERE node_id=?1)",[id],|r|r.get(0))?;
             if linked {

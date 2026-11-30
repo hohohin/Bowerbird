@@ -131,7 +131,7 @@ async function create(
 ): Promise<Response> {
   const userId = user.id;
   const paid = raw.action === "create_paid";
-  const allowedKeys = ["action", "idempotency_key", "messages", "tools_enabled", "engine", "conversation_id", "skill", "image_card_provider", "video_card_options", "h3_r2v", "dsh_options"];
+  const allowedKeys = ["action", "idempotency_key", "messages", "tools_enabled", "engine", "conversation_id", "skill", "image_card_provider", "video_card_options", "h3_r2v", "dsh_options", "video_sequence_tools"];
   if (paid) allowedKeys.push("pricing_version", "max_credits", "max_output_tokens");
   if (
     Object.keys(raw).some((key) => !allowedKeys.includes(key)) ||
@@ -147,6 +147,7 @@ async function create(
     image_card_provider: raw.image_card_provider,
     video_card_options: raw.video_card_options,
     h3_r2v: raw.h3_r2v,
+    video_sequence_tools: raw.video_sequence_tools,
     ...(raw.tools_enabled === undefined
       ? {}
       : { tools_enabled: raw.tools_enabled }),
@@ -157,6 +158,11 @@ async function create(
   }
   const body = JSON.stringify(input), digest = await hash(body);
   const billingEnabled = paidEnabled();
+  if (input.video_sequence_tools && Deno.env.get("CHAT_VIDEO_SEQUENCE_TOOLS_ENABLED") !== "true") {
+    const original = await findOriginalJob(admin, userId, raw.idempotency_key, paid);
+    if (!original || original.input_hash !== digest) throw new ApiError("not_configured","视频序列工具尚未开放");
+    return enqueueIfUploading(admin, original, body, digest, cors);
+  }
   if (!paid && (input.engine !== DSH_CHAT_ENGINE_V2 || billingEnabled)) {
     const existing = await findOriginalJob(admin, userId, raw.idempotency_key, false);
     if (!existing || (input.engine === DSH_CHAT_ENGINE_V2 && existing.estimated_credits !== 0)) {
@@ -192,7 +198,7 @@ async function create(
     !Number.isSafeInteger(daily) || daily <= 0 || !Number.isSafeInteger(rate) ||
     rate <= 0
   ) throw new ApiError("not_configured", "云端对话额度配置无效");
-  const begun = await admin.rpc(paid ? "begin_chat_paid_turn" : "begin_chat_session_turn", {
+  const begun = await admin.rpc(input.video_sequence_tools ? "begin_chat_sequence_turn" : paid ? "begin_chat_paid_turn" : "begin_chat_session_turn", {
     p_conversation: input.conversation_id,
     p_dsh_tools: input.tools_enabled,
     p_user_id: userId,
@@ -313,6 +319,7 @@ Deno.serve(async (request: Request) => {
         rates_nano: quote.data.rates_nano,
         image_card_provider: true,
         video_card_options: true,
+        ...(Deno.env.get("CHAT_VIDEO_SEQUENCE_TOOLS_ENABLED") === "true" ? { video_sequence_tools: true } : {}),
         h3_r2v: true,
         dsh_vps_skills_available: await skillsAvailable(admin, user),
       } : {}),
@@ -348,6 +355,7 @@ Deno.serve(async (request: Request) => {
           dsh_vps_v2_available: available,
           image_card_provider: available,
           video_card_options: available,
+          ...(available && Deno.env.get("CHAT_VIDEO_SEQUENCE_TOOLS_ENABLED") === "true" ? { video_sequence_tools: true } : {}),
           h3_r2v: available,
           dsh_vps_skills_available: available && await skillsAvailable(admin, user),
         },

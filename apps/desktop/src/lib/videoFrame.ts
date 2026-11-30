@@ -28,6 +28,10 @@ export async function seekVideoLastFrame(video: HTMLVideoElement): Promise<void>
   if (!Number.isFinite(video.duration) || video.duration <= 0) throw new Error("无法读取视频时长");
   video.pause();
   const target = Math.max(0, video.duration - Math.min(0.001, video.duration / 2));
+  await seekDecodedFrame(video,target);
+}
+
+async function seekDecodedFrame(video: HTMLVideoElement, target: number): Promise<void> {
   if (video.currentTime === target && !video.seeking && video.readyState >= 2) return;
   await new Promise<void>((resolve, reject) => {
     const finish = (error?: Error) => {
@@ -50,7 +54,7 @@ export async function seekVideoLastFrame(video: HTMLVideoElement): Promise<void>
 }
 
 /** Decode on demand for a connected video output, without opening the player. */
-export async function readVideoBoundaryFrame(src: string, path: string, position: "first" | "last"): Promise<VideoFrame> {
+export async function readVideoBoundaryFrame(src: string, path: string, position: "first" | "last", range?: {inMs: number; outMs: number}): Promise<VideoFrame> {
   const video = document.createElement("video");
   video.crossOrigin = "anonymous";
   video.muted = true;
@@ -69,7 +73,12 @@ export async function readVideoBoundaryFrame(src: string, path: string, position
       video.src = src;
       video.load();
     });
-    if (position === "last") await seekVideoLastFrame(video);
+    if (range) {
+      if (!Number.isFinite(range.inMs) || !Number.isFinite(range.outMs) || range.inMs < 0 || range.outMs <= range.inMs) throw new Error("镜头区间无效");
+      const target = position === "first" ? range.inMs / 1000 : (range.outMs - 0.01) / 1000;
+      if (target > video.duration) throw new Error("原件时长已变化");
+      await seekDecodedFrame(video, target);
+    } else if (position === "last") await seekVideoLastFrame(video);
     return captureVideoFrame(video, path);
   } finally {
     video.pause(); video.removeAttribute("src"); video.load();

@@ -117,6 +117,7 @@ pub fn migrations() -> Migrations<'static> {
             include_str!("../../sql/0065_canvas_workflow_runs.sql"),
             backfill_workflow_runs,
         ),
+        M::up(include_str!("../../sql/0066_canvas_video_sequences.sql")),
     ])
 }
 
@@ -343,7 +344,7 @@ mod tests {
         }
 
         ms.to_latest(&mut conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 65);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 66);
         let verify = |conn: &rusqlite::Connection| {
             for (index, (id, document, expected)) in fixtures.iter().enumerate() {
                 let revision = (index + 1) as i64;

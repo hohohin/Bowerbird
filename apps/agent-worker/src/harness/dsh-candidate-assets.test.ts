@@ -65,6 +65,6 @@ test("both Worker images include the transitive Cloud imports of the production 
     ok(copies.length, name + " must copy the Cloud shared context");
     const files = new Set(copies.flatMap(copy => copy[1].split(/\s+/)));
     for (const file of cloudFiles) ok(files.has(file), name + " is missing " + file);
-    for (const asset of ["chat-instructions.txt", "chat-card-tool.json"]) ok(files.has(asset), name + " is missing " + asset);
+    for (const asset of ["chat-instructions.txt", "chat-card-tool.json", "chat-video-sequence-tools.json"]) ok(files.has(asset), name + " is missing " + asset);
   }
 });

@@ -1,4 +1,5 @@
 import { describeAssetWithNotice } from "../describeNotices";
+import { freezeSequenceInputs, bindSequenceInputValues } from "../sequenceWorkflowInputs";
 import { resolveVideoCardOutputs } from "../workflowVideoFrames";
 import { prepareWorkflowMediaInputs } from "../canvasWorkflowMediaInputs";
 import { executeAgentCard, executeComfyVideoCard, executeGenerationCard, executeLoopCard, executeVoiceCard,
@@ -158,6 +159,13 @@ export function createWorkflowStepExecutor(host: WorkflowStepHost, { runId, star
     }
     await resolveVideoCardOutputs(inputNode, values, canvas?.nodes ?? [], host.projectId, halted, readNodes);
     if (halted()) return;
+    if (node.sequenceInputs || node.sequenceReference) {
+      const frozen = step.frozenSequenceInputs ?? await freezeSequenceInputs(host.projectId, node, runId, !!accepted.automatic, halted);
+      if (!frozen || halted()) return;
+      if (!step.frozenSequenceInputs) await host.step(runId, id, { frozenSequenceInputs: frozen });
+      if (halted()) return;
+      bindSequenceInputValues(node, frozen, values);
+    }
     const generated = node.kind === "generation" ? compileGenerationPrompt(node, values, readNodes, !!step.comfyAutoGeneration) : null;
     const outputTargets = node.kind === "agent" ? step.agentOutputTargets ?? agentOutputTargets(node, readNodes) : [];
     const agentInput = node.kind === "agent" ? frozenChat ?? compileAgentPrompt(node, values, outputTargets) : null;
