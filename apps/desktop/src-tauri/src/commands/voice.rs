@@ -316,6 +316,12 @@ pub async fn voice_export(app: AppHandle, db: State<'_, Arc<Database>>, asset_id
     }).await.map_err(|e| error(&e.to_string()))?
 }
 fn voice_asset_title(text: &str) -> String {
+    let text = text.trim_start();
+    let text = text.strip_prefix('(').and_then(|rest| rest.split_once(')')).filter(|(control, body)| {
+        control.starts_with(|c: char| c.is_ascii_alphabetic()) && !body.trim().is_empty() && control.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, ' ' | ',' | '.' | '\'' | '’' | '!' | '?' | '-')
+        })
+    }).map_or(text, |(_, body)| body);
     let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if title.chars().count() <= 48 {
         return title;
@@ -610,6 +616,9 @@ mod tests {
     #[test]
     fn asset_title_collapses_whitespace_and_truncates_by_character() {
         assert_eq!(voice_asset_title("  欢迎\n\t来到\u{3000}这里。  "), "欢迎 来到 这里。");
+        assert_eq!(voice_asset_title(" (measured pace, with a smile)欢迎回来。"), "欢迎回来。");
+        assert_eq!(voice_asset_title("(2026)年终回顾"), "(2026)年终回顾");
+        assert_eq!(voice_asset_title(&format!("(measured pace){}", "声".repeat(49))), format!("{}…", "声".repeat(47)));
         assert_eq!(voice_asset_title(&"声".repeat(48)), "声".repeat(48));
         assert_eq!(voice_asset_title(&"声".repeat(49)), format!("{}…", "声".repeat(47)));
     }

@@ -54,6 +54,7 @@ import { activeTriggerSchedule, workflowTriggerMode } from "../lib/workflowTrigg
 import { videoFrameInputValues } from "../lib/workflowVideoFrames";
 import { useStore } from "../store";
 import type { AutomaticGesture, Connection, DisconnectTarget, H3RunChoice } from "./CanvasWorkflowLayer";
+import { voiceCardDraft, voiceDraftStale, voiceOriginalPrompt, voicePromptPatch } from "../lib/voicePromptOptimization";
 
 const NEW_AGENT_CHAT_TOOLTIP = "在新建对话中运行指令，消除上下文影响";
 const statusLabels = { pending: "等待上游", running: "执行中", waiting: "等待继续", done: "已完成", failed: "失败" };
@@ -411,6 +412,51 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
       (field || card?.querySelector<HTMLElement>('[aria-label="卡片指令"]'))?.focus({ preventScroll: true });
     }}
     onContinue={runId => handle(openOptimizationChat(node.id, runId))} />;
+  const voiceDraft = voiceCardDraft(node);
+  const voiceOptimizing = starting === "optimize" || workflowExecuting && step?.status !== "done"
+    && (step?.voiceAutoGeneration ? !step.voiceOptimization?.result : !!step?.voiceOptimization);
+  const voiceOptimizationActions = node.kind === "voice" && !!node.voice?.id && <H3OptimizationActions voice nodeId={node.id} runs={workflowRuns(document)}
+    disabled={busy || !voiceOriginalPrompt(node).trim() && !node.inputs.text?.length} busy={voiceOptimizing}
+    draft={voiceDraft} stale={!!voiceDraft && voiceDraftStale(node, voiceDraft)}
+    readText={() => { const draft = voiceCardDraft(currentNode()); return draft?.edited ?? draft?.result ?? ""; }}
+    onUpdate={change => {
+      const current = currentNode(), draft = voiceCardDraft(current);
+      if (draft) {
+        const update = voicePromptPatch({ ...draft, ...change });
+        patch(node.id, update, update.prompt !== current.prompt);
+      }
+    }}
+    onOptimize={() => handle(controller.optimizeVoicePrompt(node.id))}
+    onRetry={() => handle(controller.retryVoicePrompt(node.id))}
+    retryDisabled={busy && !(run?.status === "waiting" && !!step?.voiceOptimization)} restoreDisabled={busy}
+    onRestore={async (runId, source) => {
+      try { return await controller.restoreVoicePrompt(node.id, runId, source); }
+      catch (error) { notifyError(error, "工作流操作未完成"); return false; }
+    }}
+    onFocusPrompt={source => {
+      const card = cardElements.current.get(node.id);
+      (source === "result" && card?.querySelector<HTMLElement>(".h3-prompt-editor input,.h3-prompt-editor textarea")
+        || card?.querySelector<HTMLElement>('[aria-label="配音台词"]'))?.focus({ preventScroll: true });
+    }}
+    onContinue={runId => handle(openOptimizationChat(node.id, runId))} />;
+  const staleReview = showStaleReview && !h3AutoOptimize && !busy && (
+    draft && !draft.paused && h3DraftStale(node, draft) || voiceDraft && !voiceDraft.paused && voiceDraftStale(node, voiceDraft)
+  ) && <div className="h3-run-guard" role="alert"><strong>{node.kind === "voice" ? "原文、语种或角色声音已更改" : "原文或生成设置已更改，需重新优化提示词"}</strong>
+    <button aria-label="关闭运行确认" onClick={() => setStaleReview(null)}><X size={13} /></button>
+    <div><button onClick={() => runCard(node.id, true, false, "optimize")}>先优化再运行</button>
+      <button onClick={() => runCard(node.id, true, false, "previous")}>沿用旧优化结果</button>
+      <button onClick={() => runCard(node.id, true, false, "original")}>用新原文直出</button></div>
+  </div>;
+  const autoOptimize = (h3 || node.kind === "voice" && !!node.voice?.id) && <label className="workflow-video-auto-optimize"
+    title="手动运行此卡片前通过 Cloud DSH 优化，可能消耗 Bcoin。" onPointerDown={event => event.stopPropagation()}>
+    <input type="checkbox" aria-label="自动优化提示词" checked={h3AutoOptimize} disabled={busy || savingH3Preference} onChange={event => {
+      setSavingH3Preference(true);
+      void useStore.getState().updateSettings({ h3_auto_optimize_prompt: event.target.checked })
+        .catch(error => { console.error("h3.auto_optimize.save_failed", { error }); notifyError(error, "自动优化设置未保存"); })
+        .finally(() => setSavingH3Preference(false));
+    }} />
+    {h3AutoOptimize ? "AUTO" : "自动优化提示词"}
+  </label>;
   const running = !!starting || imageRunning || chatBusy || workflowExecuting || node.kind === "trigger" && activeWorkflow?.status === "running";
   const manualStop = node.kind === "trigger" && triggerMode === "manual"
     ? starting ? () => controller.cancelStarting(node.id) : activeWorkflow ? () => handle(controller.stop(activeWorkflow.id)) : undefined
@@ -613,7 +659,8 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
         {profiles.map(p => <option key={p.id} value={p.id}>{p.name} · v{p.version}</option>)}
       </TacticalSelect>}
       {node.kind === "voice" && <VoiceCard placedAssetIds={placedAudioAssets} node={node} readCurrentNode={currentNode} projectId={projectId} assets={assets} referenceIds={voiceReferenceIds}
-        step={step} busy={busy} runBlocked={!!providerIssue || !!activeWorkflow} patch={changes => patch(node.id, changes)} run={() => handle(controller.start(node.id, true))} />}
+        step={step} busy={busy} runBlocked={!!providerIssue || !!activeWorkflow} patch={(changes, invalidate) => patch(node.id, changes, invalidate)} run={() => runCard(node.id, true)}
+        optimization={voiceOptimizationActions} staleReview={staleReview} autoOptimize={autoOptimize} />}
       {node.kind === "loop" && <WorkflowLoopCard node={node} items={loopItems} notice={loopInputNotice} busy={busy} run={run}
         runs={workflowRuns(document).filter(entry => entry.loop?.nodeId === node.id)} bindings={bindings} nodes={nodeById} assetById={assetById} onOpenAgent={onOpenAgent}
         graphById={graphById} onOpenGeneration={onOpenGeneration}
@@ -704,13 +751,7 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
         {step.diagnostic && <button onClick={() => controller.showIssue(step.diagnostic!)}>查看问题</button>}
       </p>}
       {(retryIssue || !busy && (restartIssue || providerIssue)) && <ProviderIssueNotice issue={retryIssue || restartIssue || providerIssue} />}
-      {showStaleReview && draft && !draft.paused && h3DraftStale(node, draft) && !h3AutoOptimize && !busy &&
-        <div className="h3-run-guard" role="alert"><strong>原文或生成设置已更改，需重新优化提示词</strong>
-          <button aria-label="关闭运行确认" onClick={() => setStaleReview(null)}><X size={13} /></button>
-          <div><button onClick={() => runCard(node.id, true, false, "optimize")}>先优化再运行</button>
-            <button onClick={() => runCard(node.id, true, false, "previous")}>沿用旧优化结果</button>
-            <button onClick={() => runCard(node.id, true, false, "original")}>用新原文直出</button></div>
-        </div>}
+      {h3 && staleReview}
       {node.kind === "loop" && <WorkflowLoopActions run={run?.order.includes(node.id) ? run : undefined} busy={busy} invalid={loopStartInvalid || !!providerIssue}
         retryBlocked={!!retryIssue} restartBlocked={!!restartIssue}
         onStart={() => handle(controller.start(node.id))} onStop={() => handle(controller.stop(run?.id))}
@@ -731,15 +772,7 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
           {continueWorkflow && <button aria-label="继续工作流" onClick={() => handle(controller.continue(activeWorkflow.id))}><Play size={13} />继续</button>}
           {node.kind !== "agent" && !manualStop && <button disabled={stopping || !!step?.comfyStopping} aria-label="停止工作流" title={node.kind === "comfy-video" ? "取消排队或中断本次生成" : "停止工作流"} onClick={() => handle(controller.stop(activeWorkflow.id))}><Square size={12} /></button>}
         </> : node.kind !== "agent" && node.kind !== "trigger" && <>
-          {(localVideo || localImage) && <label className="workflow-video-auto-optimize" title="运行前通过 Cloud DSH 优化一次提示词，可能消耗 Bcoin。" onPointerDown={event => event.stopPropagation()}>
-            <input type="checkbox" aria-label="自动优化提示词" checked={h3AutoOptimize} disabled={busy || savingH3Preference} onChange={event => {
-              setSavingH3Preference(true);
-              void useStore.getState().updateSettings({ h3_auto_optimize_prompt: event.target.checked })
-                .catch(error => { console.error("h3.auto_optimize.save_failed", { error }); notifyError(error, "自动优化设置未保存"); })
-                .finally(() => setSavingH3Preference(false));
-            }} />
-            {h3AutoOptimize ? "AUTO" : "自动优化提示词"}
-          </label>}
+          {h3 && autoOptimize}
           <button className={h3 ? "h3-run-action" : undefined} disabled={busy || !!providerIssue} aria-label={videoCard || generationAction === "重试" ? generationAction : "运行此卡片"} title={localVideo ? "本机算力·不扣额度" : undefined}
             onClick={() => runCard(node.id, true)}><Play size={13} aria-hidden="true" />{generationCard ? generationAction : "运行此卡片"}</button>
         </>}

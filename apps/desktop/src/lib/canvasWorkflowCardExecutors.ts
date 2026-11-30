@@ -11,6 +11,7 @@ import { h3OptimizationInstruction, prepareH3ImageOptimizationSource } from "./h
 import type { Asset, CanvasNode, ProjectCanvasSnapshot } from "./types";
 import { voiceApi, voiceJobDetail, voiceScope } from "./voice";
 import { defaultVoiceSample, voiceCardClip, voiceCardPreviewKey, type VoiceCardRequest } from "./voiceCard";
+import { voiceSpeechText } from "./voicePromptOptimization";
 import { DEFAULT_VIDEO_OPTIONS, resolveVideoOptions, videoInputError } from "./videoGeneration";
 import { agentResultValue } from "./workflowAgentResult";
 import { agentTextWriters, routeAgentOutputs, type AgentOutputTarget } from "./workflowAgentOutputs";
@@ -73,7 +74,7 @@ export async function executeVoiceCard(host: WorkflowCardExecution, runId: strin
     const environment = await voiceApi.environment();
     if (environment.phase !== "ready") throw new Error(environment.message);
     const key = crypto.randomUUID();
-    let text = [...(values?.text ?? []).map(value => value.text), node.prompt].filter(Boolean).join("\n").trim();
+    let text = voiceSpeechText(node, values?.text);
     let preview: Parameters<typeof voiceApi.start>[3];
     request = { key };
     if (!voice.id) {

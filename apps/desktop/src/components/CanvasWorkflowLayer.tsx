@@ -41,6 +41,7 @@ import { useLatestCallback } from "../lib/useCanvasFrame";
 import { notifyError, notifySuccess } from "../lib/notify";
 import { canvasWorkflowController } from "../lib/canvasWorkflowRuntime";
 import { h3CardDraft, h3DraftForResult, h3DraftStale, h3OriginalPrompt, h3PromptPatch, isH3ImageCard, workflowFrameLabel, workflowProducesVideo, workflowVideoAudioLabel } from "../lib/canvasWorkflow";
+import { cleanVoiceOptimizedPrompt, voiceCardDraft, voiceDraftForResult, voiceDraftStale, voiceOriginalPrompt, voicePromptPatch } from "../lib/voicePromptOptimization";
 import { H3_R2V_INPUT_LIMITS, H3_R2V_INPUT_PORTS, H3_VIDEO_AUDIO_PORT, workflowBindingKey, generationReferencePreviewOrder, lastGenerationRunInput, disconnectGenerationReference, reorderGenerationReferences, isWorkflowGenerationResult, workflowOrder } from "../lib/canvasWorkflow";
 import {
   assertWorkflowAcyclic, invalidateWorkflow, newWorkflowNode, normalizeWorkflowInputSlots, workflowNodeRun, workflowRuns, workflowInputProducers, workflowConnectionError, workflowCompletionTarget, workflowInputs, workflowOutputs,
@@ -456,7 +457,25 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
     useLocalChatStore.getState().applyConversation(chat);
     onOpenAgent(nodeId, chat.id, undefined, async text => {
       const node = controller.document.nodes.find(item => item.id === nodeId);
-      const snapshot = workflowRuns(controller.document).find(run => run.id === runId)?.steps[nodeId]?.comfyOptimization;
+      const history = workflowRuns(controller.document).find(run => run.id === runId);
+      const step = history?.steps[nodeId];
+      if (node?.kind === "voice") {
+        const snapshot = step?.voiceOptimization;
+        const state = useStore.getState();
+        if (!snapshot?.result || node.voice?.id !== snapshot.input.voiceId || (node.voice?.language || "auto") !== snapshot.input.language
+          || activeController.current !== controller || state.cloudAuth?.user_id !== before.cloudAuth?.user_id
+          || !isWorkspaceOperationCurrent(projectId, state.activeProjectId, state.projectRoutePending, before.projectRouteRevision, state.projectRouteRevision)) {
+          throw new Error("卡片、语种或优化记录已更改，请从当前卡片重新打开续聊。");
+        }
+        if (controller.isLocked(nodeId) || controller.startingAction(nodeId)) throw new Error("请在卡片任务结束后应用回复。");
+        if (!text.trim() || text.length > 16000) throw new Error("优化后提示词需要 1–16000 字。");
+        const edited = cleanVoiceOptimizedPrompt(text);
+        const update = voicePromptPatch({ ...voiceDraftForResult(snapshot.input, snapshot.result, voiceOriginalPrompt(node)), edited });
+        await edit(invalidateWorkflow(controller.document.nodes.map(item => item.id === nodeId ? { ...item, ...update } : item), nodeId));
+        notifySuccess("回复已应用到优化后提示词");
+        return;
+      }
+      const snapshot = step?.comfyOptimization;
       if (!node || !snapshot?.result || activeController.current !== controller || !h3CardDraft(node)
         || ("mode" in snapshot.input) !== (node.kind === "comfy-video")) throw new Error("卡片或优化记录已更改，请从当前卡片重新打开续聊。");
       if (controller.isLocked(nodeId) || controller.startingAction(nodeId)) throw new Error("请在卡片任务结束后应用回复。");
@@ -471,7 +490,10 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
     const node = board.nodes.find(card => card.id === nodeId);
     if (!node || controller.startingAction(nodeId) || controller.isLocked(nodeId)) return;
     const draft = h3CardDraft(node);
-    if (single && !choice && !useStore.getState().settings?.h3_auto_optimize_prompt && draft && !draft.paused && h3DraftStale(node, draft)) {
+    const voiceDraft = node.voice?.id ? voiceCardDraft(node) : undefined;
+    if (single && !choice && !useStore.getState().settings?.h3_auto_optimize_prompt && (
+      draft && !draft.paused && h3DraftStale(node, draft) || voiceDraft && !voiceDraft.paused && voiceDraftStale(node, voiceDraft)
+    )) {
       setStaleReview(nodeId);
       return;
     }
@@ -491,6 +513,7 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
     }
     setStaleReview(null);
     if (choice === "original" && draft) patch(nodeId, h3PromptPatch({ ...draft, paused: true, expanded: false }));
+    if (choice === "original" && voiceDraft) patch(nodeId, voicePromptPatch({ ...voiceDraft, paused: true, expanded: false }));
     handle(controller.start(nodeId, single, false, choice ? choice === "optimize" : undefined));
   }
   const retryLoop = async (runId: string, confirmedRequestIds?: string[]) => {

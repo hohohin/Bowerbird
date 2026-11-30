@@ -15,6 +15,7 @@ import { planAutomaticConnection, contentCardAcceptsMedia, type AutomaticOutput 
 import { isAudioPath } from "./audioMedia";
 import { voiceApi } from "./voice";
 import { defaultVoiceSample } from "./voiceCard";
+import { cleanVoiceOptimizedPrompt, voiceCardDraft, voiceDraftForResult, voiceLinkedText, voiceOptimizationInstruction, voiceOriginalPrompt, voicePromptPatch } from "./voicePromptOptimization";
 import { api } from "./api";
 import type { Asset, CanvasNode, GenJob, ProjectCanvasSnapshot } from "./types";
 import { firstWorkflowVideoOutputPoint, placeWorkflowOutput } from "./canvasOutputPlacement";
@@ -48,7 +49,7 @@ import { ConfirmedDshTurnFailure, WorkflowNodeError, workflowDiagnostic, type Wo
 import { canUseComfyVideo, comfyEnvironment, comfyEnvironmentReady, comfyVideo, comfyVideoMode, DEFAULT_COMFY_VIDEO, h3R2VInputError, type ComfyVideoInput } from "./comfyVideo";
 import { isCloudProvider } from "./genProviders";
 import { prepareH3ImageOptimizationSource, restoreImageOptimization, restoreH3VideoAudioReference, restoreH3R2VReferences, h3R2VPromptReferences, cleanH3OptimizedPrompt, h3OptimizationInstruction, type H3R2VPromptReferences } from "./h3PromptOptimization";
-import { renderGenerationDraft, generationInputNode, emptyWorkflow, newWorkflowNode, invalidateWorkflow, workflowExecutionNodes, workflowExecutionInputs, workflowDependencies, workflowWriteNodes, workflowAccessConflict, workflowNodeRun, workflowRuns, workflowRunActive, workflowInputProducers, workflowOrder, workflowPhaseReachable, H3_VIDEO_AUDIO_PORT, H3_R2V_INPUT_PORTS, type CanvasWorkflow, type H3ImageGenerationInput, type WorkflowInput, type WorkflowRun as SavedWorkflowRun, type WorkflowNode, type WorkflowStep, type WorkflowValue } from "./canvasWorkflow";
+import { renderGenerationDraft, generationInputNode, emptyWorkflow, newWorkflowNode, invalidateWorkflow, workflowExecutionNodes, workflowExecutionInputs, workflowDependencies, workflowWriteNodes, workflowAccessConflict, workflowNodeRun, workflowRuns, workflowRunActive, workflowInputProducers, workflowInputValues, workflowOrder, workflowPhaseReachable, H3_VIDEO_AUDIO_PORT, H3_R2V_INPUT_PORTS, type CanvasWorkflow, type H3ImageGenerationInput, type WorkflowInput, type WorkflowRun as SavedWorkflowRun, type WorkflowNode, type WorkflowStep, type WorkflowValue } from "./canvasWorkflow";
 
 export { filterAutomaticMediaValues } from "./canvasWorkflowMediaInputs";
 
@@ -170,7 +171,7 @@ export class CanvasWorkflowController {
     if (!runs.length && !this.startingCards.size) return false;
     return this.document.nodes.some(node => matches(node) && (this.startingAction(node.id) === "run" || runs.some(run => {
       const step = run.steps[node.id];
-      if (!step || !run.order.includes(node.id) || (step.comfyOptimization && !step.comfyAutoGeneration)) return false;
+      if (!step || !run.order.includes(node.id) || (step.comfyOptimization && !step.comfyAutoGeneration) || (step.voiceOptimization && !step.voiceAutoGeneration)) return false;
       return this.executingCards.get(node.id)?.runId === run.id || this.stepExecuting(node.id, step);
     })));
   }
@@ -205,6 +206,7 @@ export class CanvasWorkflowController {
     await this.saveRun({ ...run, status: "stopped", triggerQueue: [], steps: { ...run.steps, [run.startId]: {
       ...step, status: "pending", jobId: undefined, dispatchAt: undefined, generationRunInput: undefined,
       comfyOptimization: step.comfyOptimization && { ...step.comfyOptimization, submissionStarted: false },
+      voiceOptimization: step.voiceOptimization && { ...step.voiceOptimization, submissionStarted: false },
     } } });
   }
   private measuredSizes = new Map<string, { width: number; height: number }>();
@@ -1306,6 +1308,8 @@ export class CanvasWorkflowController {
     const startNode = this.document.nodes.find(node => node.id === startId);
     if (!startNode) throw new Error("卡片不存在");
     const autoOptimizeStart = single && autoOptimizeEnabled && (startNode.kind === "comfy-video" || isH3ImageCard(startNode));
+    const autoOptimizeVoice = single && !automatic && autoOptimizeEnabled && startNode.kind === "voice" && !!startNode.voice?.id
+      && (optimizeOnce === true || !voiceCardDraft(startNode)?.paused);
     const executionNodes = inputs === plannedInputs ? plannedExecution : workflowExecutionNodes(inputs, startId);
     const lockedNodeIds = workflowDependencies(executionNodes, order);
     const writeNodeIds = workflowWriteNodes(executionNodes, order);
@@ -1383,10 +1387,11 @@ export class CanvasWorkflowController {
       ...(optimizeOnce !== undefined ? { h3AutoOptimizeOverride: optimizeOnce } : {}),
       accountId,
       steps: Object.fromEntries(phase.order.map(id => [id,
-        this.pendingWorkflowStep(phase.nodes.find(node => node.id === id), autoOptimizeEnabled)])) }, nodes);
+        this.pendingWorkflowStep(phase.nodes.find(node => node.id === id), autoOptimizeEnabled,
+          autoOptimizeVoice && id === startId ? { voiceAutoGeneration: true } : undefined)])) }, nodes);
     } finally { this.reservations.delete(runId); this.emit(); }
     if (start && !start.current()) { await this.stopBeforeDispatch(runId); return; }
-    const h3Start = (single && source?.kind === "comfy-video" || autoOptimizeStart) ? start : undefined;
+    const h3Start = (single && source?.kind === "comfy-video" || autoOptimizeStart || autoOptimizeVoice) ? start : undefined;
     if (!h3Start) start?.release();
     const execution = this.continue(runId, h3Start);
     if (background) void execution.catch(error => { this.runtimeError = String(error); this.emit(); });
@@ -1452,7 +1457,7 @@ export class CanvasWorkflowController {
         if (!generation.response) await api.cancelCodexCreate(generation.jobId, generation.turnKey);
       }
       if (step.localDsRequestId && step.localAgentTransport === "codex-cli") await api.agentDsWorkflowCancel(step.localDsRequestId);
-      if (step.agentRunId && !step.comfyOptimization?.result) await api.cloudAgentCancel(step.agentRunId);
+      if (step.agentRunId && !step.comfyOptimization?.result && !step.voiceOptimization?.result) await api.cloudAgentCancel(step.agentRunId);
       if (step.chatInput) {
         if (step.chatConversationId && step.chatTurnId) {
           await useLocalChatStore.getState().stop(step.chatConversationId, step.chatTurnId);
@@ -2161,6 +2166,96 @@ export class CanvasWorkflowController {
     return this.optimizeComfyPrompt(nodeId, undefined, snapshot);
   }
 
+  async restoreVoicePrompt(nodeId: string, runId: string, source: "original" | "result") {
+    const node = this.document.nodes.find(item => item.id === nodeId);
+    const history = workflowRuns(this.document).find(run => run.id === runId);
+    const snapshot = history?.steps[nodeId]?.voiceOptimization;
+    if (node?.kind !== "voice" || !snapshot) return false;
+    if (this.isLocked(nodeId) || this.startingCards.has(nodeId)) throw new Error("卡片正在使用，请等待当前任务结束");
+    if (history.accountId !== (this.host.getState().cloudAuth?.user_id ?? null)) throw new Error("请登录发起该优化的原账号");
+    if (snapshot.inputBindings && snapshot.inputBindings !== JSON.stringify(node.inputs.text ?? [])) {
+      throw new Error("文本连接已改变，请用当前台词重新优化。历史记录仍可查看。");
+    }
+    const draft = voiceCardDraft(node);
+    const original = snapshot.input.prompt;
+    if (source === "result" && !snapshot.result) return false;
+    const update = source === "result" ? voicePromptPatch({ ...voiceDraftForResult(snapshot.input, snapshot.result!, voiceOriginalPrompt(node)), expanded: true })
+      : draft ? voicePromptPatch({ ...draft, original, paused: true, expanded: false }) : { prompt: original, voicePrompt: undefined };
+    await this.edit(invalidateWorkflow(this.document.nodes.map(item => item.id === nodeId ? { ...item, ...update } : item), nodeId));
+    return true;
+  }
+
+  async retryVoicePrompt(nodeId: string) {
+    const previous = [...workflowRuns(this.document)].reverse().find(run => run.steps[nodeId]?.voiceOptimization);
+    const step = previous?.steps[nodeId], snapshot = step?.voiceOptimization;
+    if (!previous || !step || !snapshot || previous.status === "running") return;
+    if (previous.accountId !== (this.host.getState().cloudAuth?.user_id ?? null)) throw new Error("请登录发起该优化的原账号");
+    if (snapshot.result) return this.restoreVoicePrompt(nodeId, previous.id, "result");
+    if (step.agentRunId) {
+      const original = await api.cloudAgentGet(step.agentRunId);
+      if (!["failed", "cancelled"].includes(original.status)) {
+        if (previous.status !== "waiting" && this.isLocked(nodeId)) throw new Error("卡片正在使用，请等待当前任务结束");
+        if (this.executing.has(previous.id)) return;
+        await this.saveRun({ ...previous, status: "waiting", steps: { ...previous.steps,
+          [nodeId]: { ...step, status: "waiting", voiceAutoGeneration: undefined } } });
+        return this.continue(previous.id);
+      }
+    } else if (snapshot.submissionStarted) {
+      throw new Error("上次优化的提交状态尚未确认，请先查看 Agent 任务记录。");
+    }
+    return this.optimizeVoicePrompt(nodeId, snapshot);
+  }
+
+  private async voiceOptimizationInput(node: WorkflowNode, text: string, linked: readonly WorkflowValue[] | undefined) {
+    const voiceId = node.voice?.id;
+    if (!voiceId) throw new Error("请先选择角色声音");
+    const prompt = text.trim(), source = prompt || voiceLinkedText(linked);
+    if (!source || source.length > 16000) throw new Error("请填写或连接 1–16000 字配音台词后再优化");
+    const profile = (await voiceApi.snapshot(this.projectId, { historyLimit: 0 })).voices.find(item => item.id === voiceId);
+    if (!profile) throw new Error("已选声音不可用，请重新选择");
+    const input = { prompt, voiceId, language: node.voice?.language || "auto", hasTranscript: !!profile.transcript?.trim() };
+    return { input, source, instruction: voiceOptimizationInstruction(input), inputBindings: JSON.stringify(node.inputs.text ?? []), createdAt: Date.now() };
+  }
+
+  async optimizeVoicePrompt(nodeId: string, retry?: NonNullable<WorkflowStep["voiceOptimization"]>) {
+    if (!this.ready) throw new Error("工作流尚未载入");
+    if (this.startingCards.has(nodeId)) return;
+    const node = this.document.nodes.find(item => item.id === nodeId);
+    if (node?.kind !== "voice" || !node.voice?.id) throw new Error("请先选择角色声音");
+    if (this.encapsulating || this.isLocked(nodeId)) throw new Error("卡片正在使用，请等待当前任务结束");
+    if (retry && (retry.input.voiceId !== node.voice.id || retry.input.language !== (node.voice.language || "auto")
+      || retry.inputBindings !== JSON.stringify(node.inputs.text ?? []))) throw new Error("声音、语种或文本连接已改变，请用当前台词重新优化。");
+    const runId = crypto.randomUUID(), threadId = crypto.randomUUID(), accountId = this.host.getState().cloudAuth?.user_id ?? null;
+    this.reservations.set(runId, { access: [nodeId], writes: [nodeId] });
+    const start = this.beginStart(nodeId, "optimize");
+    try {
+      await waitForCardStart(Promise.all([api.canvasWorkflowAuthorize(), this.waitForWrites()]), start);
+      if (!start.current()) return;
+      const text = voiceOriginalPrompt(node), bindings = node.inputs.text ?? [];
+      let linked: WorkflowValue[] | undefined;
+      if (!retry && !text.trim() && bindings.length) {
+        const canvas = bindings.some(input => input.canvasNodeId) ? (await waitForCardStart(api.projectCanvasGet(this.projectId), start)).nodes : [];
+        linked = workflowInputValues(this.document.nodes, { ...node, inputs: { text: bindings } }, (id, cellId) => {
+          const card = canvas.find(item => item.id === id && item.hiddenAt == null);
+          return card ? canvasInputValue(card, cellId, canvas) : undefined;
+        }).text;
+      }
+      const snapshot = retry ? { ...retry, createdAt: Date.now(), submissionStarted: false, result: undefined, dshContinuation: undefined }
+        : await waitForCardStart(this.voiceOptimizationInput(node, text, linked), start);
+      if (!start.current()) return;
+      await waitForCardStart(api.projectThreadCreate({ id: threadId, projectId: this.projectId, title: "配音提示词优化", origin: "direct" }), start);
+      if (!start.current()) return;
+      await this.saveRun({ id: runId, startId: nodeId, threadId, order: [nodeId], lockedNodeIds: [nodeId], writeNodeIds: [nodeId], accountId, status: "running",
+        steps: { [nodeId]: { status: "pending", voiceOptimization: snapshot } } });
+      if (!start.current()) { await this.stopBeforeDispatch(runId); return; }
+      this.reservations.delete(runId);
+      await this.continue(runId, start);
+    } catch (error) {
+      if (start.signal.aborted && error === start.signal.reason) return;
+      throw error;
+    } finally { this.reservations.delete(runId); start.release(); }
+  }
+
   /** Explicit paid text action. It never invalidates outputs or executes connected cards. */
   async optimizeComfyPrompt(nodeId: string, references?: Record<"image" | "text", WorkflowValue[]> | H3R2VPromptReferences,
     retry?: Pick<NonNullable<WorkflowStep["comfyOptimization"]>, "input" | "source">) {
@@ -2229,18 +2324,18 @@ export class CanvasWorkflowController {
     return { image: images.map(input => preview(input, "image")), text: texts.map(input => preview(input, "text")) };
   }
 
-  private async resolveComfyPromptOptimization(runId: string, node: WorkflowNode, halted: () => boolean, start?: CardStart) {
+  private async resolvePromptOptimization<K extends "comfyOptimization" | "voiceOptimization">(key: K, runId: string, node: WorkflowNode, halted: () => boolean, start?: CardStart) {
     const id = node.id, originalStep = this.run(runId).steps[id];
     const owner = this.executing.get(runId);
     const composedImage = !!originalStep.comfyAutoGeneration?.imageInput;
     const assertAccount = () => {
       const account = this.host.getState();
       if (this.run(runId).accountId !== (account.cloudAuth?.user_id ?? null)) throw new Error("账号已切换，请登录原账号后继续，或停止此工作流");
-      if (!canUseComfyVideo(account.cloudAuth, account.cloudEntitlement)) throw new Error("本地 H3 需要有效的 Pro／Studio 权益或测试账号资格");
+      if (!canUseComfyVideo(account.cloudAuth, account.cloudEntitlement)) throw new Error(`${key === "voiceOptimization" ? "本机配音" : "本地 H3"}需要有效的 Pro／Studio 权益或测试账号资格`);
       return account;
     };
     assertAccount();
-    let snapshot = originalStep.comfyOptimization;
+    let snapshot = originalStep[key];
     if (!snapshot) throw new Error("缺少本次优化输入，请重新点击优化提示词");
     let source = snapshot.source ?? snapshot.input.prompt;
     if (snapshot.result === undefined) {
@@ -2258,8 +2353,9 @@ export class CanvasWorkflowController {
             if (!source.trim() || source.length > 16000) throw new Error("展开引用后的提示词需在 1–16000 字内，请调整后重试");
             snapshot = { ...snapshot, source };
           }
-          snapshot = { ...snapshot, instruction: h3OptimizationInstruction(snapshot.input), submissionStarted: true };
-          await this.step(runId, id, { status: "running", comfyOptimization: snapshot, error: undefined, detail: "提交 H3 提示词优化" });
+          const instruction = "hasTranscript" in snapshot.input ? voiceOptimizationInstruction(snapshot.input) : h3OptimizationInstruction(snapshot.input);
+          snapshot = { ...snapshot, instruction, submissionStarted: true };
+          await this.step(runId, id, { status: "running", [key]: snapshot, error: undefined, detail: key === "voiceOptimization" ? "提交配音提示词优化" : "提交 H3 提示词优化" });
           if (halted()) return;
           if (start && !start.current()) { await this.stopBeforeDispatch(runId); return; }
           start?.release();
@@ -2283,7 +2379,7 @@ export class CanvasWorkflowController {
             const payload = current.snapshot.events.find(event => event.type === "text.result")?.display_payload;
             if (payload?.schemaVersion !== 1 || typeof payload.text !== "string" || !payload.text.trim() || payload.text.length > 16000) throw new Error("Cloud DSH 未返回有效的优化提示词，请检查任务结果");
             const restored = "referenceCount" in snapshot.input ? restoreImageOptimization(source, payload.text, snapshot.input.referenceCount, snapshot.input.prompt) : null;
-            const cleaned = restored?.text ?? cleanH3OptimizedPrompt(payload.text);
+            const cleaned = "hasTranscript" in snapshot.input ? cleanVoiceOptimizedPrompt(payload.text) : restored?.text ?? cleanH3OptimizedPrompt(payload.text);
             const autoInput = originalStep.comfyAutoGeneration?.input;
             const hasAudio = autoInput ? !!autoInput.audioAssetId : !!node.inputs[H3_VIDEO_AUDIO_PORT]?.length;
             const prompt = "mode" in snapshot.input && snapshot.input.mode === "r2v"
@@ -2294,7 +2390,7 @@ export class CanvasWorkflowController {
             snapshot = { ...snapshot, result: prompt, keptOriginal: restored?.keptOriginal ?? (prompt !== cleaned ? true : undefined),
               ...(payload.dshContinuation === true ? { dshContinuation: true } : {}) };
             // Save the result before applying it so recovery never repeats the paid request.
-            await this.step(runId, id, { comfyOptimization: snapshot });
+            await this.step(runId, id, { [key]: snapshot });
             break;
           }
           this.progress(runId, id, current.status === "queued" ? "提示词优化排队中" : "Cloud DSH 正在优化提示词");
@@ -2317,12 +2413,38 @@ export class CanvasWorkflowController {
   }
 
   private async runComfyPromptOptimization(runId: string, node: WorkflowNode, halted: () => boolean, start?: CardStart) {
-    const snapshot = await this.resolveComfyPromptOptimization(runId, node, halted, start);
+    const snapshot = await this.resolvePromptOptimization("comfyOptimization", runId, node, halted, start);
     if (!snapshot || halted()) return;
     const id = node.id;
     const run = this.run(runId);
     await this.saveRun({ ...run, steps: { ...run.steps, [id]: { ...run.steps[id], status: "done", error: undefined, detail: snapshot.keptOriginal ? "优化结果的卡片引用不完整，已保留原提示词" : "提示词已替换" } } },
       this.document.nodes.map(item => item.id === id ? { ...item, ...h3PromptPatch(h3DraftForResult(snapshot.input, snapshot.result, h3OriginalPrompt(item))) } : item));
+  }
+
+  private async runVoicePromptOptimization(runId: string, node: WorkflowNode, halted: () => boolean, start?: CardStart, linked?: WorkflowValue[]) {
+    const { id } = node;
+    const step = this.run(runId).steps[id];
+    if (!step.voiceOptimization) {
+      const snapshot = await this.voiceOptimizationInput(node, voiceOriginalPrompt(node), linked);
+      if (halted()) return;
+      if (start && !start.current()) { await this.stopBeforeDispatch(runId); return; }
+      await this.step(runId, id, { voiceOptimization: snapshot });
+    }
+    const snapshot = await this.resolvePromptOptimization("voiceOptimization", runId, node, halted, start);
+    if (!snapshot || halted()) return;
+    const current = this.document.nodes.find(item => item.id === id);
+    if (!current || current.voice?.id !== snapshot.input.voiceId || (current.voice?.language || "auto") !== snapshot.input.language) {
+      throw new Error("角色声音或语种已改变，请重新优化");
+    }
+    if (!snapshot.input.prompt && snapshot.inputBindings !== JSON.stringify(current.inputs.text ?? [])) {
+      throw new Error("文本连接已改变，请用当前台词重新优化");
+    }
+    const update = voicePromptPatch(voiceDraftForResult(snapshot.input, snapshot.result, voiceOriginalPrompt(current)));
+    const run = this.run(runId);
+    const nodes = this.document.nodes.map(item => item.id === id ? { ...item, ...update } : item);
+    if (step.voiceAutoGeneration) await this.saveRun(run, nodes);
+    else await this.saveRun({ ...run, steps: { ...run.steps, [id]: { ...run.steps[id], status: "done", error: undefined, detail: "配音提示词已优化" } } }, nodes);
+    return { ...node, ...update };
   }
 
   private async applyAutoOptimizedDraft(runId: string, id: string, result: string) {
@@ -2353,7 +2475,7 @@ export class CanvasWorkflowController {
           inputBindings: JSON.stringify([node.inputs, node.promptReferences]) } });
     }
     if (halted()) return;
-    const optimized = await this.resolveComfyPromptOptimization(runId, node, halted, start);
+    const optimized = await this.resolvePromptOptimization("comfyOptimization", runId, node, halted, start);
     if (!optimized || halted()) return;
     await this.applyAutoOptimizedDraft(runId, node.id, optimized.result);
     if (halted()) return;
@@ -2368,7 +2490,7 @@ export class CanvasWorkflowController {
       await this.runWorkflowImageSession(runId, node, halted);
       return;
     }
-    const optimized = await this.resolveComfyPromptOptimization(runId, node, halted, start);
+    const optimized = await this.resolvePromptOptimization("comfyOptimization", runId, node, halted, start);
     if (!optimized || halted()) return;
     await this.applyAutoOptimizedDraft(runId, node.id, optimized.result);
     if (halted()) return;
@@ -2518,6 +2640,7 @@ export class CanvasWorkflowController {
       withResource: (key, work) => this.withResource(key, work),
       recoverVideoResult: (...args) => this.recoverVideoResult(...args),
       runComfyPromptOptimization: (...args) => this.runComfyPromptOptimization(...args),
+      runVoicePromptOptimization: (...args) => this.runVoicePromptOptimization(...args),
       runComfyVideo: (...args) => this.runComfyVideo(...args),
     }, { runId, start, halted, executionStopped, signal: abort.signal });
     try {

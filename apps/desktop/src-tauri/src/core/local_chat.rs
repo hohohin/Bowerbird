@@ -203,6 +203,7 @@ pub struct H3OptimizationChatSource {
     pub agent_run_id: String,
     prompt: String,
     result: String,
+    voice: bool,
 }
 
 fn summary(row: &Row<'_>) -> rusqlite::Result<ChatSummary> {
@@ -460,9 +461,8 @@ impl Database {
             [project], |row| row.get(0),
         ).optional()?.ok_or_else(|| error("请重新打开卡片所属的项目"))?;
         let document: serde_json::Value = serde_json::from_str(&raw)?;
-        if !document["nodes"].as_array().is_some_and(|nodes| nodes.iter().any(|card| card["id"] == node)) {
-            return Err(error("卡片已不存在"));
-        }
+        let card = document["nodes"].as_array().and_then(|nodes| nodes.iter().find(|card| card["id"] == node))
+            .ok_or_else(|| error("卡片已不存在"))?;
         let unavailable = || error("这次优化没有可续接的对话");
         let run = document["runs"].as_array().into_iter().flatten().chain(std::iter::once(&document["run"]))
             .find(|run| run["id"] == workflow_run).ok_or_else(unavailable)?;
@@ -470,7 +470,8 @@ impl Database {
             return Err(error("请登录发起该优化的原账号后续聊"));
         }
         let step = &run["steps"][node];
-        let snapshot = &step["comfyOptimization"];
+        let voice = card["kind"] == "voice";
+        let snapshot = &step[if voice { "voiceOptimization" } else { "comfyOptimization" }];
         if snapshot["dshContinuation"] != true {
             return Err(unavailable());
         }
@@ -480,8 +481,10 @@ impl Database {
         }
         Ok(H3OptimizationChatSource {
             agent_run_id: agent_run_id.to_string(),
-            prompt: snapshot["input"]["prompt"].as_str().ok_or_else(unavailable)?.to_string(),
+            prompt: (if voice { snapshot["source"].as_str().filter(|text| !text.trim().is_empty()) } else { snapshot["input"]["prompt"].as_str() })
+                .ok_or_else(unavailable)?.to_string(),
             result: snapshot["result"].as_str().filter(|text| !text.trim().is_empty()).ok_or_else(unavailable)?.to_string(),
+            voice,
         })
     }
 
@@ -500,7 +503,7 @@ impl Database {
         let thread = format!("chat-thread-{id}");
         let node = format!("chat-node-{id}");
         let turn = format!("h3-rewrite-{}", source.agent_run_id);
-        let title = "H3 提示词优化";
+        let title = if source.voice { "配音提示词优化" } else { "H3 提示词优化" };
         let payload = serde_json::json!({"schema_version":1,"note_type":"chat","text":title,"conversation_id":id}).to_string();
         tx.execute("INSERT INTO creative_threads(id,project_id,title,origin,created_at,updated_at)
             SELECT ?1,p.id,?3,'direct',?4,?4 FROM projects p JOIN project_canvases c ON c.project_id=p.id WHERE p.id=?2 AND p.archived_at IS NULL",

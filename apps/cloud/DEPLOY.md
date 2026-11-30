@@ -1,5 +1,9 @@
 # Bowerbird Cloud · 部署指引（凭据已备好）
 
+## 2026-12-01 角色声音提示词优化已部署
+
+北京时间 04:52:37，生产 `generation-worker` 从 `76ec05f7caa3` 切换至 `dfe6581dd7af`。角色声音 Skill 以只读方式挂载。Chromium 中的声音卡使用新台词调用生产 DSH，首轮优化和同一会话续聊均成功，卡片保存的文本与续聊回复一致。[发布、验收与回退回执](../../project_logs/2026-12-01-voxcpm-voice-prompt-deployment.md)
+
 ## 2026-11-26 DSH · Cloud 付费基础设施关闭态已部署
 
 生产已应用 0096，`chat-proxy` v20、`chat-worker` v14 和新版 VPS Worker 已读回。两个付费目录停用，现有账号继续按 0 Bcoin 试用。[发布回执和回退](CHAT.md#2026-11-26-0096-关闭态部署)

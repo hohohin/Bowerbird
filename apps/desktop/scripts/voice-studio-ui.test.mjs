@@ -91,7 +91,7 @@ try {
     const workflowSaves = window.voiceWorkflowSaves = { started: 0, delay: 0 };
     const source={id:'clip',name:'参考录音',ext:'wav',store_path:'/.tmp/voice-card-ui/reference.wav',duration:4,created_at:1};
     const assetTitle=text=>{
-      const normalized=Array.from(text.trim().split(/\s+/u).join(' '));
+      const normalized=Array.from(text.trim().replace(/^\([A-Za-z][A-Za-z0-9 ,.'’!?-]*\)\s*/u,'').split(/\s+/u).join(' '));
       return normalized.length>48?normalized.slice(0,47).join('')+'…':normalized.join('');
     };
     const read=()=>JSON.parse(sessionStorage.getItem('voice-fixture')||'{"voices":[],"jobs":[],"assets":[]}');
@@ -162,7 +162,7 @@ try {
         if(command==='import_files'){s.assets=[source];save(s);return [source];}
         if(command==='get_assets_by_ids')return [...await original.invoke(command,args),...s.assets.filter(a=>args.assetIds.includes(a.id))];
         if(command==='audio_waveform')return {sourceVersion:'fixture',duration:4,sampleRate:8000,channels:1,peaks:[[-.5,.5]],framesPerPeak:32000,totalFrames:32000};
-        if(command==='voice_save'){const voice={id:'saved',name:args.name,asset_id:args.assetId,reference:source.store_path,duration:4};s.voices.push(voice);save(s);return voice;}
+        if(command==='voice_save'){const voice={id:'saved',name:args.name,asset_id:args.assetId,reference:source.store_path,transcript:args.transcript,duration:4};s.voices.push(voice);save(s);return voice;}
         if(command==='voice_start'){
           const id='job-'+(s.jobs.length+1), asset={...source,id:'audio-'+id,name:assetTitle(args.text)};
           const hold=!!window.holdNextVoice;
@@ -386,10 +386,161 @@ try {
   const historyEntry = firstVoice.getByText('历史配音 32', { exact: true }).locator('..');
   await historyEntry.getByRole('button', { name: '复用台词', exact: true }).click();
   assert.equal(await speechField.inputValue(), '历史配音 32', 'reusing history immediately updates the speech field');
+  await firstVoice.getByRole('combobox',{name:'配音语种'}).click();
+  await page.getByRole('listbox',{name:'配音语种'}).getByRole('option',{name:'粤语',exact:true}).click();
   await flushWorkflow();
+  const nodeId = await firstVoice.getAttribute('data-workflow-card');
+  const optimized = '(brisk pace)快手啲啦。';
+  await page.evaluate(async ({nodeId, optimized}) => {
+    window.voiceWorkflowSaves.delay = 0;
+    const {api} = await import('/src/lib/api.ts');
+    const {canvasWorkflowController} = await import('/src/lib/canvasWorkflowRuntime.ts');
+    const {newWorkflowNode} = await import('/src/lib/canvasWorkflow.ts');
+    const controller = canvasWorkflowController('p');
+    window.store.setState(state=>({cloudAuth:{...state.cloudAuth,logged_in:true,user_id:'tester',cloud_available:true},
+      cloudEntitlement:{...state.cloudEntitlement,user_id:'tester',tier:'pro',is_test_account:true,offline_state:'fresh',
+        balances:{daily:25,sub:0,topup:0},generation_services:[],policy:{...state.cloudEntitlement?.policy,
+          can_use_byo:true,can_use_cloud:true,can_use_agent_runs:true,allowed_agent_skills:['bowerbird-unified-agent'],max_parallel_agent_runs:4,agent_budget_options:['unified-standard']}},
+      settings:{...state.settings,h3_auto_optimize_prompt:false}}));
+    const voice = controller.document.nodes.find(node=>node.id===nodeId);
+    const next = {...newWorkflowNode('generation',voice.x+680,voice.y,'codex'),id:'voice-downstream',inputs:{image:[{nodeId,portId:'image'}]},
+      outputs:{image:{type:'image',assetIds:['downstream-original']}}};
+    await controller.edit([...controller.document.nodes,next]);
+    window.voiceOptimize = {starts:[],gets:[],result:optimized};
+    api.cloudAgentStart = async input => {
+      window.voiceOptimize.starts.push(input);
+      return {runId:`voice-cloud-${window.voiceOptimize.starts.length}`};
+    };
+    api.cloudAgentGet = async runId => {
+      window.voiceOptimize.gets.push(runId);
+      if(window.voiceOptimize.failGet) {window.voiceOptimize.failGet=false;throw new Error('暂时断网');}
+      return {runId,status:'succeeded',snapshot:{run:{},events:[{type:'text.result',display_payload:{schemaVersion:1,text:window.voiceOptimize.result,dshContinuation:true}}]}};
+    };
+  }, {nodeId, optimized});
+  const localJobCount = () => page.evaluate(()=>window.voiceCalls.filter(call=>call.command==='voice_start').length);
+  const waitResult = text => page.waitForFunction(({nodeId,text})=>JSON.parse(sessionStorage.getItem('workflow-p')).document.nodes.find(node=>node.id===nodeId).voicePrompt?.result===text,{nodeId,text});
+  const waitSpeech = text => page.waitForFunction(text=>JSON.parse(sessionStorage.getItem('voice-fixture')).jobs[0]?.text===text
+    && JSON.parse(sessionStorage.getItem('workflow-p')).document.run?.status==='done',text);
+  const originalSpeech = await speechField.inputValue();
+  const beforeOptimize = await localJobCount();
+  await firstVoice.getByRole('button',{name:'优化提示词',exact:true}).click();
+  await waitResult(optimized);
+  assert.equal(await localJobCount(), beforeOptimize);
+  assert.equal(await speechField.inputValue(), originalSpeech);
+  const sent = await page.evaluate(()=>window.voiceOptimize.starts[0]);
+  assert.deepEqual(JSON.parse(sent.intentPrompt.split('\n')[1]),{id:'voxcpm-voice-prompt',parameters:{language:'yue',hasTranscript:true,mode:'speech'}});
+  assert.deepEqual(sent.textRewrite,{source:originalSpeech});
+  assert.deepEqual(sent.references,[]);
+  assert.equal(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('workflow-p')).document.nodes.find(node=>node.id==='voice-downstream').outputs.image?.assetIds[0]),'downstream-original');
+  await firstVoice.getByRole('button',{name:'展开编辑优化后提示词'}).click();
+  await firstVoice.getByRole('textbox',{name:'表演指令 (英文)'}).fill('slow and gentle');
+  await firstVoice.getByRole('textbox',{name:'配音台词正文'}).fill('唔該，慢慢嚟。');
+  await firstVoice.getByRole('button',{name:'原文 (Raw)'}).click();
+  assert.equal(await firstVoice.getByRole('textbox',{name:'优化后提示词全文'}).inputValue(),'(slow and gentle)唔該，慢慢嚟。');
+  await firstVoice.screenshot({path:resolve(output,'voice-optimization.png')});
+  await firstVoice.getByRole('textbox',{name:'优化后提示词全文'}).fill('(with a smile)聽日見。');
+  await firstVoice.getByRole('button',{name:'还原',exact:true}).click();
+  assert.equal(await firstVoice.getByRole('textbox',{name:'优化后提示词全文'}).inputValue(), optimized);
+  await firstVoice.getByRole('button',{name:'暂停使用优化后提示词'}).click();
+  await firstVoice.getByText('已停用 · 运行时使用原文',{exact:true}).waitFor();
+  await firstVoice.getByRole('button',{name:'恢复使用优化后提示词'}).click();
+  await firstVoice.getByRole('button',{name:'查看提示词优化历史'}).click();
+  const optimizationHistory = page.getByRole('dialog',{name:'提示词优化历史'});
+  await optimizationHistory.getByText(optimized,{exact:true}).waitFor();
+  await optimizationHistory.getByRole('button',{name:'重试优化提示词'}).click();
+  await optimizationHistory.waitFor({state:'hidden'});
+  assert.equal(await page.evaluate(()=>window.voiceOptimize.starts.length),1);
+
+  await firstVoice.getByRole('combobox',{name:'配音语种'}).click();
+  await page.getByRole('listbox',{name:'配音语种'}).getByRole('option',{name:'英语',exact:true}).click();
+  await firstVoice.getByRole('button',{name:'生成配音'}).click();
+  await firstVoice.getByRole('button',{name:'先优化再运行'}).waitFor();
+  await firstVoice.getByRole('combobox',{name:'配音语种'}).click();
+  await page.getByRole('listbox',{name:'配音语种'}).getByRole('option',{name:'粤语',exact:true}).click();
+  await speechField.fill('新原文。');
+  await firstVoice.getByRole('button',{name:'生成配音'}).click();
+  await firstVoice.getByRole('button',{name:'沿用旧优化结果'}).click();
+  await waitSpeech(optimized);
+  await firstVoice.getByRole('button',{name:'生成配音'}).click();
+  await firstVoice.getByRole('button',{name:'用新原文直出'}).click();
+  await waitSpeech('新原文。');
+  assert.equal(await page.evaluate(()=>window.voiceOptimize.starts.length),1);
+  await firstVoice.getByText('项目配音',{exact:true}).click();
+  await firstVoice.locator('.voice-card-list').getByText('新原文。',{exact:true}).locator('..').getByRole('button',{name:'复用台词',exact:true}).click();
+  await flushWorkflow();
+  assert.equal(await speechField.inputValue(),'新原文。');
+  assert.equal(await page.evaluate(nodeId=>JSON.parse(sessionStorage.getItem('workflow-p')).document.nodes.find(node=>node.id===nodeId).voicePrompt,nodeId),undefined);
+
+  await page.evaluate(async nodeId=>{
+    const {canvasWorkflowController}=await import('/src/lib/canvasWorkflowRuntime.ts');
+    const controller=canvasWorkflowController('p');
+    await controller.edit(controller.document.nodes.filter(node=>node.id!=='voice-downstream').map(node=>node.id===nodeId
+      ? {...node,prompt:'',voicePrompt:undefined,inputs:{text:[{dimension:{title:'对白',body:'来自上游的对白。'}}]}} : node));
+    window.voiceOptimize.result='(measured pace)上游改寫。';
+  },nodeId);
+  await firstVoice.getByRole('button',{name:'优化提示词',exact:true}).click();
+  await waitResult('(measured pace)上游改寫。');
+  assert.equal(await speechField.inputValue(),'');
+  assert.equal(await firstVoice.getByText('需重新优化提示词',{exact:true}).count(),0);
+  await firstVoice.getByRole('button',{name:'生成配音'}).click();
+  await waitSpeech('(measured pace)上游改寫。');
+  assert.equal(await firstVoice.getByRole('button',{name:'沿用旧优化结果'}).count(),0);
+  assert.equal(await page.evaluate(()=>window.voiceOptimize.starts.length),2);
+  await page.evaluate(()=>{window.voiceOptimize.result='(measured pace)自動改寫。';});
+  await firstVoice.getByRole('checkbox',{name:'自动优化提示词'}).check();
+  await firstVoice.getByRole('button',{name:'生成配音'}).click();
+  await waitSpeech('(measured pace)自動改寫。');
+  assert.equal(await page.evaluate(()=>window.voiceOptimize.starts[2].textRewrite.source),'来自上游的对白。');
+  await page.evaluate(async nodeId=>{
+    const {canvasWorkflowController}=await import('/src/lib/canvasWorkflowRuntime.ts');
+    await canvasWorkflowController('p').start(nodeId,false);
+  },nodeId);
+  assert.equal(await page.evaluate(()=>window.voiceOptimize.starts.length),3,'whole-workflow Run must skip billed optimization');
+  await firstVoice.getByRole('checkbox',{name:'自动优化提示词'}).uncheck();
+  await speechField.fill('准备好了。');
+  await firstVoice.getByRole('button',{name:'生成配音'}).click();
+  await page.evaluate(()=>{window.voiceOptimize.result='(brisk pace)準備好喇。';window.voiceOptimize.failGet=true;});
+  await firstVoice.getByRole('button',{name:'先优化再运行'}).click();
+  await firstVoice.getByRole('button',{name:'继续工作流'}).click();
+  await waitSpeech('(brisk pace)来自上游的对白。\n準備好喇。');
+  assert.equal(await page.evaluate(()=>window.voiceOptimize.starts.length),4,'continuation must query the accepted optimization');
+  assert.ok(await page.evaluate(()=>window.voiceOptimize.gets.filter(id=>id==='voice-cloud-4').length>=2));
+  await page.evaluate(async () => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    const now = Date.now();
+    const chat = {id:'h3-opt-voice-fixture',projectId:'p',threadId:'voice-optimization-chat',nodeId:'voice-hidden-note',
+      title:'配音提示词优化',provider:'dsh-cloud',status:'idle',turnCount:1,preview:'準備好喇。',revision:1,createdAt:now,updatedAt:now,error:null,
+      messages:[{id:'voice-seed',turnId:'seed',role:'assistant',text:'(brisk pace)準備好喇。',referenceAssetIds:[],status:'done',createdAt:now,updatedAt:now}]};
+    const quote={service:'chat_deepseek',available:true,unit_cost:0,currency:'Bcoin',pricing_version:1,dsh_vps_v2_available:true};
+    window.__TAURI_INTERNALS__.invoke=async (command,args)=>{
+      if(command==='cloud_agent_open_h3_chat'){window.voiceContinueArgs=args;return chat;}
+      if(command==='local_chat_get'&&args.conversationId===chat.id)return chat;
+      if(command==='local_chat_quote')return quote;
+      if(command==='local_chat_send'){
+        window.voiceFollowUp=args.input;
+        return {...chat,revision:2,turnCount:2,messages:[...chat.messages,{id:'voice-next',turnId:'next',role:'assistant',text:'(gentle pace)慢慢嚟啦。',referenceAssetIds:[],status:'done',createdAt:now,updatedAt:now}]};
+      }
+      return invoke(command,args);
+    };
+    const {chatQuote}=await import('/src/lib/chatCapabilities.ts');
+    chatQuote.replace('tester',quote);
+  });
+  await firstVoice.getByRole('button',{name:'续聊优化提示词'}).click();
+  const chatPanel=page.getByRole('complementary',{name:'对话详情'});
+  await chatPanel.getByText('(brisk pace)準備好喇。',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.voiceContinueArgs.nodeId),nodeId);
+  await chatPanel.getByLabel('继续对话').fill('语气放柔和一点。');
+  await chatPanel.getByRole('button',{name:'发送对话消息'}).click();
+  const reply=chatPanel.getByText('(gentle pace)慢慢嚟啦。',{exact:true});
+  await reply.waitFor();
+  assert.equal(await page.evaluate(()=>window.voiceFollowUp.conversationId),'h3-opt-voice-fixture');
+  await chatPanel.getByRole('button',{name:'应用到优化后提示词'}).last().click();
+  await page.waitForFunction(nodeId=>JSON.parse(sessionStorage.getItem('workflow-p')).document.nodes.find(node=>node.id===nodeId).voicePrompt?.edited==='(gentle pace)慢慢嚟啦。',nodeId);
+
   assert.deepEqual(errors,[]);
   console.log('PASS role voice setup, audition and crop, seeded language requests, audio asset title, event updates, idempotent recovery, diagnostics, paginated history and card persistence');
   console.log('PASS voice card IME in all four fields, delayed save acknowledgements, reload and history reuse');
+  console.log('PASS role voice Cloud optimization, editors, history, stale choices, AUTO, source privacy and accepted-request recovery');
 } catch(e) {
   console.error(await page.locator('.workflow-card.is-voice').allTextContents(),errors,await page.evaluate(()=>({run: JSON.parse(sessionStorage.getItem('workflow-p')||'{}').document?.run, recent:window.calls.slice(-12).map(c=>c.command), alerts:document.body.innerText.slice(-650), voice:sessionStorage.getItem('voice-fixture')})));
   throw e;

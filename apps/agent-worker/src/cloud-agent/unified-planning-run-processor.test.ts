@@ -158,21 +158,22 @@ test("VPS text skill is frozen before model execution and restored after a crash
   }
 });
 
-test("H3 publishes the native session with the paid result before publishing its capability", async () => {
-  const folder = mkdtempSync(join(tmpdir(), "h3-native-origin-"));
+for (const [id, parameters, source, finalText] of [
+  ["h3-image-prompt", { referenceCount: 1, ratio: "auto" }, "猫在窗台", "猫沿窗台向右走。"],
+  ["voxcpm-voice-prompt", { language: "yue", hasTranscript: true, mode: "speech" }, "快一些，客户下午要看。", "(brisk pace)快手啲，客戶下晝要睇喇。"],
+] as const) test(`${id} publishes the native session with the paid result before publishing its capability`, async () => {
+  const folder = mkdtempSync(join(tmpdir(), "native-text-rewrite-"));
   const runClaim = claimed();
   const native = "c".repeat(64);
   runClaim.run.id = randomUUID();
   runClaim.run.continuationKey = native;
   runClaim.artifactUrls = [];
-  const finalText = "猫沿窗台向右走。";
-  const goal = `bowerbird:cloud-text-skill:v1\n${JSON.stringify({ id: "h3-image-prompt",
-    parameters: { referenceCount: 1, ratio: "auto" } })}`;
+  const goal = `bowerbird:cloud-text-skill:v1\n${JSON.stringify({ id, parameters })}`;
   let raw: Uint8Array | undefined, turns = 0, failSave = true;
   const events: Array<{ type: string; displayPayload: Record<string, unknown> }> = [];
   const control = {
     async loadRawCheckpoint() { return raw; },
-    async downloadVerifiedJson() { return { schemaVersion: 1, goal, textRewrite: { source: "猫在窗台" } }; },
+    async downloadVerifiedJson() { return { schemaVersion: 1, goal, textRewrite: { source } }; },
     async saveRawCheckpoint(args: { bytes: Uint8Array; sha256: string }) {
       if (failSave && new TextDecoder().decode(args.bytes).includes(finalText)) { failSave = false; throw new Error("save interrupted"); }
       raw = args.bytes; runClaim.run.checkpointHash = args.sha256; runClaim.run.snapshotSchemaVersion = 1;
@@ -190,7 +191,7 @@ test("H3 publishes the native session with the paid result before publishing its
           turns++;
           equal(options?.nativeSession?.sessionId, native);
           equal(options?.reasoningEffort, "high");
-          deepEqual(prompt, [{ type: "text", text: "猫在窗台" }], "native history only records the user's original text");
+          deepEqual(prompt, [{ type: "text", text: source }], "native history only records the user's original text");
           writeFileSync(join(options!.nativeSession!.dir, "provider-session.jsonl"), "native-first-turn", "utf8");
           return { stopReason: "end_turn", committedContent: [{ type: "text", text: JSON.stringify({ schemaVersion: 1, text: finalText }) }] };
         },

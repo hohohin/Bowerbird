@@ -133,6 +133,10 @@ function encodeCheckpoint(checkpoint: UnifiedPlanningCheckpoint): { bytes: Uint8
   return { bytes: new TextEncoder().encode(text), sha256: sha256Hex(text) };
 }
 
+function supportsNativeTextContinuation(skill?: CloudTextSkillSnapshot): boolean {
+  return !!skill && (skill.id.startsWith("h3-") || skill.id === "voxcpm-voice-prompt");
+}
+
 function decodeCheckpoint(
   bytes: Uint8Array,
   expected: {
@@ -169,7 +173,7 @@ function decodeCheckpoint(
       !Number.isSafeInteger(checkpoint.textPreviewAttempt) || checkpoint.textPreviewAttempt < 1)) {
     throw new Error("unified_agent_checkpoint_invalid");
   }
-  if (checkpoint.h3ContinuationKey !== undefined && (typeof checkpoint.h3ContinuationKey !== "string" || !checkpoint.textSkill?.id.startsWith("h3-") ||
+  if (checkpoint.h3ContinuationKey !== undefined && (typeof checkpoint.h3ContinuationKey !== "string" || !supportsNativeTextContinuation(checkpoint.textSkill) ||
       !/^[a-f0-9]{64}$/.test(checkpoint.h3ContinuationKey))) throw new Error("unified_agent_checkpoint_invalid");
   // Explicit migration of the known previous instruction bundle; approved plan
   // contents/hash and completed durable calls are preserved.
@@ -574,7 +578,7 @@ export class UnifiedPlanningRunProcessor implements AgentRunProcessor {
     // Freeze both the method and the provider-session choice before the first model call.
     if (!checkpoint.textResult && !checkpoint.textSkill) {
       checkpoint.textSkill = resolveCloudTextSkill(checkpoint.input.goal);
-      if (sessionRoot && checkpoint.textSkill?.id.startsWith("h3-")) checkpoint.h3ContinuationKey = run.continuationKey;
+      if (sessionRoot && supportsNativeTextContinuation(checkpoint.textSkill)) checkpoint.h3ContinuationKey = run.continuationKey;
     }
     const nativeKey = checkpoint.h3ContinuationKey;
     if (nativeKey && !sessionRoot) throw new Error("dsh_native_session_missing");

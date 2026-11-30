@@ -10,6 +10,9 @@
 .voice-card button:disabled { cursor: default; opacity: .55; }
 .voice-card-drop { display: grid; justify-items: center; gap: 8px; padding: 14px; border: 1px dashed var(--bb-line); color: var(--bb-muted); }
 .voice-card-primary { color: var(--bb-blue); justify-self: end; font-weight: 600; }
+.voice-card-run { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.voice-card-run .voice-card-primary { margin-inline-start: auto; }
+.voice-card .h3-struct-field input { width: 100%; min-width: 0; }
 .voice-card-list { display: grid; gap: 6px; max-height: 180px; overflow: auto; }
 .voice-card-list > button, .voice-card-list > div { text-align: left; overflow-wrap: anywhere; }
 .voice-card summary { cursor: pointer; font-size: 11px; color: var(--bb-muted); }

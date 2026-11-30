@@ -229,6 +229,7 @@ VPS 的 Agent、生成、理解和视觉提炼消费循环复用 [ControlTranspo
 - `voice/worker.rs` 复用 `local_install::ManagedChild` 与日志尾部读取，管理本机推理、超时和空闲释放。模型实例、文件传递协议、任务索引与保留策略由声音模块维护。 [Worker 运行](../../apps/desktop/src-tauri/src/commands/voice/worker.rs) · [任务索引与清理](../../apps/desktop/src-tauri/src/commands/voice/store.rs)
 - `voice_environment` 提供 status／check／recheck／install／pause，复用库内原子 JSON 写入。Windows x64 和 NVIDIA 支持托管安装和手动连接。托管安装用同一清单校验模型、uv 与固定 CUDA wheel，按步骤与下载字节报告进度。 [安装命令](../../apps/desktop/src-tauri/src/commands/voice_setup.rs) · [下载清单](../../apps/desktop/src-tauri/src/commands/voice-downloads.json)
 - `VoiceCard` 的生成由 `CanvasWorkflowController.runVoice` 执行。同一项目的 `request_key` 幂等返回原任务。工作流步骤保存试听身份、原任务和产物，复用与 H3 共用的媒体落点逻辑。配音通过已有媒体端口传递，试听在卡内播放。旧项目草稿通过 `readVoiceDraft` 接续，卡片字段写入画板工作流。 [声音卡片](../VOICE-STUDIO.md)
+- 正式配音提示词与 H3 共用 `CanvasWorkflowController.resolvePromptOptimization` 的提交、取回、取消和续聊契约。`voicePromptOptimization` 构造 `voxcpm-voice-prompt` 参数信封，正文通过 `textRewrite.source` 提交。Worker 从 `cloud-text-skills` 加载并冻结只读 Skill。 [卡内提示词优化](../VOICE-STUDIO.md#卡内提示词优化)
 
 ## 重复候选与覆盖边界
 

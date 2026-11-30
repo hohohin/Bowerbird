@@ -17,6 +17,7 @@ MAX_GENERATION_STEPS = 4096
 RETRY_RATIO = 6.0
 SENTENCE_END = re.compile(r"""(?:[。！？!?]+|\.{2,}|(?<!\d)\.|\.(?!\d)|\n+)["'”’」』）)]*""")
 SOFT_BREAK = re.compile(r"[，、；,;：:\s]")
+LEADING_CONTROL = re.compile(r"^\(([A-Za-z][A-Za-z0-9 ,.'’!?-]*)\)")
 PRESET_OPTIONS = {
     "quick": (8, False),
     "quality": (12, True),
@@ -85,6 +86,14 @@ def resolve_language_control(language):
 def format_chunk_text(chunk, control):
     normalized = " ".join(chunk.split())
     return f"({control}){normalized}" if control else normalized
+
+
+def extract_leading_control(text):
+    text = text.strip()
+    match = LEADING_CONTROL.match(text)
+    if match:
+        return match[1].strip(), text[match.end():].lstrip()
+    return None, text
 
 
 def classify_error(exc):
@@ -205,11 +214,12 @@ class VoiceWorker:
 
     def synthesize(self, request, directory, status):
         status("preparing_reference")
-        control = resolve_language_control(request.get("language"))
+        language_control = resolve_language_control(request.get("language"))
         reference = request.get("reference")
         if not reference or not Path(reference).is_file():
             raise VoiceError("invalid_reference", "请先选择有效的参考录音，再生成克隆配音")
-        text = request["text"].strip()
+        prompt_control, text = extract_leading_control(request["text"])
+        control = ", ".join(part for part in (language_control, prompt_control) if part)
         if not text:
             raise VoiceError("empty_text", "请填写要生成的台词")
         chunks = split_text(text)

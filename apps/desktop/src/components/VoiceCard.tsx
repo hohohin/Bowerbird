@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AudioLines, Pause, Play } from "lucide-react";
 import { useStore } from "../store";
@@ -10,6 +10,7 @@ import { saveMediaAssetToCanvas } from "../lib/videoCollectionCanvas";
 import { userErrorMessage } from "../lib/userError";
 import { voiceApi, voiceJobDetail, voiceScope, type VoiceSnapshot } from "../lib/voice";
 import { defaultVoiceSample, voiceCardClip, voiceCardPreviewKey, voiceLanguageLabel, VOICE_LANGUAGE_GROUPS } from "../lib/voiceCard";
+import { voiceCardDraft, voiceOriginalPrompt, voicePromptPatch } from "../lib/voicePromptOptimization";
 import type { Asset } from "../lib/types";
 import type { WorkflowNode, WorkflowStep } from "../lib/canvasWorkflow";
 import { VoiceReferenceTrim } from "./VoiceReferenceTrim";
@@ -38,14 +39,15 @@ function audio(asset?: Asset) {
 type VoiceCardProps = {
   node: WorkflowNode; projectId: string; referenceIds: string[]; assets: Asset[]; step?: WorkflowStep; busy: boolean;
   readCurrentNode?: () => WorkflowNode;
-  placedAssetIds: Set<string>; runBlocked: boolean; patch: (changes: Partial<WorkflowNode>) => void; run: () => void;
+  placedAssetIds: Set<string>; runBlocked: boolean; patch: (changes: Partial<WorkflowNode>, invalidate?: boolean) => void; run: () => void;
+  optimization?: ReactNode; staleReview?: ReactNode; autoOptimize?: ReactNode;
 };
 export function VoiceCard(props: VoiceCardProps) {
   const scope = useStore(voiceScope);
   return <VoiceCardView key={JSON.stringify([scope, props.projectId])} {...props} scope={scope} />;
 }
 
-function VoiceCardView({ node, readCurrentNode, projectId, referenceIds, assets, placedAssetIds, step, busy, runBlocked, patch, run, scope }: VoiceCardProps & { scope: string }) {
+function VoiceCardView({ node, readCurrentNode, projectId, referenceIds, assets, placedAssetIds, step, busy, runBlocked, patch, run, optimization, staleReview, autoOptimize, scope }: VoiceCardProps & { scope: string }) {
   const latestNode = () => readCurrentNode ? readCurrentNode() : node;
   const latestVoice = () => latestNode().voice ?? {};
   const settings = node.voice ?? {}, selectedId = settings.id;
@@ -220,10 +222,16 @@ function VoiceCardView({ node, readCurrentNode, projectId, referenceIds, assets,
     </>}
     {selectedId && <>
       {languageSelect}
-      <CanvasTextarea aria-label="配音台词" placeholder="输入角色要说的话…" disabled={locked} value={node.prompt}
-        readCurrentValue={() => latestNode().prompt}
-        onValueChange={prompt => patch({ prompt })} />
-      <button className="voice-card-primary" disabled={locked || runBlocked || !selected || (!node.prompt.trim() && !node.inputs.text?.length)} onClick={run}>生成配音</button>
+      <CanvasTextarea aria-label="配音台词" placeholder="输入角色要说的话…" disabled={locked} value={voiceOriginalPrompt(node)}
+        readCurrentValue={() => voiceOriginalPrompt(latestNode())}
+        onValueChange={original => {
+          const current = latestNode(), draft = voiceCardDraft(current);
+          const change = draft ? voicePromptPatch({ ...draft, original }) : { prompt: original };
+          patch(change, change.prompt !== current.prompt);
+        }} />
+      {optimization}
+      {staleReview}
+      <div className="voice-card-run">{autoOptimize}<button className="voice-card-primary" disabled={locked || runBlocked || !selected || (!node.prompt.trim() && !node.inputs.text?.length)} onClick={run}>生成配音</button></div>
       {audio(result)}
     </>}
     {(recording || selectedId) && <details><summary>高级设置</summary>
@@ -251,7 +259,7 @@ function VoiceCardView({ node, readCurrentNode, projectId, referenceIds, assets,
         })}>添加到画板</button>}
         {job.voice_id && snapshot.voices.some(v => v.id === job.voice_id) && <button disabled={locked} onClick={() => {
           const { signal } = latestNode().inputs;
-          patch({ voice: { ...latestVoice(), id: job.voice_id!, seed: job.seed ?? undefined, language: job.language ?? undefined }, prompt: job.text, inputs: signal ? { signal } : {} });
+          patch({ voice: { ...latestVoice(), id: job.voice_id!, seed: job.seed ?? undefined, language: job.language ?? undefined }, prompt: job.text, voicePrompt: undefined, inputs: signal ? { signal } : {} });
           setHistory(false);
         }}>复用台词</button>}
         {job.recoverable && <button disabled={acting} onClick={() => void act(() => voiceApi.recover(job.id))}>重试保存</button>}

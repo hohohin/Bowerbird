@@ -30,6 +30,7 @@ interface WorkflowStepHost extends WorkflowCardExecution {
   withResource<T>(key: string, work: () => Promise<T>): Promise<T>;
   recoverVideoResult(runId: string, node: WorkflowNode, halted: () => boolean): Promise<void>;
   runComfyPromptOptimization(runId: string, node: WorkflowNode, halted: () => boolean, start?: CardStart): Promise<void>;
+  runVoicePromptOptimization(runId: string, node: WorkflowNode, halted: () => boolean, start?: CardStart, linked?: WorkflowValue[]): Promise<WorkflowNode | undefined>;
   runComfyVideo(runId: string, node: WorkflowNode, halted: () => boolean, input?: ComfyVideoInput, start?: CardStart, generationRunInput?: WorkflowStep["generationRunInput"]): Promise<void>;
 }
 
@@ -65,6 +66,7 @@ export function createWorkflowStepExecutor(host: WorkflowStepHost, { runId, star
       await host.runComfyAutoImage(runId, node, halted, step.comfyAutoGeneration.imageInput, start); return;
     }
     if (step.comfyOptimization) { await host.runComfyPromptOptimization(runId, node, halted, start); return; }
+    if (step.voiceOptimization && !step.voiceAutoGeneration) { await host.runVoicePromptOptimization(runId, node, halted, start); return; }
     if (node.kind === "generation" && node.generation?.media === "video" && step.jobId) {
       await host.recoverVideoResult(runId, node, halted); return;
     }
@@ -151,7 +153,11 @@ export function createWorkflowStepExecutor(host: WorkflowStepHost, { runId, star
       [r2vImagePort]: (values[r2vImagePort] ?? []).map((value, index) => value.assetIds?.length ? frameSources?.[index] ?? value : value),
       [r2vAudioPort]: (values[r2vAudioPort] ?? []).map((value, index) => value.assetIds?.length ? audioSources?.[index] ?? value : value),
     }, localVideoMode) };
-    if (node.kind === "voice") { await executeVoiceCard(host, runId, node, halted, values, voiceSourceVideoId); return; }
+    if (node.kind === "voice") {
+      const voice = step.voiceAutoGeneration ? await host.runVoicePromptOptimization(runId, node, halted, start, values.text) : node;
+      if (voice && !halted()) await executeVoiceCard(host, runId, voice, halted, values, voiceSourceVideoId);
+      return;
+    }
     if (node.kind === "instruction") {
       const count = (values.image ?? []).flatMap(value => value.assetIds ?? []).length;
       if (node.action === "describe" ? count < 1 : count !== 1) throw new Error("指令卡片的输入图片数量不符合要求");

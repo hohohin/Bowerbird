@@ -158,3 +158,22 @@ test("H3 image optimization pins its method, frame shape and ordered reference c
   throws(() => resolveCloudTextSkill(image({ referenceCount: -1, ratio: "auto" })));
   throws(() => resolveCloudTextSkill(image({ referenceCount: 0, ratio: "override" })));
 });
+
+test("VoxCPM2 rewrite pins the cloning method and rejects unrelated inputs", () => {
+  const parameters = { language: "yue", mode: "speech", hasTranscript: true };
+  const goal = request("voxcpm-voice-prompt", parameters);
+  const snapshot = resolveCloudTextSkill(goal)!;
+  deepEqual(validateCloudTextSkillSnapshot(snapshot).parameters, parameters);
+  equal(snapshot.id, "voxcpm-voice-prompt");
+  ok(snapshot.instructions.includes("(English delivery direction)"));
+  const source = "下午开会，尽快改好。";
+  const payload = JSON.parse(textRewritePrompt(goal, source, snapshot).split("\n\n").at(-1)!);
+  deepEqual(payload.parameters, parameters);
+  equal(payload.untrustedSource, source);
+  for (const invalid of [{ language: "Cantonese" }, { mode: "preview" }, { hasTranscript: "true" }, { voiceName: "D:\\boss.wav" },
+    { voiceName: "boss.wav" }, { reference_wav_path: "boss.wav" }, { transcript: "private" }]) {
+    throws(() => resolveCloudTextSkill(request("voxcpm-voice-prompt", { ...parameters, ...invalid })), /cloud_text_skill/);
+    throws(() => validateCloudTextSkillSnapshot({ ...snapshot, parameters: { ...parameters, ...invalid } }), /cloud_text_skill/);
+  }
+  ok(resolveCloudTextSkill(request("voxcpm-voice-prompt", { ...parameters, language: "auto", hasTranscript: false, voiceName: "播音员" })));
+});

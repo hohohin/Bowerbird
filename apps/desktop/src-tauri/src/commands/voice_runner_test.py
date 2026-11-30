@@ -123,14 +123,15 @@ class VoiceRunnerTests(unittest.TestCase):
             base = Path(temporary)
             reference = base / "reference.wav"
             sf.write(reference, np.full(rate, 0.1), rate)
-            for index, (language, prefix) in enumerate(
-                ((None, ""), ("", ""), ("auto", ""), ("yue", "(粤语)"), ("en", "(English)"))
+            for index, (language, supplied, prefix) in enumerate(
+                ((None, "", ""), ("", "", ""), ("auto", "", ""), ("yue", "", "(粤语)"), ("en", "", "(English)"),
+                 ("auto", "(warm tone)", "(warm tone)"), ("yue", "(brisk pacing)", "(粤语, brisk pacing)"))
             ):
-                with self.subTest(language=language):
+                with self.subTest(language=language, supplied=supplied):
                     directory = base / str(index)
                     directory.mkdir()
                     request = {"id": str(index), "config": {"model": "fixture"}, "reference": str(reference),
-                               "text": text, "transcript": " 原文 "}
+                               "text": supplied + text, "transcript": " 原文 "}
                     if language is not None:
                         request["language"] = language
                     model.generate.reset_mock()
@@ -144,7 +145,12 @@ class VoiceRunnerTests(unittest.TestCase):
                         self.assertEqual(call["reference_wav_path"], str(reference))
                         self.assertEqual(call["prompt_wav_path"], None if prefix else str(reference))
                         self.assertEqual(call["prompt_text"], None if prefix else "原文")
-                    self.assertEqual(request["text"], text)
+                    self.assertEqual(request["text"], supplied + text)
+
+    def test_leading_control_keeps_spoken_parentheses(self):
+        self.assertEqual(runner.extract_leading_control("  (warm tone) 歡迎。"), ("warm tone", "歡迎。"))
+        self.assertEqual(runner.extract_leading_control("(2026)年終回顧"), (None, "(2026)年終回顧"))
+        self.assertEqual(runner.extract_leading_control("你好(低声)"), (None, "你好(低声)"))
 
     def test_invalid_language_is_reported_in_worker_status(self):
         with tempfile.TemporaryDirectory() as temporary:

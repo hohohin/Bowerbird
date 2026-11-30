@@ -38,6 +38,8 @@ Cloud 文本 Skill 只传标识与参数：`h3PromptOptimization.h3OptimizationI
 
 H3 图片卡和视频卡在原文框下复用 `H3OptimizationActions` 和 `H3PromptPreview`，负责手动优化、稿件编辑、历史恢复和续聊入口。优化按钮复用 `H3OptimizeButton`，积分说明可在悬停时查看。两类卡片通过 `AppSettings.h3_auto_optimize_prompt` 共享全局 AUTO，开启后由同一工作流先取回优化后提示词，再提交生成。底部创作框继续通过 `composerLocalVideo` 调用文本改写。视频优化保留官方结构化字段和旧版纯正文。[卡片工具条](../../apps/desktop/src/components/creation/H3OptimizationActions.tsx) · [优化后提示词编辑](../../apps/desktop/src/components/creation/H3PromptPreview.tsx) · [底部创作框](../../apps/desktop/src/lib/composerLocalVideo.ts) · [文本改写](../../apps/desktop/src/lib/textAgent.ts) · [H3 卡片](../COMFYUI-LOCAL-VIDEO.md)
 
+角色声音卡的正式配音区复用同一优化工具条、AUTO 设置、过期草稿确认和 `LocalChatPanel`。`VoicePromptPreview` 提供表演指令与台词分栏编辑、全文视图。 [卡内提示词优化](../VOICE-STUDIO.md#卡内提示词优化)
+
 - **用途／关键词：** 深浅色、tokens、工程蓝、button、input、Tailwind。
 - **入口：** [styles.css](../../apps/desktop/src/styles.css) 的 `--bb-*`、`.app-button-primary`／`.app-button-secondary`、`.app-modal-button`；[IndustrialTheme.css](../../apps/desktop/src/components/IndustrialTheme.css) 覆盖当前色板与状态；[tailwind.config.js](../../apps/desktop/tailwind.config.js) 把 `canvas`／`panel`／`ink`／`muted` 映射到变量。主题切换走 [theme.ts](../../apps/desktop/src/lib/theme.ts) 的 `applyTheme`／`loadCachedTheme`。
 - **实用证据：** [main.tsx](../../apps/desktop/src/main.tsx) 加载基础 CSS 并应用缓存主题，[App.tsx](../../apps/desktop/src/App.tsx) 在既有 Tactical 样式之后加载三个 Industrial 文件；[ConfirmDialog.tsx](../../apps/desktop/src/components/ConfirmDialog.tsx) 使用 `.app-modal-button`。

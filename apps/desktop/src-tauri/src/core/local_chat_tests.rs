@@ -393,10 +393,13 @@ fn h3_optimization_projects_one_private_cloud_chat_and_keeps_the_original_key() 
     let db = fixture();
     let original = "01400000-0000-4000-8000-000000000007";
     let doc = serde_json::json!({
-        "nodes": [{"id":"h3"}],
+        "nodes": [{"id":"h3"}, {"id":"voice", "kind":"voice"}],
         "runs": [{"id":"workflow", "accountId":"owner", "steps":{"h3":{
             "agentRunId": original,
             "comfyOptimization":{"dshContinuation":true,"input":{"prompt":"原提示词"},"result":"已优化"}
+        }, "voice": {
+            "agentRunId":"01400000-0000-4000-8000-000000000008",
+            "voiceOptimization":{"dshContinuation":true,"input":{"prompt":""},"source":"连接的旧台词","result":"(bright tone)新台词"}
         }}}]
     });
     db.conn.lock().unwrap().execute("INSERT INTO canvas_workflows(project_id,revision,document_json) VALUES('project-a',1,?1)", [doc.to_string()]).unwrap();
@@ -409,6 +412,10 @@ fn h3_optimization_projects_one_private_cloud_chat_and_keeps_the_original_key() 
     assert_eq!(chat.messages.iter().map(|message| message.text.as_str()).collect::<Vec<_>>(), ["原提示词","已优化"]);
     assert_eq!(db.open_h3_optimization_chat("project-a", &source).unwrap().messages.len(), 2);
     assert!(db.open_h3_optimization_chat("project-b", &source).is_err());
+    let voice = db.h3_optimization_chat_source("project-a", "voice", "workflow", "owner").unwrap();
+    let voice_chat = db.open_h3_optimization_chat("project-a", &voice).unwrap();
+    assert_eq!(voice_chat.summary.title, "配音提示词优化");
+    assert_eq!(voice_chat.messages.iter().map(|message| message.text.as_str()).collect::<Vec<_>>(), ["连接的旧台词", "(bright tone)新台词"]);
     let mut follow_up = input("follow-up");
     follow_up.conversation_id = Some(chat.summary.id);
     let after = db.begin_local_chat(&follow_up).unwrap().conversation;
