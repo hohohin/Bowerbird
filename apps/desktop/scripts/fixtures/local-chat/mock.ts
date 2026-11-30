@@ -62,9 +62,23 @@ export function advance(id?: string) {
   if (message.text.length === fullReply.length) { message.status = "done"; chat.status = "idle"; clearTimer(chat); }
   persistChat(chat);
 }
-export function finish(id?: string) {
+export function finish(id?: string, elapsed?: number) {
   const chats = id ? [database.conversations[id]].filter(Boolean) : Object.values(database.conversations).filter(chat => chat.status === "running" || chat.status === "stopping");
-  for (const chat of chats) { clearTimer(chat); Object.assign(chat.messages.at(-1)!, { text: fullReply, status: "done", updatedAt: Date.now() }); chat.status = "idle"; persistChat(chat); }
+  for (const chat of chats) {
+    clearTimer(chat);
+    const message = chat.messages.at(-1)!;
+    Object.assign(message, { text: fullReply, status: "done", updatedAt: elapsed === undefined ? Date.now() : message.createdAt + elapsed });
+    chat.status = "idle";
+    persistChat(chat);
+  }
+}
+export function addToolMessages(conversationId: string, records: Pick<Message, "id" | "turnId" | "text">[]) {
+  const chat = database.conversations[conversationId];
+  const now = Date.now();
+  chat.messages.splice(chat.messages.length - 1, 0, ...records.map(record => ({
+    ...record, role: "tool" as const, status: "done" as const, referenceAssetIds: [], createdAt: now, updatedAt: now,
+  })));
+  persistChat(chat);
 }
 export function interrupt() {
   for (const chat of Object.values(database.conversations).filter(chat => chat.status === "running" || chat.status === "stopping")) { clearTimer(chat); chat.status = "interrupted"; chat.messages.at(-1)!.status = "interrupted"; persistChat(chat); }

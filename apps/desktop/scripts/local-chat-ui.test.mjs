@@ -16,7 +16,7 @@ const countWorkspaceRenders = {
 };
 const server = await createServer({ plugins: [countWorkspaceRenders], cacheDir: '.tmp/local-chat-test/vite', server: { host: '127.0.0.1', port: 0, hmr: false, watch: null } });
 await server.listen();
-const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const browser = await chromium.launch({ channel: 'chrome', headless: true, ignoreDefaultArgs: ['--hide-scrollbars'] });
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
 await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
 page.setDefaultTimeout(15000);
@@ -55,10 +55,10 @@ try {
   assert.equal(renders[1], renders[0], 'background conversation updates do not render the current canvas');
   await mode('图片').click(); await editor.fill('图片模式的独立草稿');
   await mode('视频').click(); await editor.fill('视频模式的独立草稿');
-  await mode('对话').click(); await editor.fill('给荷月礼盒三个视觉方向');
+  await mode('Agent').click(); await editor.fill('给荷月礼盒三个视觉方向');
   await mode('图片').click(); assert.equal(await editor.innerText(), '图片模式的独立草稿');
   await mode('视频').click(); assert.equal(await editor.innerText(), '视频模式的独立草稿');
-  await mode('对话').click(); assert.equal(await editor.innerText(), '给荷月礼盒三个视觉方向');
+  await mode('Agent').click(); assert.equal(await editor.innerText(), '给荷月礼盒三个视觉方向');
   await editor.click(); await editor.press(process.platform === 'darwin' ? 'Control+e' : 'Control+End');
   // Native selectionchange follows the key event; let the editor observe the
   // restored draft's caret before the next key splits its paragraph.
@@ -473,6 +473,7 @@ try {
   await page.getByRole('combobox', { name: '测试故障', exact: true }).selectOption('none');
   await fixture('模拟本轮失败');
   await panel.getByText('本轮回复未完成，请检查连接后继续对话。', { exact: true }).waitFor();
+  assert.equal(await panel.locator('.local-chat-status-sq.is-danger').count(), 1);
   assert.doesNotMatch(await panel.innerText(), /private|auth\.json|token_missing/);
   await panel.getByRole('textbox', { name: '继续对话', exact: true }).fill('刷新后继续编辑的草稿');
   await fixture('刷新界面'); await ready(); await card.getByRole('button', { name: '查看 Agent 详情', exact: true }).click(); await panel.waitFor();
@@ -482,10 +483,11 @@ try {
   await page.getByRole('combobox', { name: '测试项目', exact: true }).selectOption('q'); await ready();
   await panel.waitFor({ state: 'detached' });
   assert.equal(await card.count(), 0, 'project B never displays project A chat cards');
-  await expandComposer(); await mode('对话').click(); await editor.fill('项目 B 的独立对话');
+  await expandComposer(); await mode('Agent').click(); await editor.fill('项目 B 的独立对话');
   await page.locator('.creation-dock').getByRole('button', { name: '发送', exact: true }).click();
   await panel.waitFor(); await fixture('模拟进程中断');
   await panel.getByText('上次回复已中断，已收到的内容已保留。可以发送消息继续对话。', { exact: true }).waitFor();
+  assert.equal(await panel.locator('.local-chat-status-sq.is-warning').count(), 1);
   await page.getByRole('combobox', { name: '测试项目', exact: true }).selectOption('p'); await ready();
   await card.getByRole('button', { name: '查看 Agent 详情', exact: true }).click(); await panel.waitFor();
   assert.equal(await panel.getAttribute('data-local-chat-id'), id);
@@ -526,7 +528,7 @@ try {
   await page.locator('.creation-dock').getByRole('button', { name: '发送', exact: true }).click();
   await page.getByRole('button', { name: '释放发送回执（1）', exact: true }).waitFor();
   await page.getByRole('combobox', { name: '测试项目', exact: true }).selectOption('q'); await ready(); await expandComposer();
-  await mode('对话').click(); await editor.fill('项目 B 正在编辑，迟到回执不应清空');
+  await mode('Agent').click(); await editor.fill('项目 B 正在编辑，迟到回执不应清空');
   await fixture('释放发送回执（1）');
   assert.equal(await page.getByRole('combobox', { name: '测试项目', exact: true }).inputValue(), 'q');
   assert.equal(await editor.innerText(), '项目 B 正在编辑，迟到回执不应清空');
@@ -534,11 +536,11 @@ try {
   await page.getByRole('checkbox', { name: '延迟发送回执', exact: true }).uncheck();
   await fixture('完成回复');
   await page.getByRole('combobox', { name: '测试项目', exact: true }).selectOption('p'); await ready();
-  await expandComposer(); await mode('对话').click();
+  await expandComposer(); await mode('Agent').click();
   assert.equal((await editor.innerText()).trim(), '', 'a delayed accepted send clears its original project chat draft');
   await mode('图片').click(); assert.equal(await editor.innerText(), '图片模式的独立草稿');
   await mode('视频').click(); assert.equal(await editor.innerText(), '视频模式的独立草稿');
-  await mode('对话').click(); assert.equal((await editor.innerText()).trim(), '');
+  await mode('Agent').click(); assert.equal((await editor.innerText()).trim(), '');
   await page.locator(`.workflow-card.is-agent:has([data-local-chat-id="${id}"])`).getByRole('button', { name: '查看 Agent 详情', exact: true }).click(); await panel.waitFor();
   await mkdir('.tmp/local-chat', { recursive: true });
   await page.screenshot({ path: '.tmp/local-chat/desktop-light.png' });
@@ -596,11 +598,459 @@ try {
   await runHistory.click();
   await page.setViewportSize({ width: 1440, height: 1200 });
   await rerunCard.screenshot({ path: '.tmp/local-chat/agent-card-toolbar.png', animations: 'disabled' });
+  // Open a clean synthetic project and boot the production overlay manager.
+  await page.evaluate(() => sessionStorage.clear());
+  await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/scripts/fixtures/local-chat/preview.html?redesign`);
+  await ready();
+  await expandComposer();
+  const tab = mode('Agent');
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+  for (const [theme, forcedColors] of [['dark', 'none'], ['light', 'none'], ['light', 'active']]) {
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+    await page.emulateMedia({ forcedColors });
+    await mode('图片').click();
+    for (const state of ['false', 'true']) {
+      if (state === 'true') await tab.click();
+      assert.equal(await tab.getAttribute('aria-pressed'), state);
+      const icon = await tab.evaluate(button => {
+        const svg = button.querySelector('svg');
+        const label = document.createRange();
+        label.selectNode(button.lastChild);
+        return { viewBox: svg.getAttribute('viewBox'), fill: getComputedStyle(svg.querySelector('path')).fill,
+          color: getComputedStyle(svg).color, width: getComputedStyle(button).width,
+          fits: label.getBoundingClientRect().right < button.getBoundingClientRect().right - 4 };
+      });
+      assert.deepEqual(icon, { viewBox: '0 0 1024 1024', fill: icon.color, color: icon.color, width: '82px', fits: true });
+    }
+  }
+  await page.emulateMedia({ forcedColors: 'none' });
+  await editor.fill('检查 Agent 详情面板样式和滚动');
+  await editor.press(process.platform === 'darwin' ? 'Meta+End' : 'Control+End');
+  await page.evaluate(async () => {
+    const { BOARD_ASSET_PICK_EVENT } = await import('/src/components/creation/useCreationEditor.ts');
+    window.dispatchEvent(new CustomEvent(BOARD_ASSET_PICK_EVENT, { detail: { assetId: 'ref-lotus', target: 'creation-board' } }));
+  });
+  await editor.locator('[data-asset-id="ref-lotus"]').waitFor();
+  await editor.press(process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter');
+  await panel.waitFor();
+  await panel.locator('.local-chat-status-sq.is-running').waitFor();
+  const toolbar = panel.locator('.local-chat-reply-toolbar');
+  const replyModel = toolbar.getByRole('combobox', { name: 'Codex 模型', exact: true });
+  const replyEffort = toolbar.getByRole('combobox', { name: 'Codex 推理强度', exact: true });
+  const sendReply = toolbar.getByRole('button', { name: '发送对话消息', exact: true });
+  async function verifyReplyToolbar(provider = 'codex-local') {
+    const codex = provider === 'codex-local';
+    const geometry = await toolbar.evaluate((row, codex) => {
+      const bounds = row.getBoundingClientRect();
+      const settings = ['.tactical-select-trigger:nth-child(1)', '.tactical-select-trigger:nth-child(2)'];
+      const parts = (codex ? ['.local-chat-add-image', ...settings, '.local-chat-send']
+        : ['.local-chat-provider', ...settings, '.local-chat-add-image', '.local-chat-send']).map(selector => {
+        const item = row.querySelector(selector);
+        const { left, right, top, height } = item.getBoundingClientRect();
+        return { left, right, middle: top + height / 2, height };
+      });
+      return {
+        heights: parts.map(part => part.height),
+        sameRow: parts.every(part => Math.abs(part.middle - parts[0].middle) < 1),
+        noOverlap: parts.every((part, index) => part.left >= bounds.left && part.right <= bounds.right
+          && (!index || parts[index - 1].right <= part.left)),
+        singleLine: [...row.querySelectorAll('.tactical-select-trigger')].every(trigger => {
+          const value = trigger.querySelector('.tactical-select-value');
+          const form = getComputedStyle(value);
+          const icon = trigger.querySelector('.tactical-select-icon')?.getBoundingClientRect();
+          const label = value.getBoundingClientRect();
+          return form.whiteSpace === 'nowrap' && form.textOverflow === 'ellipsis'
+            && label.right <= trigger.getBoundingClientRect().right
+            && (!icon || Math.abs(icon.top + icon.height / 2 - label.top - label.height / 2) < 1);
+        }),
+      };
+    }, codex);
+    assert.deepEqual(geometry, { heights: codex ? [30, 28, 28, 32] : [28, 28, 28, 28, 28],
+      sameRow: true, noOverlap: true, singleLine: true });
+    if (codex) {
+      assert.equal(await toolbar.locator('.local-chat-provider, svg.lucide-cpu, svg.lucide-brain').count(), 0);
+      assert.equal(await toolbar.locator('.local-chat-add-image > svg.lucide-plus').count(), 1);
+      assert.equal(await replyModel.locator('.tactical-select-icon svg.lucide-zap').count(), 1);
+      assert.deepEqual(await toolbar.locator('.tactical-select-trigger').evaluateAll(buttons => buttons.map(button => {
+        const style = getComputedStyle(button);
+        return [style.fontSize, style.fontWeight, style.backgroundColor];
+      })), [['12.5px', '500', 'rgba(0, 0, 0, 0)'], ['12.5px', '400', 'rgba(0, 0, 0, 0)']]);
+      assert.match(await panel.getByText(/本机 Codex ·/).getAttribute('title'), /ChatGPT/);
+    } else {
+      const sourceIcon = provider === 'dsh-cloud' ? 'coins' : 'user-round';
+      assert.equal(await toolbar.locator(`.local-chat-provider > svg.lucide-${sourceIcon}`).count(), 1);
+      assert.equal(await toolbar.locator('.tactical-select-icon svg.lucide-cpu').count(), 1);
+      assert.equal(await toolbar.locator('.tactical-select-icon svg.lucide-brain').count(), 1);
+      assert.match(await toolbar.locator('.local-chat-provider').getAttribute('title'), provider === 'dsh-cloud' ? /Bowerbird Bcoin/ : /本机 DSH/);
+    }
+  }
+  await verifyReplyToolbar();
+  assert.equal(await replyModel.isDisabled(), true);
+  assert.equal(await replyEffort.isDisabled(), true);
+  const stopReply = toolbar.getByRole('button', { name: '停止回复', exact: true });
+  assert.equal(await stopReply.isEnabled(), true);
+  assert.equal(await stopReply.textContent(), '');
+  assert.equal(await stopReply.getAttribute('title'), '停止回复');
+  assert.equal(await panel.getAttribute('data-chat-provider'), 'codex-local');
+  assert.equal(await panel.locator('.chat-gpt-icon').count(), 1);
+  assert.equal(await panel.locator('.local-chat-duration').count(), 0);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.equal(await panel.locator('.local-chat-heading-icon').evaluate(node => getComputedStyle(node, '::after').animationName), 'none');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const redesignedChatId = await panel.getAttribute('data-local-chat-id');
+  await page.evaluate(async id => {
+    const { finish } = await import('/scripts/fixtures/local-chat/mock.ts');
+    finish(id, 62_350);
+  }, redesignedChatId);
+  await panel.locator('.local-chat-panel-header').getByText(/已回复/).waitFor();
+  assert.equal(await panel.locator('.local-chat-status-sq').count(), 0);
+  const staticDuration = panel.getByText('用时 1 分 2 秒', { exact: true });
+  await staticDuration.waitFor();
+  assert.deepEqual(await staticDuration.evaluate(node => [node.tagName, getComputedStyle(node).fontSize,
+    getComputedStyle(node).fontWeight, node.querySelector('svg')]), ['DIV', '12.5px', '400', null]);
+  assert.equal(await panel.locator('.local-chat-message .local-chat-message-label').count(), 0);
+  assert.equal(await panel.locator('.local-chat-message.is-user > .sr-only').textContent(), '你');
+  assert.equal(await panel.locator('.local-chat-message.is-assistant > .sr-only').textContent(), 'Codex');
+  const inspectorInput = panel.getByRole('textbox', { name: '继续对话', exact: true });
+  const replyBox = panel.locator('.local-chat-reply-box');
+  for (const [theme, surface, bubble, send, logo, border, focused] of [
+    ['dark', 'rgb(20, 20, 20)', 'rgb(27, 70, 124)', 'rgb(45, 110, 224)', 'rgb(236, 236, 236)', 'rgb(42, 42, 42)', 'rgb(58, 58, 58)'],
+    ['light', 'rgb(255, 255, 255)', 'rgb(29, 87, 168)', 'rgb(37, 99, 235)', 'rgb(24, 24, 27)', 'rgb(229, 229, 231)', 'rgb(212, 212, 216)'],
+  ]) {
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+    const geometry = await panel.evaluate(el => {
+      const user = el.querySelector('.local-chat-message.is-user');
+      const assistant = el.querySelector('.local-chat-message.is-assistant');
+      const panelStyle = getComputedStyle(el);
+      const userStyle = getComputedStyle(user);
+      const replyStyle = getComputedStyle(el.querySelector('.local-chat-reply-box'));
+      const userBounds = user.getBoundingClientRect(), assistantBounds = assistant.getBoundingClientRect();
+      return {
+        surface: panelStyle.backgroundColor, radius: panelStyle.borderRadius, overflow: panelStyle.overflow,
+        corner: getComputedStyle(el, '::before').display,
+        weights: ['.local-chat-panel-header strong', '.local-chat-message.is-user .local-chat-text p',
+          '.local-chat-message.is-assistant .local-chat-text p', '.local-chat-message.is-assistant .local-chat-text strong',
+          '.local-chat-reply-box textarea'].map(selector => getComputedStyle(el.querySelector(selector)).fontWeight),
+        bubble: userStyle.backgroundColor, border: userStyle.borderLeftWidth, bubbleRadius: userStyle.borderRadius,
+        replyBorder: replyStyle.borderTopWidth, replyRadius: replyStyle.borderRadius,
+        font: userStyle.fontSize, lineHeight: userStyle.lineHeight,
+        alignedRight: userBounds.left > assistantBounds.left && Math.abs(userBounds.right - assistantBounds.right) < 2,
+      };
+    });
+    assert.deepEqual(geometry, { surface, radius: '14px', overflow: 'hidden', corner: 'none',
+      weights: ['500', '400', '400', '600', '400'], bubble, border: '0px', bubbleRadius: '18px',
+      replyBorder: '1px', replyRadius: '18px', font: '14px', lineHeight: '23.1px', alignedRight: true });
+    await panel.focus();
+    await page.waitForFunction(([box, color]) => getComputedStyle(box).borderTopColor === color, [await replyBox.elementHandle(), border]);
+    await inspectorInput.focus();
+    await page.waitForFunction(([box, color]) => getComputedStyle(box).borderTopColor === color, [await replyBox.elementHandle(), focused]);
+    assert.deepEqual(await inspectorInput.evaluate(input => {
+      const field = getComputedStyle(input);
+      const frame = getComputedStyle(input.parentElement);
+      return [field.outlineStyle, field.boxShadow, frame.outlineStyle, frame.boxShadow, frame.borderTopWidth,
+        getComputedStyle(input, '::placeholder').fontWeight];
+    }), ['none', 'none', 'none', 'none', '1px', '400']);
+    await panel.focus();
+    assert.equal(await panel.locator('.chat-gpt-icon path').evaluate(path => getComputedStyle(path).fill), logo);
+    await page.waitForFunction(([button, color]) => getComputedStyle(button).backgroundColor === color, [await sendReply.elementHandle(), send]);
+    assert.deepEqual(await sendReply.evaluate(button => {
+      const style = getComputedStyle(button);
+      return [style.backgroundColor, style.borderRadius, button.textContent];
+    }), [send, '50%', '']);
+    await verifyReplyToolbar();
+    await panel.screenshot({ path: `.tmp/local-chat/agent-detail-codex-${theme}.png`, animations: 'disabled' });
+  }
+  await page.emulateMedia({ forcedColors: 'active' });
+  assert.deepEqual(await panel.evaluate(node => [
+    getComputedStyle(node).boxShadow, getComputedStyle(node.querySelector('.local-chat-message.is-user')).borderWidth,
+  ]), ['none', '1px']);
+  await panel.focus();
+  const defaultForcedBoxColor = await replyBox.evaluate(box => getComputedStyle(box).borderTopColor);
+  await inspectorInput.focus();
+  await page.waitForFunction(([box, color]) => getComputedStyle(box).borderTopColor !== color,
+    [await replyBox.elementHandle(), defaultForcedBoxColor]);
+  assert.equal(await replyBox.evaluate(box => getComputedStyle(box).outlineStyle), 'none');
+  await inspectorInput.press('Tab');
+  const attach = toolbar.getByRole('button', { name: '添加对话参考素材', exact: true });
+  assert.deepEqual(await attach.evaluate(button => [button === document.activeElement, getComputedStyle(button).outlineStyle]), [true, 'solid']);
+  await page.emulateMedia({ forcedColors: 'none' });
+  const refPreview = panel.getByRole('button', { name: /查看参考图/ }).first();
+  await refPreview.click();
+  const imageDialog = page.getByRole('dialog', { name: '合成花影参考', exact: true });
+  await imageDialog.getByRole('img', { name: '合成花影参考' }).waitFor();
+  await imageDialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await imageDialog.waitFor({ state: 'detached' });
+  assert.equal(await sendReply.isDisabled(), true);
+  const fullViewport = page.viewportSize();
+  await page.setViewportSize({ width: 900, height: 700 });
+  await panel.evaluate(node => { node.style.width = '320px'; });
+  await verifyReplyToolbar();
+  const longLabel = 'Codex 用于验收 320px 单行截断的长模型名称';
+  const savedModels = await page.evaluate(async label => {
+    const { codexModelCatalog } = await import('/src/lib/chatCapabilities.ts');
+    const models = codexModelCatalog.store.getState().value;
+    codexModelCatalog.store.setState({ value: models.map(model => model.model === 'fixture-codex' ? { ...model, displayName: label } : model) });
+    return models;
+  }, longLabel);
+  await page.waitForFunction(button => {
+    const label = button.querySelector('.tactical-select-value');
+    return label.scrollWidth > label.clientWidth;
+  }, await replyModel.elementHandle());
+  assert.match(await replyModel.getAttribute('title'), new RegExp(longLabel));
+  await verifyReplyToolbar();
+  await page.evaluate(async models => {
+    const { codexModelCatalog } = await import('/src/lib/chatCapabilities.ts');
+    codexModelCatalog.store.setState({ value: models });
+  }, savedModels);
+  await replyModel.click();
+  const models = page.getByRole('listbox', { name: 'Codex 模型', exact: true });
+  assert.equal(await models.evaluate(menu => !menu.closest('.local-chat-panel')), true, 'model menu portals outside the clipped shell');
+  await models.getByRole('option', { name: 'Codex 轻量测试', exact: true }).click();
+  assert.match(await replyModel.getAttribute('title'), /Codex 轻量测试/);
+  await replyModel.click();
+  await page.getByRole('option', { name: 'Codex 测试模型', exact: true }).click();
+  await replyEffort.press('Enter');
+  await page.getByRole('option', { name: '高', exact: true }).click();
+  assert.equal(await replyEffort.getAttribute('aria-description'), '高');
+  await inspectorInput.fill('只属于第二轮的输入');
+  assert.equal(await sendReply.isEnabled(), true);
+  assert.deepEqual(await inspectorInput.evaluate(input => [
+    getComputedStyle(input).outlineStyle, getComputedStyle(input.parentElement).outlineStyle,
+    getComputedStyle(input.parentElement).borderRadius,
+  ]), ['none', 'none', '18px']);
+  await panel.screenshot({ path: '.tmp/local-chat/agent-detail-toolbar-narrow.png', animations: 'disabled' });
+  await panel.evaluate(node => { node.style.removeProperty('width'); });
+  await page.setViewportSize(fullViewport);
+  await inspectorInput.press(process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter');
+  await panel.locator('.local-chat-status-sq.is-running').waitFor();
+  await page.evaluate(async id => {
+    const { finish } = await import('/scripts/fixtures/local-chat/mock.ts');
+    finish(id, 0);
+  }, redesignedChatId);
+  await panel.locator('.local-chat-panel-header').getByText(/已回复/).waitFor();
+  assert.equal(await panel.locator('.local-chat-status-sq').count(), 0);
+  assert.equal(await panel.locator('.local-chat-duration').count(), 1, 'old records without a positive duration omit it');
+  const source = await page.evaluate(id => window.localChatFixture.inspect().conversations[id], redesignedChatId);
+  assert.equal(source.turnCount, 2);
+  assert.deepEqual(source.messages[0].referenceAssetIds, ['ref-lotus']);
+  assert.deepEqual(source.codexOptions, { model: 'fixture-codex', reasoningEffort: 'high' });
+  const completedReply = panel.locator('.local-chat-message.is-assistant').first();
+  const actions = completedReply.getByRole('group', { name: '回复操作', exact: true });
+  const copy = actions.getByRole('button', { name: '复制 Agent 回答', exact: true });
+  const rerun = actions.getByRole('button', { name: '按当前输入重跑', exact: true });
+  assert.deepEqual(await actions.getByRole('button').allTextContents(), ['', '']);
+  assert.match(await rerun.getAttribute('title'), /开启新对话/);
+  await copy.focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await copy.evaluate(button => getComputedStyle(button).outlineStyle), 'solid');
+  await copy.click();
+  await page.waitForFunction(async text => (await navigator.clipboard.readText()) === text, source.messages.find(message => message.role === 'assistant').text);
+  await copy.locator('svg.lucide-check').waitFor();
+  assert.equal(await copy.getAttribute('title'), '已复制');
+  const successColor = await copy.evaluate(button => {
+    const swatch = document.createElement('span');
+    swatch.style.color = 'var(--bb-success)';
+    button.append(swatch);
+    const color = getComputedStyle(swatch).color;
+    swatch.remove();
+    return color;
+  });
+  await page.waitForFunction(([icon, color]) => getComputedStyle(icon).color === color,
+    [await copy.locator('svg.lucide-check').elementHandle(), successColor], { timeout: 1000 });
+  await copy.locator('svg.lucide-check').waitFor({ state: 'detached' });
+  assert.equal(await copy.getAttribute('title'), '复制 Agent 回答');
+
+  async function verifySharedScrollbar(scroller) {
+    await scroller.hover();
+    await page.waitForFunction(node => !!node.id && node.scrollHeight > node.clientHeight && document.documentElement.classList.contains('industrial-overlay-scrollbars'), await scroller.elementHandle());
+    const [viewportId, horizontalGutter, verticalGutter] = await scroller.evaluate(node => {
+      const style = getComputedStyle(node);
+      return [node.id, node.offsetHeight - node.clientHeight - parseFloat(style.borderTopWidth) - parseFloat(style.borderBottomWidth),
+        node.offsetWidth - node.clientWidth - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth)];
+    });
+    assert.ok(viewportId);
+    assert.deepEqual([horizontalGutter, verticalGutter], [0, 0]);
+    const rail = page.locator(`button.industrial-scrollbar[aria-controls="${viewportId}"][data-axis="y"]`);
+    await rail.waitFor({ state: 'attached' });
+    await page.waitForFunction(node => !node.dataset.visible && getComputedStyle(node).opacity === '0', await rail.elementHandle());
+    await scroller.hover();
+    assert.equal(await rail.getAttribute('data-visible'), null, 'hover does not reveal scrollbar');
+    const scrollAt = await scroller.evaluate(node => {
+      node.scrollTop = node.scrollTop > 40 ? 0 : 100;
+      return performance.now();
+    });
+    await page.waitForFunction(node => node.dataset.visible === 'true' && getComputedStyle(node).opacity === '0.5', await rail.elementHandle());
+    assert.deepEqual(await rail.evaluate(node => [
+      getComputedStyle(node.querySelector('.industrial-scrollbar-thumb')).width,
+      getComputedStyle(node).transitionDuration,
+    ]), ['4px', '0.12s']);
+    await page.waitForFunction(node => !node.dataset.visible && getComputedStyle(node).opacity === '0', await rail.elementHandle());
+    assert.ok(await page.evaluate(at => performance.now() - at >= 900, scrollAt), '800 ms idle plus 120 ms fade');
+  }
+  await panel.locator('.local-chat-messages').evaluate(node => {
+    const filler = document.createElement('p');
+    filler.textContent = '验证长消息。'.repeat(1000);
+    filler.dataset.scrollFixture = '';
+    node.append(filler);
+  });
+  await verifySharedScrollbar(panel.locator('.local-chat-messages'));
+  await panel.locator('[data-scroll-fixture]').evaluate(node => node.remove());
+  const historyButton = panel.getByRole('button', { name: '查看对话历史', exact: true });
+  await historyButton.click();
+  const search = panel.getByRole('textbox', { name: '搜索对话历史', exact: true });
+  await search.waitFor();
+  assert.equal(await search.evaluate(node => getComputedStyle(node.parentElement).borderTopWidth), '1px');
+  await panel.locator('.local-chat-history-list').evaluate(node => {
+    const entry = node.querySelector('.local-chat-history-entry');
+    for (let index = 0; index < 30; index++) node.append(entry.cloneNode(true));
+  });
+  await verifySharedScrollbar(panel.locator('.local-chat-history-list'));
+  await search.press('Escape');
+  assert.equal(await historyButton.evaluate(node => node === document.activeElement), true);
+  assert.equal(await search.count(), 0);
+  assert.equal(await panel.count(), 1);
+  await panel.getByRole('textbox', { name: '继续对话', exact: true }).fill('重跑时保留这份草稿');
+  await page.getByRole('checkbox', { name: '延迟发送回执' }).check();
+  await rerun.evaluate(button => { button.click(); button.click(); });
+  await page.getByRole('button', { name: '释放发送回执（1）' }).waitFor();
+  assert.equal(await rerun.isDisabled(), true);
+  await fixture('释放发送回执（1）');
+  await page.waitForFunction(id => document.querySelector('[data-project-inspector="chat"]')?.dataset.localChatId !== id, redesignedChatId);
+  await panel.waitFor();
+  const targetId = await panel.getAttribute('data-local-chat-id');
+  const rerunState = await page.evaluate(({ sourceId, targetId }) => {
+    const state = window.localChatFixture.inspect().conversations;
+    return { source: state[sourceId], target: state[targetId] };
+  }, { sourceId: redesignedChatId, targetId });
+  assert.deepEqual(rerunState.source, source);
+  assert.equal(rerunState.target.turnCount, 1);
+  assert.equal(rerunState.target.provider, source.provider);
+  assert.equal(rerunState.target.messages[0].text, source.messages[0].text);
+  assert.deepEqual(rerunState.target.messages[0].referenceAssetIds, source.messages[0].referenceAssetIds);
+  await panel.getByRole('button', { name: '查看对话历史', exact: true }).click();
+  await panel.locator('.local-chat-history-entry:not([aria-current])').first().click();
+  await panel.locator('.local-chat-message').first().waitFor();
+  assert.equal(await panel.getAttribute('data-local-chat-id'), redesignedChatId);
+  assert.equal(await panel.getByRole('textbox', { name: '继续对话', exact: true }).inputValue(), '重跑时保留这份草稿');
+  await page.evaluate(async id => {
+    const mock = await import('/scripts/fixtures/local-chat/mock.ts');
+    const turns = mock.inspect().conversations[id].messages.filter(message => message.role === 'user').map(message => message.turnId);
+    mock.addToolMessages(id, [
+      { id: 'codex-public-first', turnId: turns[0], text: '公开过程：已读取参考图' },
+      { id: 'codex-public-second', turnId: turns[1], text: '公开过程：已核对画板记录' },
+      { id: 'unmatched-public', turnId: 'unmatched-turn', text: '独立公开记录' },
+      { id: 'codex-public-video', turnId: turns[0], text: '视频交付继续独立显示' },
+    ]);
+  }, redesignedChatId);
+  const durationDetails = panel.locator('details.local-chat-turn-tools').first();
+  const durationButton = durationDetails.locator('summary');
+  assert.equal(await durationButton.textContent(), '用时 1 分 2 秒');
+  assert.equal(await durationButton.locator('svg.lucide-chevron-right').count(), 1);
+  const publicRecord = panel.getByText('公开过程：已读取参考图', { exact: true });
+  assert.equal(await publicRecord.isVisible(), false);
+  assert.equal(await publicRecord.count(), 1, 'the same record is not rendered in two places');
+  await durationButton.press('Enter');
+  await publicRecord.waitFor();
+  await durationButton.press('Escape');
+  assert.equal(await durationDetails.getAttribute('open'), null);
+  assert.equal(await durationButton.evaluate(button => document.activeElement === button), true);
+  assert.equal(await panel.count(), 1);
+  const noDuration = panel.locator('details.local-chat-turn-tools').nth(1);
+  assert.equal(await noDuration.locator('summary').textContent(), '公开工具记录');
+  await noDuration.locator('summary').click();
+  await noDuration.getByText('公开过程：已核对画板记录', { exact: true }).waitFor();
+  const standalone = panel.locator('details.local-chat-tool');
+  await standalone.locator('summary').click();
+  await standalone.getByText('独立公开记录', { exact: true }).waitFor();
+  await panel.locator('.local-chat-video').getByText('视频交付继续独立显示', { exact: true }).waitFor();
+  await panel.screenshot({ path: '.tmp/local-chat/agent-detail-codex-tools.png', animations: 'disabled' });
+  await page.getByRole('checkbox', { name: '延迟发送回执' }).uncheck();
+  const dshChats = await page.evaluate(async () => {
+    const { localChat } = await import('/src/lib/localChat.ts');
+    const { finish, inspect } = await import('/scripts/fixtures/local-chat/mock.ts');
+    await localChat.dshSetup({ mode: 'local', url: 'http://127.0.0.1:3080' });
+    const projectId = inspect().activeProjectId;
+    const chats = [];
+    for (const [provider, text] of [['dsh-local', '既有本机 DSH 会话'], ['dsh-cloud', '既有 DSH Cloud 会话']]) {
+      const chat = await localChat.send({ provider, projectId, requestId: crypto.randomUUID(), text, referenceAssetIds: [] });
+      finish(chat.id, 2500);
+      chats.push({ id: chat.id, provider, text });
+    }
+    return chats;
+  });
+  async function selectHistory(title, turnCount) {
+    await panel.getByRole('button', { name: '查看对话历史', exact: true }).click();
+    await panel.getByRole('textbox', { name: '搜索对话历史', exact: true }).fill(title);
+    const matches = panel.locator('.local-chat-history-entry').filter({ hasText: title });
+    await (turnCount ? matches.filter({ hasText: `${turnCount} 轮` }) : matches).click();
+  }
+  const cloudChat = dshChats[1];
+  await page.evaluate(async id => {
+    const { useLocalChatStore } = await import('/src/lib/localChatStore.ts');
+    const ipc = window.__TAURI_INTERNALS__;
+    const invoke = ipc.invoke;
+    let release;
+    const readBarrier = new Promise(resolve => { release = resolve; });
+    window.releaseSkinRead = () => { ipc.invoke = invoke; release(); };
+    ipc.invoke = async (command, args) => {
+      if (command === 'local_chat_get' && args.conversationId === id) await readBarrier;
+      return invoke(command, args);
+    };
+    useLocalChatStore.setState(state => {
+      const conversations = { ...state.conversations };
+      delete conversations[id];
+      return { conversations };
+    });
+  }, cloudChat.id);
+  for (const chat of [cloudChat, dshChats[0]]) {
+    await selectHistory(chat.text);
+    if (chat.provider === 'dsh-cloud') {
+      await panel.getByText('正在读取对话…', { exact: true }).waitFor();
+      assert.equal(await panel.getAttribute('data-chat-provider'), null);
+      assert.equal(await panel.locator('.chat-gpt-icon').count(), 0);
+      assert.equal(await panel.locator('.local-chat-provider').count(), 0);
+      await page.evaluate(() => window.releaseSkinRead());
+    }
+    await panel.locator('.local-chat-message.is-assistant').waitFor();
+    assert.equal(await panel.getAttribute('data-chat-provider'), chat.provider);
+    assert.equal(await panel.locator('.local-chat-heading-icon .agent-card-icon').count(), 1);
+    assert.equal(await panel.locator('.chat-gpt-icon, .local-chat-duration').count(), 0);
+    assert.equal(await panel.locator('.local-chat-message.is-user .local-chat-message-label strong').textContent(), '你');
+    assert.equal(await panel.locator('.local-chat-message.is-assistant time').count(), 1);
+    for (const [theme, surface, bubble, success] of [
+      ['dark', 'rgb(30, 30, 30)', 'rgb(39, 45, 49)', 'rgb(121, 184, 146)'],
+      ['light', 'rgb(247, 247, 247)', 'rgb(227, 234, 238)', 'rgb(47, 125, 83)'],
+    ]) {
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+      const values = await panel.evaluate(el => {
+        const shell = getComputedStyle(el);
+        const user = getComputedStyle(el.querySelector('.local-chat-message.is-user'));
+        const box = getComputedStyle(el.querySelector('.local-chat-reply-box'));
+        return [shell.backgroundColor, shell.borderRadius, /8px 8px 0px -1px/.test(shell.boxShadow),
+          user.backgroundColor, user.borderLeftWidth, user.fontSize, user.lineHeight, box.borderTopWidth, box.borderRadius];
+      });
+      assert.deepEqual(values, [surface, '0px', true, bubble, '1px', '14px', '23.1px', '1px', '0px']);
+      assert.equal(await sendReply.textContent(), '发送');
+      assert.equal(await panel.locator('.local-chat-status-sq.is-done').evaluate(dot => getComputedStyle(dot).backgroundColor), success);
+      await inspectorInput.focus();
+      assert.equal(await replyBox.evaluate(box => getComputedStyle(box).outlineStyle), 'solid');
+      await panel.focus();
+      await verifyReplyToolbar(chat.provider);
+      await panel.screenshot({ path: `.tmp/local-chat/agent-detail-${chat.provider}-${theme}.png`, animations: 'disabled' });
+    }
+  }
+  await selectHistory(source.title, source.turnCount);
+  await panel.locator('.chat-gpt-icon').waitFor();
+  assert.equal(await panel.getAttribute('data-chat-provider'), 'codex-local');
+  await panel.getByRole('textbox', { name: '继续对话', exact: true }).press('Escape');
+  await panel.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
   console.log('PASS: independent and multiline drafts, Enter/Shift+Enter newlines, Ctrl+Enter sending, IME protection, composer history, stable/removable/restorable chat card, streaming/stop/close, revision ordering, failure recovery, refresh, project isolation and delayed draft cleanup, local access gates and layouts');
 } catch (error) {
   await mkdir('.tmp/local-chat', { recursive: true });
   await page.screenshot({path:'.tmp/local-chat/unification-error.png'});
+  if (errors.length) console.log('Page errors:', errors);
   console.log(await page.evaluate(() => ['.creation-dock','.canvas-workspace','.workflow-card','.composer-host-glass','.workflow-detail'].map(selector=>{const e=document.querySelector(selector),r=e?.getBoundingClientRect();return [selector,r&&{x:r.x,y:r.y,width:r.width,height:r.height},e&&{position:getComputedStyle(e).position,overflow:getComputedStyle(e).overflow}];})));
   throw error;
 } finally { await browser.close(); await server.close(); }

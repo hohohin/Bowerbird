@@ -1483,20 +1483,24 @@ export function CanvasWorkspace({
     markViewDirty();
   }
 
-  async function startLocalChat(request: ChatComposeRequest) {
+  async function startLocalChat(request: ChatComposeRequest, isSourceCurrent?: () => boolean) {
     const id = activeCanvasRef.current.id;
     const revision = useStore.getState().projectRouteRevision;
+    const isCurrent = () => {
+      const route = useStore.getState();
+      return isWorkspaceOperationCurrent(id, route.activeProjectId, route.projectRoutePending, revision, route.projectRouteRevision)
+        && (isSourceCurrent?.() ?? true);
+    };
     await prepareForGeneration();
-    const route = useStore.getState();
-    if (!isWorkspaceOperationCurrent(id, route.activeProjectId, route.projectRoutePending, revision, route.projectRouteRevision)) {
-      throw new Error("项目已切换，请在原项目重新发送。");
-    }
+    if (!isCurrent()) throw new Error(isSourceCurrent
+      ? "项目或对话已切换，请重新打开原对话后重试。"
+      : "项目已切换，请在原项目重新发送。");
     const bounds = stageRef.current?.getBoundingClientRect();
     const point = bounds ? toBoardPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 3) : { x: 80, y: 80 };
     const placement = placeCanvasCardNearSource({ x: point.x - 172, y: point.y, width: 344, height: 460 }, selectionAnchors().map(anchor => anchor.rect));
     const chat = await useLocalChatStore.getState().send({ projectId: id, text: request.prompt, provider: request.provider, codexOptions: request.codexOptions,
-      referenceAssetIds: request.references.map(asset => asset.id), cardDefaults: chatCardDefaults(), placement: { ...placement, width: 344, height: 460, zIndex: Date.now() % 1000000 } }, true);
-    if (activeCanvasRef.current.id === id && useStore.getState().projectRouteRevision === revision) openLocalChat(chat.id);
+      referenceAssetIds: request.references.map(asset => asset.id), cardDefaults: chatCardDefaults(), placement: { ...placement, width: 344, height: 460, zIndex: Date.now() % 1000000 } }, true, isSourceCurrent ? isCurrent : undefined);
+    if (activeCanvasRef.current.id === id && useStore.getState().projectRouteRevision === revision && (isSourceCurrent?.() ?? true)) openLocalChat(chat.id);
   }
 
   async function resolveCreativeThread(
@@ -2076,6 +2080,7 @@ export function CanvasWorkspace({
         || loadingRef.current || useStore.getState().projectRoutePending) return;
       const target = event.target as HTMLElement | null;
       if (exploring && (!target || !workspaceRef.current?.contains(target))) return;
+      if (event.key === "Tab" && target?.closest(".local-chat-panel, .local-chat-history")) return;
       const composerTab = event.key === "Tab" && !event.shiftKey && !!target
         && workspaceRef.current?.contains(target)
         && !!target.closest('.creation-editor .ProseMirror, [data-generation-composer] .ProseMirror');
@@ -6256,7 +6261,7 @@ export function CanvasWorkspace({
               composerDraftFlushRef.current = flush;
             }}
             beforeGenerate={prepareForGeneration}
-            onSendChat={startLocalChat}
+            onSendChat={request => startLocalChat(request)}
             onChatDraftSent={sentDraft => clearSentChatDraft(activeCanvas.id, sentDraft)}
             onOpenChatHistory={() => setChatHistoryOpen(open => !open)}
             chatHistoryOpen={chatHistoryOpen}
@@ -6277,6 +6282,7 @@ export function CanvasWorkspace({
           onClose={() => { setSelectedChatId(null); setH3ChatEditor(null); useStore.getState().setBoardActive(false); }}
           onSelectConversation={openLocalChat}
           onNewConversation={newLocalChat}
+          onRerun={startLocalChat}
           getCardDefaults={agentCardDefaults} onLocateCards={locateChatCards} onUndoCards={undoChatCards}
           onOpenLibrary={() => { openLibrary(); setCanvasLibraryOpen(true); useStore.getState().setBoardActive(true); }} />}
         {chatHistoryOpen && projectId && <div id="project-chat-history" className="canvas-chat-history"><LocalChatHistory projectId={projectId}

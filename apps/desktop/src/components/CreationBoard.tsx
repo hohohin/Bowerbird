@@ -52,9 +52,10 @@ import { JoinPreviousGeneration } from "./creation/JoinPreviousGeneration";
 import { ProviderSelect } from "./creation/ProviderSelect";
 import { VisualProfileSelect } from "./creation/VisualProfileSelect";
 import { BoardChipPreview } from "./creation/BoardChipPreview";
-import { ArrowUp, ChevronDown, History, Image, Info, Maximize2, MessageCircle, Palette, Sparkles, Video, X } from "lucide-react";
+import { ArrowUp, ChevronDown, History, Image, Info, Maximize2, Palette, Sparkles, Video, X } from "lucide-react";
 import { useTextWorkspace } from "./useTextWorkspace";
 import { OverlayScrollArea } from "./CollectionScrollArea";
+import { AgentCardIcon } from "./WorkflowLayerPresentation";
 import "./CreationBoard.css";
 import { ComposerProjection } from "./creation/ComposerProjection";
 import { useTerminalCaret } from "./creation/useTerminalCaret";
@@ -1158,7 +1159,7 @@ export function CreationBoard({
           <div className="composer-mode-picker" role="group" aria-label="创作方式">
             <button type="button" aria-pressed={!isChat && !isVideo && !agentSelected} onClick={() => selectMedia("image")}><Image size={15} aria-hidden="true" />图片</button>
             <button type="button" aria-pressed={!isChat && isVideo && !agentSelected} onClick={() => selectMedia("video")}><Video size={15} aria-hidden="true" />视频</button>
-            {onSendChat && <button type="button" aria-pressed={isChat} onClick={() => onComposerModeChange?.("chat")}><MessageCircle size={15} aria-hidden="true" />对话</button>}
+            {onSendChat && <button type="button" className="composer-agent-tab" aria-pressed={isChat} onClick={() => onComposerModeChange?.("chat")}><AgentCardIcon size={15} aria-hidden="true" />Agent</button>}
             {showAgent && <button ref={agentTriggerRef} type="button" aria-pressed={agentSelected}
               aria-label="选择 Agent 模式" aria-haspopup="dialog" aria-expanded={agentMenuOpen}
               onClick={() => setAgentMenuOpen(open => !open)}><Sparkles size={15} aria-hidden="true" />{agentLabel}<ChevronDown size={12} aria-hidden="true" /></button>}

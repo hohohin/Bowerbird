@@ -34,9 +34,9 @@ async function checkModes(dock, location) {
       requestAnimationFrame(sample);
     }, true);
   });
-  const drafts = { 图片: '图片草稿', 视频: '视频草稿\n保留第二行', 对话: '对话草稿' };
+  const drafts = { 图片: '图片草稿', 视频: '视频草稿\n保留第二行', Agent: '对话草稿' };
   const saved = { 图片: await dock.locator('.ProseMirror').innerText() };
-  for (const mode of ['视频', '对话', '图片', '视频', '对话', '图片']) {
+  for (const mode of ['视频', 'Agent', '图片', '视频', 'Agent', '图片']) {
     await dock.getByRole('button', { name: mode, exact: true }).click();
     await settle();
     assert.deepEqual(await page.evaluate(() => window.composerEntries), [], `${location}/${mode}: switching never replays the whole composer entrance`);

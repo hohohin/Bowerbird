@@ -5,6 +5,7 @@ import { CanvasWorkspace } from "../../../src/components/CanvasWorkspace";
 import { AccountOnboarding } from "../../../src/components/AccountOnboarding";
 import { AssetContextMenu } from "../../../src/components/AssetContextMenu";
 import { ToastViewport } from "../../../src/components/ToastViewport";
+import { OverlayScrollbars } from "../../../src/components/OverlayScrollbars";
 import { ChatPaidConfirmation } from "../../../src/components/ChatPaidConfirmation";
 import { useStore } from "../../../src/store";
 import { startChatCapabilityChecks } from "../../../src/lib/chatCapabilities";
@@ -75,9 +76,13 @@ function Fixture() {
     {location.search === "?settings" && <AccountOnboarding />}
   </div>;
 }
-createRoot(document.getElementById("root")!).render(<React.StrictMode><Fixture /></React.StrictMode>);
+createRoot(document.getElementById("root")!).render(<React.StrictMode>
+  {new URLSearchParams(location.search).has("redesign") && <OverlayScrollbars />}
+  <Fixture />
+</React.StrictMode>);
 
 import "../../../src/components/TacticalDialogs.css";
 import "../../../src/components/CanvasSecondaryTactical.css";
+import "../../../src/components/IndustrialTheme.css";
 import "../../../src/components/IndustrialCanvas.css";
 import "../../../src/components/MediaTactical.css";

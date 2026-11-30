@@ -81,7 +81,7 @@ try {
   await page.waitForFunction(() => window.started.length === 5);
   await selectProject('选择项目');
   await editor.click();
-  await page.getByRole('button', { name: '对话', exact: true }).click();
+  await page.getByRole('button', { name: 'Agent', exact: true }).click();
   await page.getByRole('button', { name: '打开对话记录', exact: true }).click();
   await page.waitForFunction(() => window.historyProjects.length > 0);
   assert.equal(await page.evaluate(() => window.historyProjects.at(-1)), 'quick', 'clearing explicit target returns history to default');
