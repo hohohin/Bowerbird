@@ -9,7 +9,7 @@ use std::{
 };
 use symphonia::core::{
     audio::{AudioBufferRef, SampleBuffer},
-    codecs::{CodecType, DecoderOptions, CODEC_TYPE_MP3, CODEC_TYPE_NULL},
+    codecs::{CodecType, DecoderOptions, CODEC_TYPE_MP3},
     errors::Error as DecodeError,
     formats::{FormatOptions, FormatReader},
     io::MediaSourceStream,
@@ -205,7 +205,7 @@ fn read_frames(
     let track = format
         .tracks()
         .iter()
-        .find(|track| track.codec_params.codec != CODEC_TYPE_NULL)
+        .find(|track| symphonia::default::get_codecs().get_codec(track.codec_params.codec).is_some())
         .context("no supported audio track")?;
     let id = track.id;
     let expected_frames = is_wave.then_some(track.codec_params.n_frames).flatten();

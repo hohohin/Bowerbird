@@ -239,41 +239,48 @@ pub(super) fn hydrate(
     }
     Ok(changed)
 }
-pub(crate) fn sync_outputs_tx(tx: &Transaction<'_>, project: &str, flow: &Value) -> AppResult<()> {
-    let mut query=tx.prepare("SELECT id FROM canvas_video_sequences q WHERE project_id=?1 AND deleted=0 AND (EXISTS(SELECT 1 FROM canvas_video_sequence_slots s WHERE s.sequence_id=q.id AND s.slot_kind<>'clip') OR EXISTS(SELECT 1 FROM json_each(?2,'$.nodes') n WHERE json_extract(n.value,'$.sequenceInputs.referenceVideo.sequenceId')=q.id))")?;
+pub(super) fn shorten_dissolves(tx:&Transaction<'_>,seq:&mut Document) {
+    let project = &seq.project_id;
+    // A shorter new output can invalidate a dissolve. Preserve cuts and shorten only affected boundaries.
+    for index in 0..seq.slots.len().saturating_sub(1) {
+        let length = |s: &Slot| {
+            storage::selected(s)
+                .and_then(|t| storage::take_clip(tx, project, t).ok())
+                .map_or(s.planned_duration_ms, |(c, _)| c.effective_ms())
+        };
+        let incoming = if index == 0 {
+            0
+        } else {
+            seq.slots[index - 1].transition.overlap()
+        };
+        let left = length(&seq.slots[index]);
+        let right = length(&seq.slots[index + 1]);
+        let max = (left - incoming).min(left - 1).min(right - 1).max(0);
+        if seq.slots[index].transition.overlap() > max {
+            seq.slots[index].transition = if max == 0 {
+                Transition::Cut
+            } else {
+                Transition::Dissolve { duration_ms: max }
+            };
+        }
+    }
+}
+pub(crate) fn sync_outputs_tx(tx: &Transaction<'_>, project: &str, flow: &Value) -> AppResult<Vec<(String,i64)>> {
+    let mut query=tx.prepare("SELECT id FROM canvas_video_sequences q WHERE project_id=?1 AND deleted=0 AND (EXISTS(SELECT 1 FROM canvas_video_sequence_slots s WHERE s.sequence_id=q.id AND s.slot_kind<>'clip') OR EXISTS(SELECT 1 FROM canvas_video_sequence_voice_clips v WHERE v.sequence_id=q.id AND v.voice_node_id IS NOT NULL) OR EXISTS(SELECT 1 FROM json_each(?2,'$.nodes') n WHERE json_extract(n.value,'$.sequenceInputs.referenceVideo.sequenceId')=q.id))")?;
     let ids = query
         .query_map(rusqlite::params![project, flow.to_string()], |r| {
             r.get::<_, String>(0)
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut changed = Vec::new();
     for id in ids {
         let (rev, mut seq) = storage::load(tx, project, &id)?;
-        if hydrate(tx, &mut seq, flow, &mut vec![])? {
-            // A shorter new output can invalidate a dissolve. Preserve cuts and shorten only affected boundaries.
-            for index in 0..seq.slots.len().saturating_sub(1) {
-                let length = |s: &Slot| {
-                    storage::selected(s)
-                        .and_then(|t| storage::take_clip(tx, project, t).ok())
-                        .map_or(s.planned_duration_ms, |(c, _)| c.effective_ms())
-                };
-                let incoming = if index == 0 {
-                    0
-                } else {
-                    seq.slots[index - 1].transition.overlap()
-                };
-                let left = length(&seq.slots[index]);
-                let right = length(&seq.slots[index + 1]);
-                let max = (left - incoming).min(left - 1).min(right - 1).max(0);
-                if seq.slots[index].transition.overlap() > max {
-                    seq.slots[index].transition = if max == 0 {
-                        Transition::Cut
-                    } else {
-                        Transition::Dissolve { duration_ms: max }
-                    };
-                }
-            }
+        let voices_changed = super::voice_track::refresh(tx, &mut seq, flow)?;
+        if hydrate(tx, &mut seq, flow, &mut vec![])? || voices_changed {
+            shorten_dissolves(tx, &mut seq);
             storage::save(tx, &seq, rev + 1)?;
+            changed.push((id,rev+1));
         }
     }
-    Ok(())
+    Ok(changed)
 }

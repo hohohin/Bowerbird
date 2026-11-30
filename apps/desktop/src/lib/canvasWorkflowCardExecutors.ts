@@ -9,7 +9,7 @@ import { canUseComfyVideo, comfyEnvironment, comfyEnvironmentReady, comfyVideo, 
   DEFAULT_COMFY_VIDEO, H3_IMAGE_ENDPOINT, h3R2VInputError, type ComfyVideoInput, type ComfyVideoStatus, type ComfyVideoMode } from "./comfyVideo";
 import { h3OptimizationInstruction, prepareH3ImageOptimizationSource } from "./h3PromptOptimization";
 import type { Asset, CanvasNode, ProjectCanvasSnapshot } from "./types";
-import { voiceApi, voiceJobDetail, voiceScope } from "./voice";
+import { activeVoiceProvider, voiceApi, voiceJobDetail, voiceScope } from "./voice";
 import { defaultVoiceSample, voiceCardClip, voiceCardPreviewKey, type VoiceCardRequest } from "./voiceCard";
 import { voiceSpeechText } from "./voicePromptOptimization";
 import { DEFAULT_VIDEO_OPTIONS, resolveVideoOptions, videoInputError } from "./videoGeneration";
@@ -61,6 +61,8 @@ export async function executeVoiceCard(host: WorkflowCardExecution, runId: strin
   values?: Inputs, sourceVideoId?: string) {
   const run = host.run(runId);
   const voice = node.voice ?? {};
+  const provider = activeVoiceProvider(voice.provider);
+  activeVoiceProvider(run.steps[node.id].voiceRequest?.provider);
   const origin = host.desktop.getState();
   const scope = voiceScope(origin);
   let scopeChanged = false;
@@ -76,7 +78,7 @@ export async function executeVoiceCard(host: WorkflowCardExecution, runId: strin
     const key = crypto.randomUUID();
     let text = voiceSpeechText(node, values?.text);
     let preview: Parameters<typeof voiceApi.start>[3];
-    request = { key };
+    request = { key, provider };
     if (!voice.id) {
       if (run.order.length !== 1 && !node.inputs.image?.[0]?.videoAudio) {
         throw new Error("请先为角色声音卡片选择声音");
@@ -127,7 +129,7 @@ export async function executeVoiceCard(host: WorkflowCardExecution, runId: strin
     if (!await current()) return;
     if (submission) {
       let jobId: string;
-      try { jobId = await voiceApi.start(host.projectId, submission.text, voice.id ?? null, submission.preview, requestKey, voice.seed, voice.language); }
+      try { jobId = await voiceApi.start(host.projectId, submission.text, voice.id ?? null, submission.preview, requestKey, voice.seed, voice.language, provider); }
       catch (error) {
         if (!inScope()) { await current(); return; }
         let original: Awaited<ReturnType<typeof voiceApi.job>>;
@@ -149,6 +151,7 @@ export async function executeVoiceCard(host: WorkflowCardExecution, runId: strin
       request = { ...request, jobId };
       await host.step(runId, node.id, { voiceRequest: request });
     }
+    let receiptPendingSince = 0;
     let retrySave = recovering;
     let detail = "";
     while (await current()) {
@@ -162,6 +165,7 @@ export async function executeVoiceCard(host: WorkflowCardExecution, runId: strin
       if (!await current()) return;
       if (!result) { await pause("尚未找到原配音任务，可继续查询"); return; }
       const { job, asset } = result;
+      if (job.project !== host.projectId || (request.jobId && job.id !== request.jobId) || (job.request_key && job.request_key !== requestKey)) throw new Error("配音回执与当前作业不匹配");
       if (!request.jobId) {
         request = { ...request, jobId: job.id };
         await host.step(runId, node.id, { voiceRequest: request });
@@ -174,7 +178,17 @@ export async function executeVoiceCard(host: WorkflowCardExecution, runId: strin
       }
       request = { ...request, hasDiagnostic: job.has_diagnostic, warning: job.warning ?? undefined };
       if (job.status === "succeeded") {
-        if (!asset) throw new Error("配音素材已移除");
+        if (!asset) {
+          receiptPendingSince ||= Date.now();
+          if (Date.now() - receiptPendingSince >= 12000) { await pause("配音原件尚未可用，可继续取回", {voiceJobActive:false}); return; }
+          await waitForChange(observedRevision);
+          continue;
+        }
+        if (asset.id !== job.asset_id) throw new Error("配音回执与当前作业不匹配");
+        const receipt = result.receipt ?? { provider:activeVoiceProvider(job.provider), projectId:job.project, jobId:job.id, requestKey:job.request_key ?? null, assetId:asset.id };
+        if (receipt.provider !== provider || receipt.projectId !== host.projectId || receipt.jobId !== job.id || receipt.assetId !== asset.id
+          || (receipt.requestKey !== null && receipt.requestKey !== requestKey)) throw new Error("配音回执与当前作业不匹配");
+        request = { ...request, provider, receipt };
         if (!request.previewKey) {
           try { await host.deliverMediaAsset(host.run(runId), node, asset, () => halted() || !inScope(), `workflow-voice:${job.id}`); }
           catch (error) {

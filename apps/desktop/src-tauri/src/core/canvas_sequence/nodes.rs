@@ -13,8 +13,17 @@ use crate::{
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Copy, Clone, Serialize, Deserialize)]
+pub(super) enum DurationField { ComfyOptions, SeedanceOptions, HyperFramesTarget }
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) enum NodeEdit {
+    WorkflowDuration {
+        node: String,
+        field: DurationField,
+        before: Option<serde_json::Value>,
+        after: Option<serde_json::Value>,
+    },
     WorkflowDraft {
         card: serde_json::Value,
         added: bool,
@@ -37,6 +46,9 @@ pub(super) enum NodeEdit {
 impl NodeEdit {
     pub fn inverse(&self) -> Self {
         match self {
+            Self::WorkflowDuration {node,field,before,after} => Self::WorkflowDuration {
+                node:node.clone(),field:*field,before:after.clone(),after:before.clone(),
+            },
             Self::WorkflowDraft { card, added } => Self::WorkflowDraft {
                 card: card.clone(),
                 added: !*added,
@@ -68,6 +80,21 @@ impl NodeEdit {
     pub fn apply(&self, tx: &Transaction<'_>, project: &str) -> AppResult<()> {
         let now = chrono::Utc::now().timestamp();
         match self {
+            Self::WorkflowDuration {node,field,before,after} => {
+                use crate::core::local_chat_cards::{save_workflow,workflow};
+                let (revision,mut flow)=workflow(tx,project)?;
+                let card=flow["nodes"].as_array_mut().and_then(|nodes|nodes.iter_mut().find(|n|n["id"]==*node)).ok_or_else(conflict)?;
+                let (owner,field) = match field {
+                    DurationField::ComfyOptions => (card, "comfyVideo"),
+                    DurationField::SeedanceOptions => (&mut card["generation"], "videoOptions"),
+                    DurationField::HyperFramesTarget => (card, "targetDurationMs"),
+                };
+                let map=owner.as_object_mut().ok_or_else(conflict)?;
+                if map.get(field)!=before.as_ref() {return Err(conflict());}
+                if let Some(value)=after {map.insert(field.into(),value.clone());} else {map.remove(field);}
+                save_workflow(tx,project,revision,&flow)?;
+                crate::commands::canvas_workflow::sync_workflow_runs_tx(tx,project,revision+1,&flow)?;
+            }
             Self::WorkflowDraft { card, added } => {
                 use crate::core::local_chat_cards::{contains_id, save_workflow, workflow};
                 let (revision, mut flow) = workflow(tx, project)?;

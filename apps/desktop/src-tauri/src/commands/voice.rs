@@ -54,6 +54,7 @@ pub struct Voice { pub id: String, pub name: String, pub asset_id: String, pub r
     #[serde(default)] pub duration: Option<f64> }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Job {
+    #[serde(default)] pub provider: VoiceProvider,
     pub id: String, pub project: String, pub text: String, pub description: String,
     pub voice_id: Option<String>, pub reference: Option<String>, pub transcript: Option<String>,
     pub config: Config, pub status: String, pub message: String, pub asset_id: Option<String>,
@@ -81,8 +82,38 @@ pub struct Snapshot {
     has_history: bool,
 }
 
+#[derive(Debug,Default,Copy,Clone,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum VoiceProvider { #[default] Voxcpm2, DoubaoTts }
+
+impl VoiceProvider {
+    fn ensure_enabled(self) -> AppResult<()> {
+        match self {Self::Voxcpm2=>Ok(()),Self::DoubaoTts=>Err(error("此语音服务尚未开放"))}
+    }
+}
+
 #[derive(Serialize)]
-pub struct JobResult { job: Job, asset: Option<Asset> }
+#[serde(rename_all="camelCase")]
+pub struct VoiceOutputReceipt {
+    provider: VoiceProvider, project_id: String, job_id:String, request_key:Option<String>,asset_id:String,duration_ms:i64,
+    #[serde(skip_serializing_if="Option::is_none")]
+    utterances:Option<Vec<VoiceUtterance>>,
+}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct VoiceUtterance { text:String,start_ms:i64,end_ms:i64, #[serde(skip_serializing_if="Option::is_none")] words:Option<Vec<VoiceWord>> }
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct VoiceWord {text:String,start_ms:i64,end_ms:i64}
+impl VoiceOutputReceipt {
+    fn from_result(job:&Job,asset:Option<&Asset>)->Option<Self> {
+        let a=asset.filter(|a|job.status=="succeeded" && Some(&a.id)==job.asset_id.as_ref())?;
+        Some(Self{provider:job.provider,project_id:job.project.clone(),job_id:job.id.clone(),request_key:job.request_key.clone(),
+            asset_id:a.id.clone(),duration_ms:(a.duration?*1000.).round() as i64,utterances:None})
+    }
+}
+#[derive(Serialize)]
+pub struct JobResult { job: Job, asset: Option<Asset>, receipt:Option<VoiceOutputReceipt> }
 fn records<T: serde::de::DeserializeOwned>(dir: &Path) -> AppResult<Vec<T>> {
     if !dir.exists() { return Ok(vec![]); }
     let mut values = vec![];
@@ -237,8 +268,10 @@ pub async fn voice_job(
         let job = record_view(&base, &id)?;
         if job.project != project { return Ok(None); }
         let asset = job.asset_id.as_ref().map(|id| db.get_asset(id)).transpose()?.flatten();
+        job.provider.ensure_enabled()?;
         if let Some(asset) = &asset { allow_asset(&app, asset); }
-        Ok(Some(JobResult { job, asset }))
+        let receipt=VoiceOutputReceipt::from_result(&job,asset.as_ref());
+        Ok(Some(JobResult { job, asset, receipt }))
     }).await
 }
 #[tauri::command]
@@ -330,6 +363,7 @@ fn voice_asset_title(text: &str) -> String {
 }
 
 fn publish(db: &Database, paths: &LibraryPaths, job: &mut Job) -> AppResult<Asset> {
+    job.provider.ensure_enabled()?;
     // Recover a committed import even if the process stopped before writing its JSON receipt.
     let key = format!("voice:{}", job.id);
     let previous: Option<String> = lock(&db.conn).query_row("SELECT asset_id FROM analyses WHERE id=?1", [&key], |r| r.get(0)).optional()?;
@@ -389,8 +423,9 @@ pub async fn voice_start(
     app: AppHandle, db: State<'_, Arc<Database>>, paths: State<'_, Arc<LibraryPaths>>,
     auth: State<'_, AuthClient>, entitlement: State<'_, EntitlementService>, project: String,
     text: String, description: Option<String>, voice_id: Option<String>, preview: Option<Preview>,
-    request_key: Option<String>, seed: Option<u32>, language: Option<String>,
+    request_key: Option<String>, seed: Option<u32>, language: Option<String>, provider:Option<VoiceProvider>,
 ) -> AppResult<String> {
+    provider.unwrap_or_default().ensure_enabled()?;
     access(&auth, &entitlement).await?;
     let base = root(&paths);
     let db = db.inner().clone(); let paths = paths.inner().clone();
@@ -439,7 +474,7 @@ fn reserve_job(
         return Err(error("角色参考录音缺失，请重新导入并保存角色"));
     }
     let job = Job {
-        id: ulid::Ulid::new().to_string(), project, text, description: String::new(), voice_id,
+        provider:VoiceProvider::default(), id: ulid::Ulid::new().to_string(), project, text, description: String::new(), voice_id,
         reference: voice.as_ref().map(|voice| voice.reference.clone()),
         transcript: voice.as_ref().map(|voice| voice.transcript.clone()),
         voice_name: voice.as_ref().map(|voice| voice.name.clone()).unwrap_or_else(|| "录音克隆试听".into()),
@@ -644,6 +679,21 @@ mod tests {
     }
 
     #[test]
+    fn provider_defaults_to_local_and_disabled_jobs_never_create_runtime_files() {
+        let mut legacy=serde_json::to_value(job()).unwrap();
+        legacy.as_object_mut().unwrap().remove("provider");
+        let restored:Job=serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(restored.provider,VoiceProvider::Voxcpm2);
+        legacy["provider"]=serde_json::json!("doubao_tts");
+        let closed:Job=serde_json::from_value(legacy.clone()).unwrap();
+        let temp=tempfile::tempdir().unwrap();
+        assert!(closed.provider.ensure_enabled().is_err());
+        assert!(worker::run(temp.path(),&closed,&AtomicBool::new(false),|_|{}).unwrap_err().to_string().contains("尚未开放"));
+        assert!(temp.path().read_dir().unwrap().next().is_none());
+        legacy["provider"]=serde_json::json!("other");
+        assert!(serde_json::from_value::<Job>(legacy).is_err());
+    }
+    #[test]
     fn only_reference_based_generation_is_accepted() {
         assert!(validate_clone_request("", Some("voice"), None).is_ok());
         assert!(validate_clone_request("", None, None).is_err());
@@ -656,7 +706,7 @@ mod tests {
         assert!(worker::run(dir.path(), &job(), &AtomicBool::new(false), |_| {}).unwrap_err().to_string().contains("参考录音"));
         assert!(!dir.path().join("runs").exists());
     }
-    pub(super) fn job() -> Job { Job { id: ulid::Ulid::new().to_string(), project: "p".into(), text: "测试声音".into(),
+    pub(super) fn job() -> Job { Job { provider:VoiceProvider::default(), id: ulid::Ulid::new().to_string(), project: "p".into(), text: "测试声音".into(),
         description: String::new(), voice_id: None, reference: None, transcript: None, config: Config::default(),
         status: "running".into(), message: String::new(), asset_id: None,
         purpose: String::new(), draft_key: String::new(), request_key: None, voice_name: String::new(), recoverable: false,
@@ -722,7 +772,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap(); let paths = LibraryPaths::init(dir.path().into()).unwrap();
         let db = Database::open_in_memory().unwrap(); db.migrate().unwrap();
         db.create_project("p", "voice", "blank:p", "blank:p", "blank").unwrap();
+        use serde_json::json;
+        db.lock_conn().unwrap().execute_batch(r#"INSERT INTO project_canvases(project_id,created_at,updated_at) VALUES('p',1,1);
+            INSERT INTO assets(id,name,ext,duration) VALUES('shot','shot','mp4',10);
+            INSERT INTO canvas_nodes(id,project_id,kind,asset_id,role,payload_json,x,y,width,height,created_at,updated_at)
+            VALUES('shot','p','asset','shot','reference','{"schema_version":1,"snapshot":{"name":"shot"}}',0,0,160,90,1,1);"#).unwrap();
+        let mut flow=json!({"schema_version":1,"nodes":[{"id":"speaker","kind":"voice","action":"describe","x":0,"y":0,"prompt":"第一版","provider":"codex","trigger":false,"inputs":{},"outputs":{},"outputPorts":[]}],"runs":[]});
+        db.workflow_save("p",0,flow.clone()).unwrap();
+        let seq=db.sequence_mutate(&serde_json::from_value(json!({"projectId":"p","op":{"type":"create_sequence","nodeIds":["shot"]}})).unwrap()).unwrap();
+        let bound=db.sequence_mutate(&serde_json::from_value(json!({"projectId":"p","sequenceId":seq.sequence_id,"expectedRevision":seq.revision,"op":{"type":"attach_voice_clip","voiceNodeId":"speaker","startMs":0}})).unwrap()).unwrap().snapshot.unwrap();
+        assert_eq!(bound.voice_clips[0].state,"pending");
         let mut request = job(); request.text = "欢迎回来，我们可以开始今天的创作了。".into();
+        request.purpose="speech".into(); request.request_key=Some("first".into());
         request.config = Config { python: std::env::var("VOICE_TEST_PYTHON").unwrap(), model: std::env::var("VOICE_TEST_MODEL").unwrap() };
         request.reference = std::env::var("VOICE_TEST_REFERENCE").ok();
         validate_config(&request.config).unwrap();
@@ -742,6 +803,7 @@ mod tests {
         let started = std::time::Instant::now();
         let mut next = request.clone();
         next.id = ulid::Ulid::new().to_string();
+        next.text="第二个镜头已经接上。".into(); next.request_key=Some("second".into());
         let stage = worker::run(&base, &next, &AtomicBool::new(false), |stage| stages.push(stage.stage.clone())).unwrap();
         assert_eq!(stage.stage, "succeeded", "{stage:?}");
         let warm = started.elapsed();
@@ -750,8 +812,28 @@ mod tests {
         eprintln!("VoxCPM2 cold={cold:?}; warm={warm:?}; worker_pid={initial_worker}");
         worker::expire_worker();
         assert_eq!(worker::worker_pid(), None);
-        let asset = publish(&db, &paths, &mut request).unwrap();
-        assert!(Path::new(asset.store_path.as_deref().unwrap()).is_file()); assert!(asset.duration.unwrap() > 0.0);
+        let mut first_duration=0;
+        let mut first_asset=String::new();
+        for (n,job) in [&mut request,&mut next].into_iter().enumerate() {
+            let asset=publish(&db,&paths,job).unwrap();
+            job.status="succeeded".into();
+            let receipt=VoiceOutputReceipt::from_result(job,Some(&asset)).unwrap();
+            assert!(Path::new(asset.store_path.as_deref().unwrap()).is_file());
+            assert!(receipt.duration_ms>0 && receipt.utterances.is_none());
+            flow["nodes"][0]["outputs"]=json!({"image":{"type":"image","assetIds":[asset.id]}});
+            flow["runs"]=json!([{"id":job.id,"startId":"speaker","threadId":"thread","order":["speaker"],"status":"done","steps":{"speaker":{"status":"done","voiceRequest":{"jobId":job.id,"key":job.request_key,"assetId":asset.id}}}}]);
+            db.workflow_save("p",n as i64+1,flow.clone()).unwrap();
+            let snap=db.sequence_get("p",&seq.sequence_id).unwrap();
+            let linked=&snap.voice_clips[0];
+            assert_eq!(linked.state,"ready"); assert_eq!(linked.id,bound.voice_clips[0].id);
+            assert_eq!(linked.asset_id.as_deref(),Some(asset.id.as_str()));
+            assert_eq!(linked.out_ms,receipt.duration_ms);
+            assert_eq!(snap.revision,bound.revision+n as i64+1);
+            eprintln!("generation {}: job={}, asset={}, duration_ms={}, sequence_revision={}",n+1,receipt.job_id,asset.id,receipt.duration_ms,snap.revision);
+            if n==0 {first_duration=receipt.duration_ms;first_asset=asset.id;} else {
+                assert_ne!(first_asset,asset.id); assert_ne!(first_duration,receipt.duration_ms);
+            }
+        }
         let cancel = AtomicBool::new(true); let mut cancelled = job(); cancelled.config = request.config;
         assert!(worker::run(&base, &cancelled, &cancel, |_| {}).unwrap_err().to_string().contains("取消"));
     }

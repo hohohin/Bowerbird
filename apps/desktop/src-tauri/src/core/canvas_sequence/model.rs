@@ -134,6 +134,33 @@ pub struct Slot {
     pub takes: Vec<Take>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Bgm {
+    pub asset_id: String,
+    #[serde(default = "one")]
+    pub volume: f64,
+    #[serde(default)]
+    pub fade_in_ms: i64,
+    #[serde(default)]
+    pub fade_out_ms: i64,
+    #[serde(default)]
+    pub offset_ms: i64,
+    #[serde(default, rename = "loop")]
+    pub looping: bool,
+}
+
+impl Bgm {
+    pub(crate) fn validate(&self, source_ms: i64) -> AppResult<()> {
+        if !(0.0..=2.).contains(&self.volume)
+            || self.fade_in_ms < 0 || self.fade_out_ms < 0
+            || self.offset_ms < 0 || self.offset_ms >= source_ms {
+            return Err(invalid("背景音乐的音量、起播位置或淡变时长无效"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Document {
     pub id: String,
@@ -143,6 +170,10 @@ pub(super) struct Document {
     pub aspect_ratio: String,
     pub fps_num: i64,
     pub fps_den: i64,
+    #[serde(default)]
+    pub bgm: Option<Bgm>,
+    #[serde(default)]
+    pub voice_clips: Vec<super::voice_track::VoiceClip>,
     pub slots: Vec<Slot>,
     pub deleted: bool,
 }
@@ -181,6 +212,10 @@ pub struct SequenceSnapshot {
     pub fps_num: i64,
     pub fps_den: i64,
     pub duration_ms: i64,
+    #[serde(default)]
+    pub bgm: Option<Bgm>,
+    #[serde(default)]
+    pub voice_clips: Vec<super::voice_track::SnapshotVoiceClip>,
     pub slots: Vec<SnapshotSlot>,
     pub latest_export: Option<serde_json::Value>,
     #[serde(default)]
@@ -249,6 +284,17 @@ pub enum EditOp {
         target_node_id: Option<String>,
         take_id: Option<String>,
     },
+    AttachVoiceClip {
+        voice_node_id: Option<String>,
+        asset_id: Option<String>,
+        linked_slot_id: Option<String>,
+        start_ms: i64,
+    },
+    UpdateVoiceClip { voice_clip_id: String, patch: super::voice_track::VoiceClipPatch },
+    RemoveVoiceClip { voice_clip_id: String },
+    AlignSlotToVoice { voice_clip_id: String },
+    SetBgm { bgm: Bgm },
+    ClearBgm,
     SetTransition {
         slot_id: String,
         transition: Transition,

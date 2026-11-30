@@ -6,14 +6,16 @@ mod nodes;
 mod source;
 mod storage;
 mod workflow;
+mod voice_track;
 pub(crate) use lifecycle::{detach_node_tx, restore_node_tx};
+pub(crate) use storage::bgm_source;
 pub(crate) use source::{prepare_legacy_source, save_legacy_source};
 #[cfg(test)]
 mod tests;
 use crate::{db::Database, error::AppResult};
 use model::{conflict, invalid, Document};
 pub use model::{
-    EditOp, MutateRequest, MutationResult, SequenceSnapshot, Slot, SlotInput, SlotKind,
+    Bgm, EditOp, MutateRequest, MutationResult, SequenceSnapshot, Slot, SlotInput, SlotKind,
     SnapshotSlot, Take, Transition, VideoClip,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -113,7 +115,9 @@ pub fn mutate_tx(tx: &Transaction<'_>, request: &MutateRequest) -> AppResult<Mut
                 aspect_ratio: aspect.into(),
                 fps_num: 30,
                 fps_den: 1,
+                bgm: None,
                 slots: vec![],
+                voice_clips: vec![],
                 deleted: true,
             },
         )
@@ -196,12 +200,39 @@ pub fn mutate_tx(tx: &Transaction<'_>, request: &MutateRequest) -> AppResult<Mut
             return Err(conflict());
         }
         let mut right = current.clone();
+        right.bgm = None;
+        right.voice_clips.clear();
+        let sequence = storage::view(tx, &current, revision)?;
+        let split_time = sequence.slots[left + 1].start_ms;
         right.id = id();
         right.title = format!("{} · 2", current.title);
         right.slots.clear();
         right.deleted = true;
         let absent = right.clone();
         right.slots = current.slots.split_off(left + 1);
+        for (mut v, source) in std::mem::take(&mut current.voice_clips).into_iter().zip(sequence.voice_clips) {
+            let on_right = match &v.linked_slot_id {
+                Some(slot) => right.slots.iter().any(|s| &s.id == slot),
+                None => v.start_ms >= split_time,
+            };
+            if on_right {
+                v.start_ms = (v.start_ms - split_time).max(0);
+                right.voice_clips.push(v);
+            } else {
+                if v.linked_slot_id.is_none() && v.start_ms < split_time {
+                    let cut = source.in_ms.saturating_add(split_time - v.start_ms);
+                    if source.out_ms > cut {
+                        let mut tail = v.clone();
+                        tail.id = id();
+                        tail.start_ms = 0;
+                        tail.in_ms = cut;
+                        v.out_ms = Some(cut);
+                        right.voice_clips.push(tail);
+                    }
+                }
+                current.voice_clips.push(v);
+            }
+        }
         current.slots[left].transition = Transition::Cut;
         current.deleted = current.slots.len() < 2;
         right.deleted = right.slots.len() < 2;
@@ -232,6 +263,11 @@ pub fn mutate_tx(tx: &Transaction<'_>, request: &MutateRequest) -> AppResult<Mut
             "DELETE FROM canvas_video_sequence_slots WHERE sequence_id=?1",
             [&other.id],
         )?;
+        let left_duration = storage::view(tx, &current, revision)?.duration_ms;
+        for mut voice in other.voice_clips.drain(..) {
+            voice.start_ms = voice.start_ms.checked_add(left_duration).ok_or_else(|| invalid("旁白位置超出范围"))?;
+            current.voice_clips.push(voice);
+        }
         current.slots.append(&mut other.slots);
         current.deleted = false;
         other.deleted = true;
@@ -314,10 +350,12 @@ pub fn mutate_tx(tx: &Transaction<'_>, request: &MutateRequest) -> AppResult<Mut
 }
 impl Database {
     pub fn sequence_get(&self, project: &str, id: &str) -> AppResult<SequenceSnapshot> {
-        self.with_canvas_reader(|conn| {
+        let mut snapshot=self.with_canvas_reader(|conn| {
             let tx = conn.transaction()?;
             snapshot_tx(&tx, project, id)
-        })
+        })?;
+        voice_track::check_originals(self,std::slice::from_mut(&mut snapshot))?;
+        Ok(snapshot)
     }
     pub fn sequence_list(&self, project: &str) -> AppResult<Vec<SequenceSnapshot>> {
         self.sequence_list_with_loose(project, false)
@@ -327,20 +365,29 @@ impl Database {
         project: &str,
         include_loose: bool,
     ) -> AppResult<Vec<SequenceSnapshot>> {
-        self.with_canvas_reader(|conn|{
+        let mut snapshots:Vec<SequenceSnapshot>=self.with_canvas_reader(|conn|{
             let tx=conn.transaction()?;
             let mut stmt=tx.prepare("SELECT id FROM canvas_video_sequences WHERE project_id=?1 AND (deleted=0 OR (?2 AND EXISTS(SELECT 1 FROM canvas_video_sequence_slots s WHERE s.sequence_id=canvas_video_sequences.id))) ORDER BY updated_at DESC,id")?;
             let ids=stmt.query_map(params![project,include_loose],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             ids.iter().map(|id| { let (rev,doc)=storage::load(&tx,project,id)?; storage::view(&tx,&doc,rev) }).collect()
-        })
+        })?;
+        voice_track::check_originals(self,&mut snapshots)?;
+        Ok(snapshots)
     }
     pub fn sequence_mutate(&self, request: &MutateRequest) -> AppResult<MutationResult> {
         let probes = source::prepare_durations(self, request)?;
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         source::save_durations(&tx, probes)?;
-        let result = mutate_tx(&tx, request)?;
+        let mut result = mutate_tx(&tx, request)?;
         tx.commit()?;
+        drop(conn);
+        if let Some(snapshot) = &mut result.snapshot {
+            // The gesture has committed. A subsequent read failure must not turn its receipt into an error.
+            if let Err(error) = voice_track::check_originals(self, std::slice::from_mut(snapshot)) {
+                tracing::warn!("checking narration originals after a sequence edit: {error}");
+            }
+        }
         Ok(result)
     }
 }

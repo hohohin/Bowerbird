@@ -2,9 +2,24 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Asset } from "./types";
 
+export type VoiceProvider = "voxcpm2" | "doubao_tts";
+export function activeVoiceProvider(provider: VoiceProvider | undefined): "voxcpm2" {
+  if (provider !== undefined && provider !== "voxcpm2") throw new Error("当前语音引擎尚未开放");
+  return "voxcpm2";
+}
+export interface VoiceOutputReceipt {
+  provider: VoiceProvider;
+  projectId: string;
+  jobId: string;
+  requestKey: string | null;
+  assetId: string;
+  durationMs?: number;
+  utterances?: {text: string; startMs: number; endMs: number; words?: {text: string; startMs: number; endMs: number}[]}[];
+}
+
 export interface VoiceConfig { python: string; model: string }
 export interface VoiceProfile { id: string; name: string; asset_id: string; reference: string; transcript: string; duration?: number }
-export interface VoiceJob { id: string; project: string; text: string; description: string; voice_id: string | null;
+export interface VoiceJob { provider?: VoiceProvider; id: string; project: string; text: string; description: string; voice_id: string | null;
   status: "running" | "succeeded" | "cancelled" | "failed" | "interrupted"; message: string; asset_id: string | null;
   recoverable?: boolean; voice_name?: string; purpose?: string; request_key?: string | null; draft_key?: string;
   stage?: string | null; progress?: number | null; error_code?: string | null; has_diagnostic?: boolean;
@@ -35,13 +50,13 @@ export function voiceJobDetail(job: VoiceJob) {
 
 export const voiceApi = {
   snapshot: (project: string, options?: { before?: string; historyLimit?: number }) => invoke<VoiceSnapshot>("voice_snapshot", { project, ...options }),
-  job: (project: string, lookup: VoiceJobLookup) => invoke<{ job: VoiceJob; asset: Asset | null } | null>("voice_job", { project, ...lookup }),
+  job: (project: string, lookup: VoiceJobLookup) => invoke<{ job: VoiceJob; asset: Asset | null; receipt?: VoiceOutputReceipt | null } | null>("voice_job", { project, ...lookup }),
   onJobUpdated: (updated: (job: VoiceJobUpdate) => void) => listen<VoiceJobUpdate>("voice://job-updated", event => updated(event.payload)),
   diagnostic: (project: string, id: string) => invoke<void>("voice_diagnostic", { project, id }),
   configure: (config: VoiceConfig) => invoke<void>("voice_configure", { config }),
   save: (name: string, assetId: string, transcript: string, start: number, end: number) => invoke<VoiceProfile>("voice_save", { name, assetId, transcript, start, end }),
-  start: (project: string, text: string, voiceId: string | null, preview?: { assetId: string; start?: number; end?: number; transcript?: string; draftKey: string }, requestKey?: string, seed?: number, language?: string) =>
-    invoke<string>("voice_start", { project, text, voiceId, requestKey: requestKey ?? null, preview: preview ?? null, seed: seed ?? null, language: language || null }),
+  start: (project: string, text: string, voiceId: string | null, preview?: { assetId: string; start?: number; end?: number; transcript?: string; draftKey: string }, requestKey?: string, seed?: number, language?: string, provider?: VoiceProvider) =>
+    invoke<string>("voice_start", { provider: activeVoiceProvider(provider), project, text, voiceId, requestKey: requestKey ?? null, preview: preview ?? null, seed: seed ?? null, language: language || null }),
   cancel: (id: string) => invoke<void>("voice_cancel", { id }),
   recover: (id: string) => invoke<void>("voice_recover", { id }),
   rename: (id: string, name: string) => invoke<void>("voice_manage", { id, name }),

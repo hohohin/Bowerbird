@@ -44,6 +44,7 @@ type VoiceCardProps = {
 };
 export function VoiceCard(props: VoiceCardProps) {
   const scope = useStore(voiceScope);
+  if (props.node.voice?.provider !== undefined && props.node.voice.provider !== "voxcpm2") return <section className="voice-card"><small>当前语音引擎尚未开放</small></section>;
   return <VoiceCardView key={JSON.stringify([scope, props.projectId])} {...props} scope={scope} />;
 }
 

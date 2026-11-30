@@ -1,4 +1,4 @@
-import { AlignHorizontalJustifyStart, Images, LayoutDashboard } from "lucide-react";
+import { AlignHorizontalJustifyStart, Images, Film, LayoutDashboard } from "lucide-react";
 import { CANVAS_ALIGN_NODES_EVENT, type CanvasAlignMode, type CanvasAlignNodesEventDetail } from "../lib/canvasAlignment";
 import { CANVAS_ARRANGE_NODES_EVENT, type CanvasArrangeNodesEventDetail } from "../lib/creativeCanvas";
 import { CanvasLayerMenuItem } from "./CanvasLayerMenuItem";
@@ -11,9 +11,10 @@ const alignmentItems: readonly (readonly [CanvasAlignMode, string])[] = [
 ];
 
 export function CanvasSelectionMenuItems({
-  projectId, nodeIds, canAdjustLayer = true, images, onClose, disabled, className,
+  projectId, nodeIds, canAdjustLayer = true, images, onSequence, onClose, disabled, className,
 }: CanvasArrangeNodesEventDetail & {
   canAdjustLayer?: boolean;
+  onSequence?: () => void;
   images?: { count: number; run: () => void };
   onClose: () => void;
   disabled?: boolean;
@@ -32,6 +33,10 @@ export function CanvasSelectionMenuItems({
           onClose();
         }}>{label}</button>)}
     </ContextSubmenu>}
+    {onSequence && <button role="menuitem" className={className} disabled={disabled} onClick={() => {
+      onSequence();
+      onClose();
+    }}><Film size={13} />按位置串成播放线</button>}
     {images && images.count > 0 && <button role="menuitem" className={className} disabled={disabled} onClick={() => {
       onClose();
       images.run();

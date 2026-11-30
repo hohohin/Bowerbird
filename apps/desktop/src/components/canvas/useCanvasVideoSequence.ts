@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { voiceApi } from "../../lib/voice";
 import { listen } from "@tauri-apps/api/event";
 import { listCanvasSequences, mutateCanvasSequence, type CanvasVideoSequenceSnapshot as Sequence, type SequenceEditOp, type SequenceMutation, type SequenceSlotInput } from "../../lib/canvasVideoSequence";
 import type { CanvasUndoEntry, ConsumeCanvasHistory } from "./useCanvasUndo";
@@ -95,7 +96,10 @@ export function useCanvasVideoSequence(options: Options) {
         const stops = [
             listen<{projectId:string}>("canvas-sequence://updated", e => changed(e.payload.projectId)),
             listen<{projectId:string}>("local-chat://cards-changed", e => changed(e.payload.projectId)),
-            listen<string>("project-canvas://nodes-changed", e => changed(e.payload))
+            listen<string>("project-canvas://nodes-changed", e => changed(e.payload)),
+            voiceApi.onJobUpdated(job => {
+                if (job.status === "succeeded" && job.purpose !== "preview" && cache.current.some(row => row.voiceClips?.some(clip => clip.voiceNodeId))) changed(job.project);
+            })
         ];
         const open = (e: Event) => {
             const req = (e as CustomEvent<OpenRequest>).detail;
@@ -135,6 +139,18 @@ export function useCanvasVideoSequence(options: Options) {
             await refresh(project).catch(latest.current.onError);
         }
         return result;
+    }
+    function createFromCards(cards: SequenceSlotInput[]) {
+        const project = latest.current.projectId;
+        if (!project || cards.length < 2) return;
+        cancel();
+        void schedule(async () => {
+            const op: SequenceEditOp = cards.every(card => card.slotKind === "clip")
+                ? { type: "create_sequence", nodeIds: cards.map(card => card.primaryNodeId) }
+                : { type: "create_sequence", slots: cards };
+            const { snapshot } = await commit(project, null, null, op);
+            if (snapshot && current(project)) select(snapshot, snapshot.slots[0]?.id ?? null, false);
+        }).catch(latest.current.onError);
     }
     function clickCard(card: SequenceSlotInput) {
         const project = latest.current.projectId;
@@ -226,7 +242,8 @@ export function useCanvasVideoSequence(options: Options) {
                 latest.current.focusCard(s.primaryNodeId, true);
         }
     }
-    return { refresh, all, active, selectedSlotId, playingSlot, follow, setFollow, playRequest, draftId, cancel, clickCard, edit, history, playback,
+    return { refresh, all, active, selectedSlotId, playingSlot, follow, setFollow, playRequest, draftId, cancel, createFromCards, clickCard, edit, history, playback,
+        focusSource: (nodeId: string) => latest.current.focusCard(nodeId, true),
         open: (seq: Sequence, slot?: string) => select(seq, slot ?? null, false), choose: (id: string) => { setPlayRequest(0); setChosen(id); setSelected(null); },
         close: () => { setPlayRequest(0); setChosen(null); setSelected(null); setPlaying(null); },
         select: (id: string, focus: boolean) => { if (active)

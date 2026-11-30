@@ -143,6 +143,16 @@ export function CanvasPlaylineLayer(props: Props) {
               <text x={item.x + item.w / 2} y={4} textAnchor="middle">{item.label}</text></g>)}
         </g></g>;
         }))}
+    {props.sequences.find(seq => seq.id === props.selectedId)?.slots.map((slot, index) => {
+        const box = rect(slot.primaryNodeId);
+        if (!box) return null;
+        const label = `#${String(index + 1).padStart(2, "0")} · ${(slot.effectiveMs / 1000).toFixed(1)}s`;
+        const width = 12 + label.length * 7;
+        return <g key={slot.id} data-playline-badge={slot.primaryNodeId} transform={`translate(${box.x},${box.y - 18})`} aria-label={label}>
+          <rect width={width} height="18" fill="var(--cs-surface,#242627)" stroke="var(--cs-rule,#89939c)"/>
+          <text x="6" y="12.5" fill="var(--cs-ink,#eee)" fontSize="11">{label}</text>
+        </g>;
+    })}
     {draft && point && <path data-playline-draft="" className="canvas-sequence-wire" strokeDasharray="6 5" d={geometry(draft, point).d}/>}
   </svg>;
 }

@@ -14,6 +14,7 @@ pub async fn audio_waveform(
     db: State<'_, Arc<Database>>,
     asset_id: String,
     expected_version: Option<String>,
+    sequence_version: Option<String>,
 ) -> Result<audio::AudioWaveform, AppError> {
     static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let permit = GATE
@@ -22,14 +23,19 @@ pub async fn audio_waveform(
         .map_err(|error| AppError::Other(error.to_string()))?;
     let paths = paths.inner().clone();
     let db = db.inner().clone();
+    let video = sequence_version.is_some();
     let result = tokio::task::spawn_blocking(move || {
-        audio::waveform(&paths, &db, &asset_id, expected_version.as_deref())
+        match sequence_version {
+            Some(version) => audio::sequence_waveform(&paths, &db, &asset_id, &version),
+            None => audio::waveform(&paths, &db, &asset_id, expected_version.as_deref()),
+        }
     })
     .await
     .map_err(|error| AppError::Other(error.to_string()))??;
     drop(permit);
-    app.asset_protocol_scope()
-        .allow_file(&result.source_path)
-        .map_err(|error| AppError::Other(error.to_string()))?;
+    if !video {
+        app.asset_protocol_scope().allow_file(&result.source_path)
+            .map_err(|error| AppError::Other(error.to_string()))?;
+    }
     Ok(result)
 }

@@ -11,7 +11,7 @@ export interface AudioWaveformData {
   displayGain: number;
 }
 type Result = { data: AudioWaveformData; error?: never } | { data?: never; error: unknown };
-type Request = { key: string; assetId: string; expectedVersion?: string };
+type Request = { key: string; assetId: string; expectedVersion?: string; sequenceVersion?: string };
 type Job = { request: Request; started: boolean; listeners: Set<(result: Result) => void> };
 const jobs = new Map<string, Job>();
 const cache = new Map<string, AudioWaveformData>();
@@ -53,10 +53,13 @@ function schedule() {
       const job = [...jobs.values()].find(item => !item.started && item.listeners.size);
       if (!job) break;
       job.started = true; running++;
-      const { key, assetId, expectedVersion } = job.request;
-      void invoke<unknown>("audio_waveform", expectedVersion ? { assetId, expectedVersion } : { assetId })
+      const { key, assetId, expectedVersion, sequenceVersion } = job.request;
+      const args: {assetId: string; expectedVersion?: string; sequenceVersion?: string} = { assetId };
+      if (sequenceVersion) args.sequenceVersion = sequenceVersion;
+      else if (expectedVersion) args.expectedVersion = expectedVersion;
+      void invoke<unknown>("audio_waveform", args)
         .then(value => {
-          const data = parseWaveform(value, expectedVersion);
+          const data = parseWaveform(value, sequenceVersion ?? expectedVersion);
           remember(key, data);
           for (const done of job.listeners) done({ data });
         }).catch(error => { for (const done of job.listeners) done({ error }); })
@@ -87,4 +90,16 @@ export function requestAudioWaveform(request: Request, done: (result: Result) =>
     job.listeners.delete(done);
     if (!job.started && !job.listeners.size && jobs.get(request.key) === job) jobs.delete(request.key);
   };
+}
+
+/** Storyboard clips use a video-take revision; pure audio previews keep their SHA identity. */
+export function requestSequenceWaveform(
+  source: { assetId: string; version: string },
+  done: (data: AudioWaveformData | null) => void,
+) {
+  return requestAudioWaveform({
+    key: JSON.stringify(["sequence-waveform", source.assetId, source.version]),
+    assetId: source.assetId,
+    sequenceVersion: source.version,
+  }, result => done(result.data ?? null));
 }

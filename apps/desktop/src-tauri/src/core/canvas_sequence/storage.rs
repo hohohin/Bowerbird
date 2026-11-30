@@ -5,9 +5,20 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::json;
 
 pub(super) fn load(conn: &Connection, project: &str, id: &str) -> AppResult<(i64, Document)> {
-    let (revision,mut doc)=conn.query_row("SELECT revision,title,section_node_id,aspect_ratio,fps_num,fps_den,deleted FROM canvas_video_sequences WHERE project_id=?1 AND id=?2",params![project,id],|r|Ok((r.get(0)?,Document{
-        id:id.into(),project_id:project.into(),title:r.get(1)?,section_node_id:r.get(2)?,aspect_ratio:r.get(3)?,fps_num:r.get(4)?,fps_den:r.get(5)?,deleted:r.get(6)?,slots:vec![]
-    }))).optional()?.ok_or_else(||invalid("当前项目没有这条播放线"))?;
+    let (revision, mut doc, bgm) = conn.query_row(
+        "SELECT revision,title,section_node_id,aspect_ratio,fps_num,fps_den,deleted,
+            CASE WHEN bgm_asset_id IS NOT NULL THEN json_set(bgm_config_json,'$.assetId',bgm_asset_id) END
+         FROM canvas_video_sequences WHERE project_id=?1 AND id=?2",
+        params![project, id],
+        |row| Ok((row.get(0)?, Document {
+            id: id.into(), project_id: project.into(), title: row.get(1)?,
+            section_node_id: row.get(2)?, aspect_ratio: row.get(3)?,
+            fps_num: row.get(4)?, fps_den: row.get(5)?, deleted: row.get(6)?,
+            slots: Vec::new(), bgm: None, voice_clips: Vec::new(),
+        }, row.get::<_, Option<String>>(7)?)),
+    ).optional()?.ok_or_else(|| invalid("当前项目没有这条播放线"))?;
+    doc.voice_clips = super::voice_track::load(conn, id)?;
+    doc.bgm = bgm.as_deref().map(serde_json::from_str).transpose()?;
     let mut stmt=conn.prepare("SELECT id,slot_kind,source_node_id,active_take_id,planned_duration_ms,transition_json FROM canvas_video_sequence_slots WHERE sequence_id=?1 ORDER BY ordinal")?;
     let mut rows = stmt.query([id])?;
     let mut takes=conn.prepare("SELECT id,node_id,asset_id,source_version,output_key FROM canvas_video_sequence_takes WHERE slot_id=?1 ORDER BY ordinal")?;
@@ -39,9 +50,13 @@ pub(super) fn load(conn: &Connection, project: &str, id: &str) -> AppResult<(i64
 
 pub(super) fn save(tx: &Transaction<'_>, doc: &Document, revision: i64) -> AppResult<()> {
     let now = chrono::Utc::now().timestamp();
-    tx.execute("INSERT INTO canvas_video_sequences(id,project_id,title,section_node_id,aspect_ratio,fps_num,fps_den,revision,deleted,created_at,updated_at,state_key) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11)
-        ON CONFLICT(id) DO UPDATE SET title=excluded.title,section_node_id=excluded.section_node_id,aspect_ratio=excluded.aspect_ratio,revision=excluded.revision,deleted=excluded.deleted,updated_at=excluded.updated_at,state_key=excluded.state_key",
-        params![doc.id,doc.project_id,doc.title,doc.section_node_id,doc.aspect_ratio,doc.fps_num,doc.fps_den,revision,doc.deleted,now,super::id()])?;
+    let bgm_config = doc.bgm.as_ref().map(serde_json::to_string).transpose()?
+        .unwrap_or_else(|| "{}".to_owned());
+    tx.execute("INSERT INTO canvas_video_sequences(id,project_id,title,section_node_id,aspect_ratio,
+        fps_num,fps_den,revision,deleted,created_at,updated_at,state_key,bgm_asset_id,bgm_config_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11,?12,json_remove(?13,'$.assetId'))
+        ON CONFLICT(id) DO UPDATE SET title=excluded.title,section_node_id=excluded.section_node_id,aspect_ratio=excluded.aspect_ratio,revision=excluded.revision,deleted=excluded.deleted,updated_at=excluded.updated_at,state_key=excluded.state_key,bgm_asset_id=excluded.bgm_asset_id,bgm_config_json=excluded.bgm_config_json",
+        params![doc.id,doc.project_id,doc.title,doc.section_node_id,doc.aspect_ratio,doc.fps_num,doc.fps_den,revision,doc.deleted,now,super::id(),
+            doc.bgm.as_ref().map(|b| &b.asset_id),bgm_config])?;
     tx.execute(
         "DELETE FROM canvas_video_sequence_slots WHERE sequence_id=?1",
         [&doc.id],
@@ -52,7 +67,24 @@ pub(super) fn save(tx: &Transaction<'_>, doc: &Document, revision: i64) -> AppRe
             tx.execute("INSERT INTO canvas_video_sequence_takes(id,slot_id,ordinal,node_id,asset_id,source_version,output_key) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![take.id,slot.id,order as i64,take.node_id,take.asset_id,take.source_version,take.output_key])?;
         }
     }
+    super::voice_track::save(tx, doc)?;
     project_canvas::touch_canvas_tx(tx, &doc.project_id, now)
+}
+
+pub(crate) fn bgm_source(conn: &Connection, project: &str, asset: &str) -> AppResult<(String, i64)> {
+    let (ext, duration, version): (Option<String>, Option<f64>, String) = conn.query_row(
+        "SELECT a.ext,a.duration,json_array(a.size,a.file_mtime,coalesce(e.fingerprint,f.sha256))
+         FROM assets a JOIN project_assets p ON p.asset_id=a.id
+         LEFT JOIN external_assets e ON e.asset_id=a.id LEFT JOIN creative_file_fingerprints f ON f.asset_id=a.id
+         WHERE p.project_id=?1 AND a.id=?2 AND NOT EXISTS(SELECT 1 FROM trashed_asset_originals WHERE asset_id=a.id)
+         AND NOT EXISTS(SELECT 1 FROM removed_missing_asset_originals WHERE asset_id=a.id)",
+        params![project,asset], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))
+    ).optional()?.ok_or_else(||invalid("音频必须来自当前项目中的可用素材"))?;
+    if !ext.is_some_and(|ext| crate::media::audio::is_audio(&ext)) {
+        return Err(invalid("请选择音频素材"));
+    }
+    let duration_ms = (duration.unwrap_or_default() * 1000.).round() as i64;
+    Ok((version,duration_ms))
 }
 
 pub(super) fn asset_version(conn: &Connection, id: &str) -> AppResult<(String, i64)> {
@@ -99,7 +131,7 @@ pub(super) fn view(
     let mut slots = vec![];
     let mut time = 0i64;
     let mut incoming = 0i64;
-    let flow = if doc.slots.iter().any(|s| s.slot_kind != SlotKind::Clip) {
+    let flow = if doc.slots.iter().any(|s| s.slot_kind != SlotKind::Clip) || doc.voice_clips.iter().any(|v| v.voice_node_id.is_some()) {
         let raw: Option<String> = conn
             .query_row(
                 "SELECT document_json FROM canvas_workflows WHERE project_id=?1",
@@ -206,6 +238,8 @@ pub(super) fn view(
         fps_num: doc.fps_num,
         fps_den: doc.fps_den,
         duration_ms: time,
+        bgm: doc.bgm.clone(),
+        voice_clips: doc.voice_clips.iter().map(|v| v.snapshot(conn, &doc.project_id, flow.as_ref())).collect::<AppResult<_>>()?,
         slots,
         latest_export,
         loose: doc.deleted,

@@ -25,6 +25,45 @@ fn edit(db: &Database, id: &str, rev: i64, op: Value) -> AppResult<MutationResul
     )?)
 }
 #[test]
+fn bgm_scope_validation_storage_clear_and_undo() {
+    let db = fixture();
+    let seq = create(&db,json!(["a","b"])).sequence_id;
+    db.lock_conn().unwrap().execute_batch("INSERT INTO assets(id,name,ext,duration) VALUES ('song','song','wav',3),('foreign','f','mp3',20);
+        INSERT INTO project_assets(project_id,asset_id,created_at) VALUES ('p','song',1),('other','foreign',1),('p','media',1);").unwrap();
+    let config = json!({"assetId":"song","volume":0.75,"offsetMs":800,"fadeInMs":300,"fadeOutMs":500,"loop":true});
+    for (field, bad) in [("assetId",json!("foreign")),("assetId",json!("media")),("volume",json!(2.1)),
+        ("offsetMs",json!(-1)),("offsetMs",json!(3000)),("fadeInMs",json!(-10))] {
+        let mut invalid = config.clone();
+        invalid[field] = bad;
+        assert!(edit(&db,&seq,1,json!({"type":"set_bgm","bgm":invalid})).is_err());
+    }
+    let added = edit(&db,&seq,1,json!({"type":"set_bgm","bgm":config})).unwrap();
+    assert_eq!(serde_json::to_value(db.sequence_get("p",&seq).unwrap().bgm).unwrap(),config);
+    let removed = edit(&db,&seq,2,json!({"type":"clear_bgm"})).unwrap();
+    assert!(removed.snapshot.unwrap().bgm.is_none());
+    let undo = edit(&db,&seq,3,json!(removed.inverse_op)).unwrap();
+    assert_eq!(serde_json::to_value(undo.snapshot.unwrap().bgm).unwrap(),config);
+    let undone = edit(&db,&seq,4,json!(added.inverse_op)).unwrap();
+    assert!(undone.snapshot.unwrap().bgm.is_none());
+}
+
+#[test]
+fn bgm_measures_an_unprobed_local_audio_source_without_ffmpeg() {
+    let db = fixture();
+    let seq = create(&db, json!(["a", "b"])).sequence_id;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("music.wav");
+    crate::media::audio::tests::write_wav(&path, 16_000, true);
+    let conn = db.lock_conn().unwrap();
+    conn.execute("INSERT INTO assets(id,name,ext,store_path,duration) VALUES ('song','song','wav',?1,0)", [path.to_str().unwrap()]).unwrap();
+    conn.execute("INSERT INTO project_assets(project_id,asset_id,created_at) VALUES ('p','song',1)", []).unwrap();
+    drop(conn);
+    let result = edit(&db, &seq, 1, json!({"type":"set_bgm","bgm":{"assetId":"song","offsetMs":50}})).unwrap();
+    assert_eq!(result.snapshot.unwrap().bgm.unwrap().offset_ms, 50);
+    assert!(db.get_asset("song").unwrap().unwrap().duration.unwrap() > 0.05);
+}
+
+#[test]
 fn sequence_edits_are_independent_atomic_and_reversible() {
     let db = fixture();
     let first = create(&db, json!(["a", "b"]));
@@ -333,7 +372,7 @@ fn upgrades_populated_0065_database_and_preserves_old_payload_and_workflow() {
     assert_eq!(
         conn.query_row("pragma user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        66
+        67
     );
     assert_eq!(
         conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
@@ -627,3 +666,7 @@ fn first_use_of_legacy_generated_video_requires_two_independent_matching_origina
         }
     }
 }
+
+
+#[path="voice_track_tests.rs"]
+mod voice_track_tests;

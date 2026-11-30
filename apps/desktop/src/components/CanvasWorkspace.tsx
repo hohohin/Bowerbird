@@ -1,4 +1,5 @@
 import { CanvasPlaylineLayer } from "./CanvasPlaylineLayer";
+import type { SequenceVoiceSource } from "../lib/canvasVideoSequence";
 import SequenceEditorDock from "./SequenceEditorDock";
 import { useCanvasVideoSequence } from "./canvas/useCanvasVideoSequence";
 import { sequenceBridgeOp, sequenceDerivativeOp } from "../lib/sequenceWorkflowInputs";
@@ -486,7 +487,7 @@ export function CanvasWorkspace({
   const [panning, setPanning] = useCanvasScopeValue(canvasScope, "panning");
   const marqueeElement = useRef<HTMLDivElement>(null);
   const [selectedCanvasNodeIds, setSelectedCanvasNodeIds, selectedCanvasNodeIdsRef] = useCanvasScopeValue(canvasScope, "selectedCanvasNodeIds");
-  const [canvasLightbox, setCanvasLightbox] = useState<{ images: string[]; assetIds?: Array<string | null>; canvasNodeId?: string; index: number } | null>(null);
+  const [canvasLightbox, setCanvasLightbox] = useState<{ images: string[]; assetIds?: Array<string | null>; sourceAsset?: Asset; canvasNodeId?: string; index: number } | null>(null);
   const videoFrameSaves = useRef(new Map<string, () => Promise<void>>());
   const videoTrimSaves = useRef(new Map<string, () => Promise<Asset>>());
   const [promptMenu, setPromptMenu] = useState<CanvasContextMenuState | null>(null);
@@ -899,10 +900,10 @@ export function CanvasWorkspace({
     onError: error=>notifyError(error,"播放线操作未完成")
   });
   const sequenceOutputs = useMemo(() => JSON.stringify(workflowNodes
-    .filter(n => n.kind === "comfy-video" || n.kind === "generation" && n.generation?.media === "video" || n.kind === "agent" && n.skill === "hyperframes")
+    .filter(n => n.kind === "voice" || n.kind === "comfy-video" || n.kind === "generation" && n.generation?.media === "video" || n.kind === "agent" && n.skill === "hyperframes")
     .map(n => [n.id, n.outputs.image?.assetIds])), [workflowNodes, workflowRevision]);
   useEffect(() => {
-    if (!workflow || !projectId || !workflowInteractive || sequenceOutputs === "[]") return;
+    if (!workflow || !projectId || !workflowInteractive) return;
     let live = true;
     void workflow.flush().then(() => { if (live) return videoSequence.refresh(projectId); }).catch(reason => { if (live) reportError(reason); });
     return () => { live = false; };
@@ -911,13 +912,47 @@ export function CanvasWorkspace({
     if(!(target instanceof Element)||target.closest(".sequence-editor-dock,.canvas-drawing-tools"))return null;
     const el=target.closest("[data-canvas-node-id],[data-workflow-card]");
     const id=el?.getAttribute("data-canvas-node-id")??el?.getAttribute("data-workflow-card");
-    if(!id)return null;
+    return id ? sequenceCardById(id) : null;
+  }
+  function sequenceCardById(id: string) {
     const card=visibleMaterials.find(n=>n.id===id);
     if(card?.kind==="asset"&&isVideoPath(card.asset.storePath))return {slotKind:"clip" as const,primaryNodeId:id};
     const flow=workflow?.document.nodes.find(n=>n.id===id);
     if(flow&&(flow.kind==="comfy-video"||flow.kind==="generation"&&flow.generation?.media==="video"||flow.kind==="agent"&&flow.skill==="hyperframes"))
       return {slotKind:"generation" as const,primaryNodeId:id};
     return null;
+  }
+  function orderedSequenceCards(ids: string[]) {
+    if (ids.length < 2) return null;
+    const positions = new Map(selectionAnchors().map(anchor => [anchor.id, anchor.rect]));
+    const cards = ids.flatMap(id => {
+      const slot = sequenceCardById(id), rect = positions.get(id);
+      return slot && rect ? [{ slot, rect, id }] : [];
+    });
+    if (cards.length !== ids.length) return null;
+    cards.sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x || a.id.localeCompare(b.id));
+    const ordered = [];
+    // Cards spanning the first card's midline share a row, including slightly staggered cards.
+    for (let i = 0; i < cards.length;) {
+      const first = cards[i];
+      const middle = first.rect.y + first.rect.height / 2;
+      let end = i + 1;
+      while (end < cards.length && cards[end].rect.y < middle) end++;
+      const row = cards.slice(i, end).sort((a, b) => a.rect.x - b.rect.x || a.rect.y - b.rect.y || a.id.localeCompare(b.id));
+      ordered.push(...row.map(card => card.slot));
+      i = end;
+    }
+    return ordered;
+  }
+  function sequenceMenuAction(ids: string[]) {
+    const cards = orderedSequenceCards(ids);
+    if (!cards || !projectId || projectRoutePending) return undefined;
+    const origin = projectId;
+    return () => {
+      const state = useStore.getState();
+      if (activeCanvasRef.current.id !== origin || state.projectRoutePending || state.projectRouteRevision !== projectRouteRevision) return;
+      videoSequence.createFromCards(cards);
+    };
   }
   const progressCard=useRef<{slot:string;el:HTMLElement}|null>(null);
   function renderSequenceProgress(slot:string|null,fraction:number) {
@@ -2152,6 +2187,7 @@ export function CanvasWorkspace({
         || loadingRef.current || useStore.getState().projectRoutePending) return;
       const target = event.target as HTMLElement | null;
       if (exploring && (!target || !workspaceRef.current?.contains(target))) return;
+      if (target?.closest("[data-canvas-sequence-dock]")) return;
       if (event.key === "Tab" && target?.closest(".local-chat-panel, .local-chat-history")) return;
       const composerTab = event.key === "Tab" && !event.shiftKey && !!target
         && workspaceRef.current?.contains(target)
@@ -2214,6 +2250,7 @@ export function CanvasWorkspace({
       redoCanvasAction();
       return;
     }
+    if (target?.closest("[data-canvas-sequence-dock]")) return;
     const drawingKey = event.key.toLowerCase();
     const navigationKey = event.shiftKey && ["Digit1", "Digit2", "Digit0"].includes(event.code);
     if (navigationKey || ["v", "a", "b", "n", "p"].includes(drawingKey)) {
@@ -2650,7 +2687,22 @@ export function CanvasWorkspace({
     };
   }, []);
 
+  function voiceDropTime(clientX: number, clientY: number) {
+    const sequence = videoSequence.active;
+    const lane = stageRef.current?.querySelector<HTMLElement>("[data-sequence-voice-drop]");
+    if (!sequence || !lane || !document.elementsFromPoint(clientX, clientY).some(el => lane.contains(el))) return null;
+    const rect = lane.getBoundingClientRect();
+    return Math.max(0, Math.min(Math.max(0, sequence.durationMs - 1), Math.round((clientX - rect.left) / rect.width * sequence.durationMs)));
+  }
+  function attachNarration(source: SequenceVoiceSource, startMs: number) {
+    const sequence = videoSequence.active;
+    if (sequence) void videoSequence.edit(sequence.id, {type:"attach_voice_clip", ...source, startMs,
+      linkedSlotId: videoSequence.selectedSlotId}, sequence.revision).catch(error => notifyError(error, "旁白未能添加"));
+  }
   function onCanvasDragOver(event: DragEvent<HTMLDivElement>) {
+    if (getDragAssets()?.length === 1 && (event.target as Element).closest("[data-sequence-voice-drop]")) {
+      event.preventDefault(); event.dataTransfer.dropEffect = "copy"; return;
+    }
     if (event.dataTransfer.types.includes(WORKFLOW_CARD_DRAG_TYPE)) {
       event.preventDefault(); event.dataTransfer.dropEffect = "copy"; return;
     }
@@ -2682,6 +2734,18 @@ export function CanvasWorkspace({
   }
 
   async function onCanvasDrop(event: DragEvent<HTMLDivElement>) {
+    const startMs = voiceDropTime(event.clientX, event.clientY);
+    if (startMs !== null) {
+      event.preventDefault(); event.stopPropagation(); setExternalDragOver(false); setHover(null);
+      const ids = getDragAssets() ?? [], project = activeCanvasRef.current.id, route = useStore.getState().projectRouteRevision;
+      if (ids.length !== 1) return;
+      try {
+        const asset = assetById.get(ids[0]) ?? (await api.getAssetsByIds(ids))[0];
+        if (project !== activeCanvasRef.current.id || route !== useStore.getState().projectRouteRevision) return;
+        if (asset && isAudioPath(asset.store_path)) attachNarration({assetId:asset.id}, startMs);
+      } catch (error) { notifyError(error, "旁白未能添加"); }
+      return;
+    }
     if (event.dataTransfer.types.includes(WORKFLOW_CARD_DRAG_TYPE)) {
       event.preventDefault(); event.stopPropagation();
       if (loadingRef.current || useStore.getState().projectRoutePending || (event.target as HTMLElement).closest(".canvas-drawing-tools")) return;
@@ -3123,6 +3187,7 @@ export function CanvasWorkspace({
     });
     setPromptMenu({
       x, y, point, node, nodeIds, folderId, section, projectId: activeCanvasRef.current.id, sourceProjectId: projectId,
+      onSequence: sequenceMenuAction(nodeIds),
       assetIds, images, canAdjustLayer: nodeIds.length > 0 && canAdjustMenuLayers(nodeIds), dissolveTarget, model,
     });
   }
@@ -3484,7 +3549,11 @@ export function CanvasWorkspace({
     const cell = !cancelled && drag.moved && drag.selectedIds.size === 1 ? hitContentCell(event.clientX, event.clientY, true) : null;
     const drop = cell && hover?.ready && hover.intent.kind === "cell" && hover.intent.movingId === drag.nodeId
       && hover.intent.source.canvasNodeId && hover.intent.targetId === cell.targetId && hover.intent.cellId === cell.cellId ? hover.intent : null;
-    if (cancelled && drag.moved) {
+    const narrationAt = !cancelled && drag.moved && drag.selectedIds.size === 1 && workflow?.document.nodes.some(card => card.id === drag.nodeId && card.kind === "voice") ? voiceDropTime(event.clientX, event.clientY) : null;
+    if (narrationAt !== null && node) {
+      restoreCanvasDrag(drag); suppressNodeClickRef.current = true;
+      attachNarration({voiceNodeId:node.id}, narrationAt);
+    } else if (cancelled && drag.moved) {
       restoreCanvasDrag(drag);
     } else if (drop) {
       suppressNodeClickRef.current = true;
@@ -3868,6 +3937,7 @@ export function CanvasWorkspace({
       canvasSelection: {
         projectId: activeCanvasRef.current.id,
         primaryNodeId: selectedAsset.id,
+        onSequence: sequenceMenuAction(nodeIds),
         nodeIds,
         canAdjustLayer: canAdjustMenuLayers(nodeIds),
         generationActions: nodeIds.length === 1 && selectionNode.kind === "asset" ? generationMediaActions(selectionNode.id, selectedAsset) : undefined,
@@ -4152,6 +4222,7 @@ export function CanvasWorkspace({
     if (available.length === 0) return;
     const selectedIndex = available.findIndex((candidate) => candidate.id === asset.id);
     setCanvasLightbox({
+      sourceAsset: asset,
       images: available.map((candidate) => candidate.path),
       assetIds: available.map(candidate => candidate.id),
       index: selectedIndex >= 0 ? selectedIndex : 0,
@@ -4267,7 +4338,12 @@ export function CanvasWorkspace({
     const playbackTarget=!cancelled&&drag.moved&&drag.selectedIds.size===1&&moving?.kind==="asset"&&isVideoPath(moving.asset.storePath)
       ?playbackDropTarget(event.clientX,event.clientY,moving.id):null;
     showPlaybackDrop(null);
-    if(playbackTarget && moving) {
+    const narrationAt = !cancelled && drag.moved && drag.selectedIds.size === 1 && moving?.kind === "asset" && isAudioPath(moving.asset.storePath)
+      ? voiceDropTime(event.clientX, event.clientY) : null;
+    if (narrationAt !== null && moving?.kind === "asset" && moving.asset.assetId) {
+      restoreCanvasDrag(drag); suppressNodeClickRef.current = true;
+      attachNarration({assetId:moving.asset.assetId}, narrationAt);
+    } else if(playbackTarget && moving) {
       restoreCanvasDrag(drag);
       suppressNodeClickRef.current=true;
       const {sequence,next}=playbackTarget;
@@ -5669,7 +5745,7 @@ export function CanvasWorkspace({
   const lightboxPath = canvasLightbox?.images[canvasLightbox.index];
   const lightboxAssetId = canvasLightbox?.assetIds?.[canvasLightbox.index];
   const lightboxMedia = lightboxPath && (isVideoPath(lightboxPath) || isAudioPath(lightboxPath))
-    ? (lightboxAssetId ? assetById.get(lightboxAssetId) : [...assetById.values()].find(asset => asset.store_path === lightboxPath))
+    ? (lightboxAssetId ? assetById.get(lightboxAssetId) ?? (canvasLightbox?.sourceAsset?.id === lightboxAssetId ? canvasLightbox.sourceAsset : undefined) : [...assetById.values()].find(asset => asset.store_path === lightboxPath))
     : undefined;
   const lightboxVideo = isVideoPath(lightboxPath) ? lightboxMedia : undefined;
   const lightboxAudio = isAudioPath(lightboxPath) ? lightboxMedia : undefined;
@@ -5900,7 +5976,7 @@ export function CanvasWorkspace({
             if ((!deleteKey && !macDeleteKey) || event.defaultPrevented || event.repeat || event.nativeEvent.isComposing
               || event.ctrlKey || event.altKey || event.shiftKey) return;
             const target = event.target as HTMLElement;
-            if (target.isContentEditable || target.closest('input, textarea, select, [role="combobox"]')) return;
+            if (target.isContentEditable || target.closest('[data-canvas-sequence-dock], input, textarea, select, [role="combobox"]')) return;
             if (loadingRef.current || useStore.getState().projectRoutePending
               || scopedInspectorOpen || canvasLightbox || promptMenu || useStore.getState().contextMenu
               || activeDragRef.current || marqueePressRef.current || panDragRef.current
@@ -5981,6 +6057,19 @@ export function CanvasWorkspace({
           </CanvasToolGroups>
           {videoSequence.active&&!exploring&&<SequenceEditorDock key={`sequence:${videoSequence.active.id}`} sequence={videoSequence.active} choices={videoSequence.all}
             onChoose={videoSequence.choose} onClose={videoSequence.close} selectedSlotId={videoSequence.selectedSlotId} onSelect={videoSequence.select}
+            onVoiceSource={clip => {
+              if (clip.voiceNodeId) {
+                const id = clip.voiceNodeId;
+                if (!workflow?.document.nodes.some(node => node.id === id && node.kind === "voice")) return;
+                videoSequence.focusSource(id);
+                requestAnimationFrame(() => stageRef.current?.querySelector<HTMLElement>('[data-workflow-card="' + CSS.escape(id) + '"] [aria-label="配音台词"]')?.focus({preventScroll:true}));
+              } else if (clip.assetId) {
+                const scope = activeCanvasRef.current.id, route = useStore.getState().projectRouteRevision;
+                void api.getAssetsByIds([clip.assetId]).then(([asset]) => {
+                  if (asset && activeCanvasRef.current.id === scope && useStore.getState().projectRouteRevision === route) openCanvasSourcePreview(asset);
+                }).catch(error => notifyError(error, "原音频无法打开"));
+              }
+            }}
             onPlayback={videoSequence.playback} onSlotProgress={renderSequenceProgress} follow={videoSequence.follow} onFollow={videoSequence.setFollow} playRequest={videoSequence.playRequest}
             onEdit={op=>videoSequence.edit(videoSequence.active!.id,op,videoSequence.active!.revision)}
             onGenerate={id=>{const seq=videoSequence.active!,slot=seq.slots.find(s=>s.id===id);if(slot)void canvasWorkflowController(seq.projectId).start(slot.sourceNodeId,true).catch(e=>notifyError(e,"视频生成未启动"));}}

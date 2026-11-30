@@ -54,6 +54,8 @@ export interface WorkflowNode {
   sequenceInputs?: import("./sequenceWorkflowInputs").SequenceWorkflowInputs;
   /** Duration of the library shot before rounding to a supported generation length. */
   sourceShotDurationMs?: number;
+  /** Accepted HyperFrames runs freeze this planned video length in their brief. */
+  targetDurationMs?: number;
   directorDocument?: unknown;
   directorVideoId?: string;
   directorVideoRenderKey?: string;
@@ -955,8 +957,14 @@ export function compileAgentPrompt(node: WorkflowNode, values: Record<string, Wo
       }
     }
   }
+  const prompt = node.prompt.replace(/@\[([^\]]+)\]/g, (_, id: string) => `【${labels.get(id)}】`);
+  const duration = node.targetDurationMs;
+  const brief = node.kind === "agent" && node.skill === "hyperframes" && prompt.trim()
+    && typeof duration === "number" && Number.isSafeInteger(duration) && duration >= 500
+    ? prompt + "\n\n成片目标时长为 " + duration + " 毫秒。请按此时长安排画面和最终导出。"
+    : prompt;
   return {
-    prompt: node.prompt.replace(/@\[([^\]]+)\]/g, (_, id: string) => `【${labels.get(id)}】`),
+    prompt: brief,
     source: JSON.stringify({ ...sources, ...(outputTargets.length ? { __outputTargets: outputTargets.map(target => ({ id: target.id, type: target.type })) } : {}) }),
     assetIds,
   };

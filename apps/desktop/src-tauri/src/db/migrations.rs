@@ -118,6 +118,7 @@ pub fn migrations() -> Migrations<'static> {
             backfill_workflow_runs,
         ),
         M::up(include_str!("../../sql/0066_canvas_video_sequences.sql")),
+        M::up(include_str!("../../sql/0067_canvas_sequence_voice_track.sql")),
     ])
 }
 
@@ -287,6 +288,27 @@ fn backfill_asset_reference_counts(tx: &rusqlite::Transaction) -> rusqlite_migra
 #[cfg(test)]
 mod tests {
     #[test]
+    fn voice_track_upgrades_real_0066_database_without_changing_sequence_history() {
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("canvas.sqlite");
+        let ms=super::migrations();
+        let mut conn=rusqlite::Connection::open(&path).unwrap();
+        conn.pragma_update(None,"foreign_keys",true).unwrap();
+        ms.to_version(&mut conn,66).unwrap();
+        conn.execute_batch("INSERT INTO projects(id,name,workspace_path,workspace_key,created_at) VALUES('p','p','p','p',1);
+            INSERT INTO canvas_video_sequences(id,project_id,title,aspect_ratio,revision,created_at,updated_at) VALUES('s','p','before 0067','16:9',1,1,1);
+            INSERT INTO canvas_video_sequence_history(token,sequence_id,undo_json) VALUES('t','s','{}');").unwrap();
+        drop(conn);
+        let mut conn=rusqlite::Connection::open(path).unwrap();
+        conn.pragma_update(None,"foreign_keys",true).unwrap();
+        ms.to_latest(&mut conn).unwrap();
+        assert_eq!(conn.query_row("SELECT undo_json FROM canvas_video_sequence_history WHERE token='t'",[],|r|r.get::<_,String>(0)).unwrap(),"{}");
+        assert_eq!(conn.query_row("SELECT count(*) FROM canvas_video_sequence_voice_clips",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        conn.execute_batch("INSERT INTO canvas_video_sequence_voice_clips(sequence_id,id,ordinal,asset_id,start_ms,in_ms,volume,muted,duck_bgm_db) VALUES('s','v',0,'audio',0,0,1,0,-10);
+            DELETE FROM canvas_video_sequences WHERE id='s';").unwrap();
+        assert_eq!(conn.query_row("SELECT count(*) FROM canvas_video_sequence_voice_clips",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    }
+    #[test]
     fn catalog_file_lookup_indexes_preserve_aliases_and_avoid_table_scans() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
         super::migrations().to_latest(&mut conn).unwrap();
@@ -344,7 +366,7 @@ mod tests {
         }
 
         ms.to_latest(&mut conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 66);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 67);
         let verify = |conn: &rusqlite::Connection| {
             for (index, (id, document, expected)) in fixtures.iter().enumerate() {
                 let revision = (index + 1) as i64;

@@ -4,7 +4,7 @@
 
 ## 在画板上呈现播放线
 
-二维连线复用画板相机与素材卡边界，磁吸播放条和画板使用同一序列快照。会话回执事件 `canvas-video-sequence:open` 携带当前项目与序列，主动预览传 `play: true`。[连线层](../../apps/desktop/src/components/CanvasPlaylineLayer.tsx) · [磁吸播放条](../../apps/desktop/src/components/SequenceEditorDock.tsx) · [项目与撤销接入](../../apps/desktop/src/components/canvas/useCanvasVideoSequence.ts)
+二维连线与镜头角标复用画板相机与素材卡边界，磁吸播放条和画板使用同一序列快照。多选视频卡可按位置串联。审片监视器在播放坞与影院视图共用一个画布，收起时保留最后画面并释放解码器。故事带波形用音频总览的源区间绘制接口，BGM 选择使用项目音频目录。会话回执事件 `canvas-video-sequence:open` 携带当前项目与序列，主动预览传 `play: true`。[连线层](../../apps/desktop/src/components/CanvasPlaylineLayer.tsx) · [磁吸播放条](../../apps/desktop/src/components/SequenceEditorDock.tsx) · [项目与撤销接入](../../apps/desktop/src/components/canvas/useCanvasVideoSequence.ts)
 
 ## 拖放采集落点
 

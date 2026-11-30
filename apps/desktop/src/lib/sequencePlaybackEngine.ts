@@ -17,6 +17,30 @@ export interface PlaybackSegment {
   durationMs: number;
   overlapNextMs: number;
 }
+export interface PlaybackBgm {
+  assetId: string;
+  path: string;
+  version: string;
+  sha256?: string | null;
+  durationMs: number;
+  volume: number;
+  fadeInMs: number;
+  fadeOutMs: number;
+  offsetMs: number;
+  loop: boolean;
+}
+export interface PlaybackVoiceClip {
+  id: string;
+  assetId: string;
+  path: string;
+  version: string;
+  sha256?: string | null;
+  startMs: number;
+  inMs: number;
+  outMs: number;
+  volume: number;
+  duckBgmDb: number;
+}
 export interface PlaybackPlan {
   projectId: string;
   sequenceId: string;
@@ -24,6 +48,8 @@ export interface PlaybackPlan {
   durationMs: number;
   preset: { width: number; height: number };
   segments: PlaybackSegment[];
+  bgm?: PlaybackBgm | null;
+  voiceClips?: PlaybackVoiceClip[];
 }
 export interface PlaybackState {
   playheadMs: number;
@@ -33,9 +59,26 @@ export interface PlaybackState {
   error: string | null;
 }
 type Decoder = { video: HTMLVideoElement; key: string; gain?: GainNode; source?: MediaElementAudioSourceNode; playing: boolean; pendingSeek: number | null; };
+type VoicePlayer = {
+  clip: PlaybackVoiceClip;
+  element: HTMLAudioElement;
+  source?: MediaElementAudioSourceNode;
+  gain?: GainNode;
+  align: boolean;
+};
 type LocalMediaUrl = (path: string, version: string) => string;
 const clamp = (x: number, low: number, high: number) => Math.max(low, Math.min(high,x));
 const end = (s: PlaybackSegment) => s.startMs + s.durationMs;
+
+const duckRampMs = 150;
+const voiceEnd = (c: PlaybackVoiceClip) => c.startMs + (c.outMs - c.inMs);
+
+function voiceDuck(clip: PlaybackVoiceClip, ms: number) {
+  const peak = Math.min(1, (clip.outMs - clip.inMs) / duckRampMs);
+  const attack = (ms - clip.startMs) / duckRampMs;
+  const release = peak * (1 - (ms - voiceEnd(clip)) / duckRampMs);
+  return 1 - (1 - 10 ** (clip.duckBgmDb / 20)) * clamp(Math.min(attack, release), 0, peak);
+}
 
 /** Owns one transport and three bounded, reusable decoders for a preview dock. */
 export class SequencePlaybackEngine {
@@ -46,6 +89,16 @@ export class SequencePlaybackEngine {
   private readonly listeners = new Set<(value: PlaybackState) => void>();
   private readonly posters = new Map<string, HTMLImageElement>();
   private audio?: AudioContext;
+  private music?: HTMLAudioElement;
+  private musicSource?: MediaElementAudioSourceNode;
+  private musicGain?: GainNode;
+  private duckGain?: GainNode;
+  private readonly voices = new Map<string, VoicePlayer>();
+  private readonly failedVoices = new Set<string>();
+  private musicCycle = -1;
+  private alignMusic = true;
+  private transportRate = 1;
+  private viewport?: { width: number; height: number; dpr: number };
   private time = 0;
   private running = false;
   private buffering = false;
@@ -77,6 +130,33 @@ export class SequencePlaybackEngine {
   get isDisposed() {return this.disposed;}
   get isPlaying() {return this.running;}
 
+  setPlaybackRate(rate: number) {
+    if (!Number.isFinite(rate) || rate <= 0 || this.disposed) return;
+    this.transportRate = rate;
+    this.last = performance.now();
+    this.queue();
+  }
+
+  resize(width: number, height: number, dpr = window.devicePixelRatio || 1) {
+    if (this.disposed || ![width, height, dpr].every(n => Number.isFinite(n) && n > 0)) return;
+    this.viewport = { width, height, dpr };
+    this.resizeSurface();
+  }
+
+  private resizeSurface() {
+    const preset = this.plan?.preset;
+    if (!preset) return;
+    const box = this.viewport;
+    const scale = box ? Math.min(box.width / preset.width, box.height / preset.height) * box.dpr : 1;
+    const width = Math.max(1, Math.round(preset.width * scale));
+    const height = Math.max(1, Math.round(preset.height * scale));
+    if (this.canvas.width === width && this.canvas.height === height &&
+        this.layer.width === width && this.layer.height === height) return;
+    this.canvas.width = this.layer.width = width;
+    this.canvas.height = this.layer.height = height;
+    this.queue();
+  }
+
   subscribe(listener: (state: PlaybackState) => void) {
     this.listeners.add(listener); listener(this.state());
     return () => { this.listeners.delete(listener); };
@@ -87,7 +167,10 @@ export class SequencePlaybackEngine {
     const same = this.plan?.projectId === plan.projectId && this.plan.sequenceId === plan.sequenceId;
     this.generation++; this.scrubbing=false; this.stopPlayers(); this.plan=plan; this.time=same?Math.min(this.time,plan.durationMs):0;
     this.running=false; this.error=null; this.buffering=false;
-    this.canvas.width=this.layer.width=plan.preset.width; this.canvas.height=this.layer.height=plan.preset.height;
+    this.resizeSurface();
+    for (const player of this.voices.values()) this.releaseVoice(player);
+    this.failedVoices.clear();
+    this.loadMusic(plan.bgm);
     this.posters.clear(); this.draw(this.time,false); this.emit(true);
   }
 
@@ -100,7 +183,8 @@ export class SequencePlaybackEngine {
       d.source=this.audio.createMediaElementSource(d.video); d.gain=this.audio.createGain();
       d.gain.gain.value=0; d.source.connect(d.gain); d.gain.connect(this.audio.destination); d.video.muted=false;
     }
-    if (this.time>=this.plan.durationMs) this.time=0;
+    this.connectMusic();
+    if (this.time>=this.plan.durationMs) { this.time=0; this.alignMusic=true; }
     this.error=null; this.running=true; this.last=performance.now(); this.queue(); this.emit(true);
   }
 
@@ -110,7 +194,8 @@ export class SequencePlaybackEngine {
 
   seek(ms: number) {
     if (!this.plan || !Number.isFinite(ms) || this.disposed) return;
-    this.scrubbing=false;this.time=clamp(ms,0,this.plan.durationMs); this.last=performance.now();
+    for (const voice of this.voices.values()) voice.align = true;
+    this.alignMusic=true;this.scrubbing=false;this.time=clamp(ms,0,this.plan.durationMs); this.last=performance.now();
     this.draw(this.time,this.running); this.queue(); this.emit(true);
   }
 
@@ -143,14 +228,194 @@ export class SequencePlaybackEngine {
   private queue() {if (!this.frame && !this.disposed && !this.scrubbing) this.frame=requestAnimationFrame(this.tick);}
   private tick = (now:number) => {
     this.frame=0; if (!this.plan || this.disposed) return;
-    const next=this.running&&!this.buffering ? Math.min(this.plan.durationMs,this.time+Math.max(0,now-this.last)) : this.time;
+    const next=this.running&&!this.buffering ? Math.min(this.plan.durationMs,this.time+Math.max(0,now-this.last)*this.transportRate) : this.time;
     this.last=now; const ready=this.draw(next,this.running); this.buffering=!ready&&!this.error;
     this.time=next;
     const terminal=this.time>=this.plan.durationMs || this.error!==null;
     if (terminal) {this.running=false;this.buffering=false;this.stopPlayers();}
     this.emit(terminal); if (this.running || this.buffering) this.queue();
   };
-  private stopPlayers() {for (const d of this.pool) {d.video.pause();d.playing=false;if(d.gain)d.gain.gain.value=0;}}
+  private stopPlayers() {
+    this.music?.pause();
+    if (this.audio) this.duckGain?.gain.cancelScheduledValues(this.audio.currentTime);
+    for (const player of this.voices.values()) player.element.pause();
+    for (const d of this.pool) {d.video.pause();d.playing=false;if(d.gain)d.gain.gain.value=0;}
+  }
+  private releaseVoice(player: VoicePlayer) {
+    this.voices.delete(player.clip.id);
+    const el = player.element;
+    el.onloadeddata = el.onloadedmetadata = el.onseeked = el.onerror = null;
+    el.pause();
+    player.source?.disconnect();
+    player.gain?.disconnect();
+    el.removeAttribute("src");
+    el.load();
+  }
+
+  private voicePlayer(clip: PlaybackVoiceClip) {
+    const existing = this.voices.get(clip.id);
+    if (existing) return existing;
+    const element = document.createElement("audio");
+    const player: VoicePlayer = { clip, element, align: true };
+    this.voices.set(clip.id, player);
+    element.crossOrigin = "anonymous";
+    element.preload = "auto";
+    element.muted = true;
+    element.onloadeddata = element.onloadedmetadata = element.onseeked = () => this.queue();
+    element.onerror = () => this.failVoice(player);
+    element.src = this.mediaUrl(clip.path, clip.version);
+    element.load();
+    return player;
+  }
+
+  private failVoice(player: VoicePlayer) {
+    if (this.voices.get(player.clip.id) !== player) return;
+    this.failedVoices.add(player.clip.id);
+    this.releaseVoice(player);
+    this.queue();
+  }
+
+  private prepareVoices(ms: number, play: boolean) {
+    const usable: PlaybackVoiceClip[] = [];
+    for (const player of this.voices.values()) {
+      if (ms < player.clip.startMs - 1500 || ms >= voiceEnd(player.clip) + duckRampMs) this.releaseVoice(player);
+    }
+    for (const clip of this.plan?.voiceClips ?? []) {
+      const endMs = voiceEnd(clip);
+      if (this.failedVoices.has(clip.id) || ms < clip.startMs - 1500 || ms >= endMs + duckRampMs) continue;
+      const player = this.voicePlayer(clip), el = player.element;
+      if (this.audio && !player.source) {
+        player.source = this.audio.createMediaElementSource(el);
+        player.gain = this.audio.createGain();
+        player.gain.gain.value = clip.volume;
+        player.source.connect(player.gain);
+        player.gain.connect(this.audio.destination);
+        el.muted = false;
+      }
+      const active = clip.startMs <= ms && ms < endMs;
+      if (!active || !play) el.pause();
+      if (el.readyState < 1 || el.error) continue;
+      el.playbackRate = this.transportRate;
+      if (ms < endMs && !el.seeking) {
+        const source = (clip.inMs + Math.max(0, ms - clip.startMs)) / 1000;
+        const tolerance = player.align || !play ? .005 : .12;
+        if (Math.abs(el.currentTime - source) > tolerance) el.currentTime = source;
+        player.align = false;
+      }
+      if (el.readyState < 2 || el.seeking) continue;
+      usable.push(clip);
+      if (active && play && el.paused && !el.ended) void el.play().catch(error => {
+        if (error?.name !== "AbortError") this.failVoice(player);
+      });
+    }
+    this.applyDucking(ms, play, usable);
+  }
+
+  private applyDucking(ms: number, play: boolean, clips: PlaybackVoiceClip[]) {
+    if (!this.duckGain || !this.audio) return;
+    const param = this.duckGain.gain, now = this.audio.currentTime;
+    const gainAt = (t: number) => clips.reduce((gain, clip) => Math.min(gain, voiceDuck(clip, t)), 1);
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(gainAt(ms), now);
+    if (!play || !clips.length) return;
+    // Look one frame ahead, without crossing an envelope corner after a seek or rate change.
+    let next = ms + 50 * this.transportRate;
+    for (const clip of clips) {
+      const endMs = voiceEnd(clip);
+      for (const boundary of [clip.startMs, Math.min(endMs, clip.startMs + duckRampMs), endMs, endMs + duckRampMs]) {
+        if (boundary > ms) next = Math.min(next, boundary);
+      }
+    }
+    param.linearRampToValueAtTime(gainAt(next), now + (next - ms) / this.transportRate / 1000);
+  }
+  private releaseMusic() {
+    const element = this.music;
+    if (!element) return;
+    element.onloadedmetadata = element.onloadeddata = element.onseeked = element.onerror = null;
+    element.pause();
+    this.musicSource?.disconnect();
+    this.musicGain?.disconnect();
+    this.duckGain?.disconnect();
+    this.duckGain = undefined;
+    this.musicSource = undefined;
+    this.musicGain = undefined;
+    this.music = undefined;
+    element.removeAttribute("src");
+    element.load();
+  }
+
+  private loadMusic(track?: PlaybackBgm | null) {
+    this.releaseMusic();
+    if (!track || !track.path) return;
+    const element = document.createElement("audio");
+    this.music = element;
+    this.musicCycle = -1;
+    this.alignMusic = true;
+    element.crossOrigin = "anonymous";
+    element.preload = "auto";
+    element.muted = true;
+    element.onloadedmetadata = element.onloadeddata = element.onseeked = () => this.queue();
+    element.onerror = () => {
+      if (this.music !== element || this.disposed) return;
+      this.error = "背景音乐无法解码，请检查原件和编码格式";
+      this.queue();
+    };
+    element.src = this.mediaUrl(track.path, track.version);
+    element.load();
+    this.connectMusic();
+  }
+
+  private connectMusic() {
+    if (!this.audio || !this.music || this.musicSource) return;
+    this.musicSource = this.audio.createMediaElementSource(this.music);
+    this.musicGain = this.audio.createGain();
+    this.musicGain.gain.value = 0;
+    this.musicSource.connect(this.musicGain);
+    this.duckGain = this.audio.createGain();
+    this.musicGain.connect(this.duckGain);
+    this.duckGain.connect(this.audio.destination);
+    this.music.muted = false;
+  }
+
+  /** Use the same source interval and whole-track envelope as the frozen export. */
+  private prepareMusic(ms: number, play: boolean) {
+    const track = this.plan?.bgm, element = this.music;
+    if (!this.plan || !track || !element) return true;
+    const span = track.durationMs - track.offsetMs;
+    const endMs = track.loop ? this.plan.durationMs : Math.min(this.plan.durationMs, span);
+    if (span <= 0 || ms >= endMs) {
+      element.pause();
+      if (this.musicGain) this.musicGain.gain.value = 0;
+      return true;
+    }
+    if (element.error) {
+      this.error = "背景音乐无法解码，请检查原件和编码格式";
+      return false;
+    }
+    if (element.readyState < 1 || element.seeking) return false;
+    const cycle = Math.floor(ms / span);
+    const seconds = (track.offsetMs + ms % span) / 1000;
+    const tolerance = !this.alignMusic && play && !element.paused ? .12 : .005;
+    if ((this.musicCycle !== cycle || Math.abs(element.currentTime - seconds) > tolerance) &&
+        Math.abs(element.currentTime - seconds) > .001) {
+      element.currentTime = seconds;
+    }
+    this.musicCycle = cycle;
+    this.alignMusic = false;
+    element.playbackRate = this.transportRate;
+    if (element.seeking || element.readyState < 2) return false;
+    const fadeIn = track.fadeInMs ? clamp(ms / Math.min(track.fadeInMs, endMs), 0, 1) : 1;
+    const fadeOut = track.fadeOutMs ? clamp((endMs - ms) / Math.min(track.fadeOutMs, endMs), 0, 1) : 1;
+    if (this.musicGain) this.musicGain.gain.value = track.volume * fadeIn * fadeOut;
+    if (play && element.paused) {
+      void element.play().catch(error => {
+        if (this.music !== element || !this.running || error?.name === "AbortError") return;
+        this.error = "背景音乐未能播放，请重试";
+        this.queue();
+      });
+    }
+    return true;
+  }
   private key(s: PlaybackSegment) {return JSON.stringify([s.slotId,s.path,s.version]);}
   private bind(d: Decoder, s: PlaybackSegment, seconds: number) {
     if (!s.path) return;
@@ -164,7 +429,7 @@ export class SequencePlaybackEngine {
     } else if (d.video.readyState>=1&&!d.video.seeking && Math.abs(d.video.currentTime-seconds)>(d.playing ? .15 : .025)) {
       d.video.currentTime=seconds;
     } else if (d.video.readyState<1) d.pendingSeek=seconds;
-    d.video.playbackRate=s.speed;
+    d.video.playbackRate=s.speed*this.transportRate;
   }
   private paint(ctx: CanvasRenderingContext2D, image: CanvasImageSource, w: number, h: number) {
     if (!w || !h) return;
@@ -190,10 +455,17 @@ export class SequencePlaybackEngine {
       if (!s.path) continue;
       const d=players.find(p=>p.key===this.key(s))??players.find(p=>!wanted.has(p.key));
       if (!d)return false;
+      if (d.key===this.key(s) && d.video.error) {
+        this.error="镜头无法解码，请检查原件和编码格式";
+        return false;
+      }
       this.bind(d,s,clamp(s.inMs+(ms-s.startMs)*s.speed,s.inMs,Math.max(s.inMs,s.outMs-1))/1000);mapped.set(s,d);
     }
     for(const d of players) if(![...mapped.values()].includes(d)){d.video.pause();d.playing=false;if(d.gain)d.gain.gain.value=0;}
-    if([...mapped.values()].some(d=>d.video.seeking||d.video.readyState<2||d.pendingSeek!==null)) {this.stopPlayers();return false;}
+    const videoReady = [...mapped.values()].every(d => !d.video.seeking && d.video.readyState >= 2 && d.pendingSeek === null);
+    const musicReady = this.prepareMusic(ms, play && videoReady);
+    this.prepareVoices(ms, play && videoReady && musicReady);
+    if (!videoReady || !musicReady) { this.stopPlayers(); return false; }
     this.ctx.globalAlpha=1;this.ctx.fillStyle="#000";this.ctx.fillRect(0,0,this.canvas.width,this.canvas.height);
     const mix=visible.length===2?clamp((ms-visible[1].startMs)/Math.max(1,visible[0].overlapNextMs),0,1):0;
     visible.forEach((s,index)=>{
@@ -221,6 +493,9 @@ export class SequencePlaybackEngine {
     if(this.disposed)return;this.disposed=true;this.generation++;this.pause();cancelAnimationFrame(this.frame);clearTimeout(this.idleTimer);
     document.removeEventListener("visibilitychange",this.onVisibility);
     for(const d of this.pool){d.video.onloadedmetadata=null;d.video.onloadeddata=null;d.video.onseeked=null;d.video.onerror=null;d.source?.disconnect();d.gain?.disconnect();d.video.removeAttribute("src");d.video.load();}
+    this.releaseMusic();
+    for (const player of this.voices.values()) this.releaseVoice(player);
+    this.failedVoices.clear();
     if(this.audio)void this.audio.close().catch(()=>{});this.posters.clear();this.listeners.clear();this.plan=null;
   }
 }

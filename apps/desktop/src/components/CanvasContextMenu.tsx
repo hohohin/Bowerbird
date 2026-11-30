@@ -22,6 +22,7 @@ export type CanvasContextMenuState = {
   sourceProjectId: string | null;
   assetIds: string[];
   images: CanvasMenuImage[];
+  onSequence?: () => void;
   canAdjustLayer: boolean;
   dissolveTarget?: { assetId?: string; groupKey?: string };
   model: ReturnType<typeof buildCanvasContextMenu>;
@@ -49,6 +50,7 @@ export function CanvasContextMenu({ menu, transfer, onClose, onSelect, onAddImag
   const slots = {
     "asset-transfers": <AssetTransferMenuItems assetIds={menu.assetIds} sourceProjectId={menu.sourceProjectId} onClose={onClose} dialogs={transfer} />,
     "selection-actions": <CanvasSelectionMenuItems projectId={menu.projectId} nodeIds={menu.nodeIds} canAdjustLayer={menu.canAdjustLayer}
+      onSequence={menu.onSequence}
       className="app-context-item px-2 py-1.5" images={{ count: menu.images.length, run: () => onAddImages(menu.images) }} onClose={onClose} />,
     "merge-group": <MergeGenerationGroupMenuItem assetIds={menu.assetIds} nodeIds={menu.nodeIds} projectId={menu.projectId} onComplete={onClose} />,
     "dissolve-group": <GenerationGroupMenuItem target={menu.dissolveTarget} onComplete={onClose} />,

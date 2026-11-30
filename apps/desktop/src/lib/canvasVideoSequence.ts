@@ -41,7 +41,36 @@ export interface SequenceSlot {
     effectiveMs: number;
     startMs: number;
 }
+export interface SequenceBgm {
+    assetId: string;
+    volume: number;
+    fadeInMs: number;
+    fadeOutMs: number;
+    offsetMs: number;
+    loop: boolean;
+}
+
+export interface SequenceVoiceClip {
+    id: string;
+    voiceNodeId: string | null;
+    assetId: string | null;
+    linkedSlotId: string | null;
+    startMs: number;
+    inMs: number;
+    outMs: number;
+    volume: number;
+    muted: boolean;
+    duckBgmDb: number;
+    state: "ready" | "pending" | "unavailable";
+    sourceVersion: string | null;
+    sourceDurationMs: number | null;
+}
+export type SequenceVoiceSource = {voiceNodeId: string; assetId?: never} | {assetId: string; voiceNodeId?: never};
+export type SequenceVoicePatch = Partial<Pick<SequenceVoiceClip, "startMs" | "inMs" | "volume" | "muted" | "duckBgmDb" | "linkedSlotId">> & {outMs?: number | null};
+
 export interface CanvasVideoSequenceSnapshot {
+    voiceClips?: SequenceVoiceClip[];
+    bgm: SequenceBgm | null;
     id: string;
     projectId: string;
     title: string;
@@ -125,6 +154,22 @@ export type SequenceEditOp = {
     type: "create_derivative";
     slotId: string;
     card: import("./canvasWorkflow").WorkflowNode;
+} | {
+    type: "attach_voice_clip";
+    startMs: number;
+    linkedSlotId?: string | null;
+} & SequenceVoiceSource | {
+    type: "update_voice_clip";
+    voiceClipId: string;
+    patch: SequenceVoicePatch;
+} | {
+    type: "remove_voice_clip" | "align_slot_to_voice";
+    voiceClipId: string;
+} | {
+    type: "set_bgm";
+    bgm: SequenceBgm;
+} | {
+    type: "clear_bgm";
 } | {
     type: "delete_sequence";
 } | {

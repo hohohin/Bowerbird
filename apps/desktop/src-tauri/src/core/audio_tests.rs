@@ -304,3 +304,29 @@ fn audio_production_service_fixture_performance() {
         );
     }
 }
+
+
+#[test]
+fn audio_sequence_mp4_decodes_audio_without_changing_video_duration_or_identity() {
+    let f = Fixture::new();
+    let source = f.source.with_file_name("scene.mp4");
+    fs::write(&source, include_bytes!("../../tests/fixtures/media/fragmented-audio.mp4")).unwrap();
+    let meta = fs::metadata(&source).unwrap();
+    let mtime = meta.modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    // Some registered video takes have just size/mtime. Requesting peaks must not insert a hash.
+    f.db.lock_conn().unwrap().execute(
+        "INSERT INTO assets(id,ext,name,store_path,duration,size,file_mtime) VALUES('v','mp4','scene',?1,1.2,?2,?3)",
+        params![source.to_string_lossy(), meta.len(), mtime]).unwrap();
+    let version = serde_json::json!([meta.len(), mtime, null]).to_string();
+    let first = sequence_waveform(&f.paths, &f.db, "v", &version).unwrap();
+    assert!(first.waveform.peaks.iter().any(|pair| pair[1] > 0.01));
+    assert_eq!(first.source_version, version);
+    let again = sequence_waveform(&f.paths, &f.db, "v", &version).unwrap();
+    assert_eq!(again.waveform.peaks, first.waveform.peaks);
+    assert!(sequence_waveform(&f.paths, &f.db, "v", "[1,1,null]").is_err());
+    assert!(waveform(&f.paths, &f.db, "v", None).is_err());
+    let (duration, hashes): (f64, i64) = f.db.lock_conn().unwrap().query_row(
+        "SELECT duration, (SELECT COUNT(*) FROM creative_file_fingerprints WHERE asset_id='v') FROM assets WHERE id='v'",
+        [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((duration, hashes),(1.2, 0));
+}

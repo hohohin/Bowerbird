@@ -4,6 +4,7 @@ import { resolveVideoCardOutputs } from "../workflowVideoFrames";
 import { prepareWorkflowMediaInputs } from "../canvasWorkflowMediaInputs";
 import { executeAgentCard, executeComfyVideoCard, executeGenerationCard, executeLoopCard, executeVoiceCard,
   type WorkflowCardExecution, type WorkflowCardStart as CardStart } from "../canvasWorkflowCardExecutors";
+import { activeVoiceProvider } from "../voice";
 import { isAudioPath } from "../audioMedia";
 import { api } from "../api";
 import { placeWorkflowOutput } from "../canvasOutputPlacement";
@@ -53,6 +54,10 @@ export function createWorkflowStepExecutor(host: WorkflowStepHost, { runId, star
       ? { ...node, outputs: inputOutputs[node.id] } : node) : host.document.nodes;
     const current = readNodes.find(node => node.id === id);
     if (!current || !step || step.status === "done" || halted()) return;
+    if (current.kind === "voice") {
+      activeVoiceProvider(current.voice?.provider);
+      activeVoiceProvider(step.voiceRequest?.provider);
+    }
     const prepareMediaInputs = (node: WorkflowNode, inputs: WorkflowNode["inputs"], values: Record<string, WorkflowValue[]>) =>
       prepareWorkflowMediaInputs(host.projectId, node, inputs, values, () => readNodes, halted);
     const storedNode = step.comfyAutoGeneration ? { ...current, prompt: h3OriginalPrompt(current) } : current;

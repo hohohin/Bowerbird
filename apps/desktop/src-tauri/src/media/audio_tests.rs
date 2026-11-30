@@ -126,3 +126,12 @@ fn audio_float_pcm_overflow_is_clipped_for_waveform_display() {
     fs::write(&path, bytes).unwrap();
     assert_eq!(decode(&path).unwrap().peaks, vec![[-1.0, -1.0], [1.0, 1.0]]);
 }
+
+
+#[test]
+fn audio_sequence_video_without_an_audio_track_yields_no_waveform() {
+    let path = tempfile::tempdir().unwrap();
+    let file = path.path().join("silent.mp4");
+    fs::write(&file, include_bytes!("../../tests/fixtures/media/fragmented.mp4")).unwrap();
+    assert!(decode(&file).is_err());
+}

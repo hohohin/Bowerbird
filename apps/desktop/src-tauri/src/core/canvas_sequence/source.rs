@@ -147,6 +147,35 @@ pub(super) fn prepare_durations(
             return Ok(Vec::new());
         } // mutate_tx still verifies the saved request before returning its receipt.
     }
+    if let EditOp::AlignSlotToVoice { voice_clip_id } = &request.op {
+        let sequence=request.sequence_id.as_deref().ok_or_else(||invalid("请选择需要对齐的播放线"))?;
+        let snapshot=db.sequence_get(&request.project_id,sequence)?;
+        if request.expected_revision!=Some(snapshot.revision) {return Err(conflict());}
+        let voice=snapshot.voice_clips.iter().find(|voice|&voice.id==voice_clip_id)
+            .ok_or_else(||invalid("此播放线没有该旁白"))?;
+        if voice.state!="ready" {return Err(invalid("旁白音源暂不可用"));}
+    }
+    let audio_id = match &request.op {
+        EditOp::SetBgm { bgm } => Some(&bgm.asset_id),
+        EditOp::AttachVoiceClip { asset_id, .. } => asset_id.as_ref(),
+        _ => None,
+    };
+    if let Some(audio_id) = audio_id {
+        let (_, duration) = super::bgm_source(&*db.lock_conn()?, &request.project_id, audio_id)?;
+        if duration > 0 { return Ok(Vec::new()); }
+        let asset = db.get_asset(audio_id)?.ok_or_else(|| invalid("音频素材不存在"))?;
+        let path = db.resolve_asset_original(&asset.id)?;
+        let before = fs::metadata(&path)?;
+        let seconds = crate::media::audio::duration(&path)?;
+        let after = fs::metadata(&path)?;
+        if before.len() != after.len() || before.modified()? != after.modified()? || db.resolve_asset_original(&asset.id)? != path {
+            return Err(conflict());
+        }
+        return Ok(vec![PreparedSource {
+            asset: asset.id, stored: asset.store_path, size: asset.size, mtime: asset.file_mtime,
+            duration: Some(seconds), legacy: None,
+        }]);
+    }
     let mut nodes = BTreeSet::new();
     let mut assets = BTreeSet::new();
     match &request.op {

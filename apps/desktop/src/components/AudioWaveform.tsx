@@ -25,7 +25,7 @@ export interface AudioWaveformProps {
 type Loaded = { key: string; assetId: string; path: string; data?: AudioWaveformData; error?: unknown };
 const timeLabel = (time: number) => time < 1 ? "0:00" : videoDurationLabel(time) || "0:00";
 
-export function paintAudioWaveform(canvas: HTMLCanvasElement, data: AudioWaveformData, verticalInset = 24) {
+export function paintAudioWaveform(canvas: HTMLCanvasElement, data: AudioWaveformData, verticalInset = 24, range?: { inMs: number; outMs: number }) {
   const width = canvas.clientWidth, height = canvas.clientHeight;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr);
@@ -35,9 +35,14 @@ export function paintAudioWaveform(canvas: HTMLCanvasElement, data: AudioWavefor
   context.strokeStyle = getComputedStyle(canvas).getPropertyValue("--bb-muted").trim() || "#949494";
   context.lineWidth = 1; context.beginPath();
   const amplitude = Math.max(0, height / 2 - verticalInset) * data.displayGain;
+  const firstFrame = range ? Math.max(0, Math.round(range.inMs * data.sampleRate / 1000)) : 0;
+  const lastFrame = range ? Math.round(range.outMs * data.sampleRate / 1000) : data.totalFrames;
+  const frames = lastFrame - firstFrame;
+  if (frames <= 0) return;
   for (let x = 0; x < width; x += 2) {
-    const start = Math.floor(x / width * data.totalFrames / data.framesPerPeak);
-    const end = Math.min(data.peaks.length / 2, Math.ceil((x + 2) / width * data.totalFrames / data.framesPerPeak));
+    const start = Math.floor((firstFrame + x / width * frames) / data.framesPerPeak);
+    if (firstFrame + x / width * frames >= data.totalFrames) break;
+    const end = Math.min(data.peaks.length / 2, Math.ceil((firstFrame + Math.min(width, x + 2) / width * frames) / data.framesPerPeak));
     let low = 0, high = 0;
     for (let i = start; i < end; i++) { low = Math.min(low, data.peaks[i * 2]); high = Math.max(high, data.peaks[i * 2 + 1]); }
     context.moveTo(x + .5, Math.min(height / 2 - high * amplitude, height / 2 - .5));

@@ -7,7 +7,7 @@ use crate::{
         ingest,
         paths::LibraryPaths,
         project_canvas::{insert_node_tx, touch_canvas_tx, NewCanvasNode},
-        sequence_render_plan::{seconds, MediaPlan, Preset, Segment},
+        sequence_render_plan::{seconds, MediaPlan, PlanBgm, PlanVoiceClip, Preset, Segment},
     },
     db::Database,
     error::{AppError, AppResult},
@@ -28,7 +28,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 fn fail(text: impl Into<String>) -> AppError {
     AppError::Media(text.into())
@@ -60,6 +60,28 @@ fn emit(app: &AppHandle, db: &Database, project: &str, id: &str) {
     if let Ok(value) = status(db, project, id) {
         let _ = app.emit("canvas-sequence://export-progress", value);
     }
+}
+
+fn voice_source(db: &Database, project: &str, asset: &str, expected_version: &str, freeze: bool)
+    -> AppResult<(PathBuf, i64, Option<String>)> {
+    let (version, duration) = crate::core::canvas_sequence::bgm_source(&*db.lock_conn()?, project, asset)?;
+    if version != expected_version { return Err(fail("旁白原件版本已变化")); }
+    let path = db.resolve_asset_original(asset)?;
+    if !freeze {
+        // The resolver checks readability. Compare the registered size and modification time
+        // without reading the recording, even when the library already has a SHA-256.
+        let fields: serde_json::Value = serde_json::from_str(&version)?;
+        let meta = fs::metadata(&path)?;
+        let mtime = meta.modified()?.duration_since(std::time::UNIX_EPOCH).ok().map(|v| v.as_secs() as i64);
+        if fields[0].as_u64().is_some_and(|size| size != meta.len())
+            || fields[1].as_i64().is_some_and(|t| Some(t) != mtime) {
+            return Err(fail("旁白原件版本已变化"));
+        }
+        return Ok((path, duration, None));
+    }
+    let hash = fingerprint(&path)?;
+    super::canvas_sequence_media::verify_source_version(&path, &version, &hash)?;
+    Ok((path, duration, Some(hash)))
 }
 
 pub(super) fn prepare_plan(
@@ -153,6 +175,48 @@ pub(super) fn prepare_plan(
             overlap_next_ms: s.transition.overlap(),
         });
     }
+    let bgm = match snap.bgm {
+        Some(settings) => {
+            let (version, duration_ms) = crate::core::canvas_sequence::bgm_source(
+                &*db.lock_conn()?, project, &settings.asset_id)?;
+            settings.validate(duration_ms)?;
+            let path = db.resolve_asset_original(&settings.asset_id)?;
+            let sha256 = if freeze {
+                let hash = fingerprint(&path)?;
+                super::canvas_sequence_media::verify_source_version(&path, &version, &hash)?;
+                Some(hash)
+            } else { None };
+            Some(PlanBgm { settings, path, version, duration_ms, sha256 })
+        }
+        None => None,
+    };
+    let mut voice_clips = Vec::new();
+    let mut voice_sources = HashMap::new();
+    for clip in snap.voice_clips {
+        if clip.state != "ready" || clip.muted || clip.volume <= 0. || clip.start_ms >= snap.duration_ms {
+            continue;
+        }
+        let (Some(asset), Some(expected_version)) = (clip.asset_id, clip.source_version) else { continue };
+        // Multiple blocks can refer to the same original. Resolve and check it once per plan.
+        let source = match voice_sources.entry((asset.clone(), expected_version.clone())) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let source = match voice_source(db, project, &asset, &expected_version, freeze) {
+                    Ok(source) => Some(source),
+                    Err(error @ AppError::Db(_)) => return Err(error),
+                    Err(_) => None,
+                };
+                entry.insert(source)
+            }
+        };
+        let Some((path, source_ms, hash)) = source else { continue };
+        let out_ms = clip.out_ms.min(*source_ms).min(clip.in_ms.saturating_add(snap.duration_ms - clip.start_ms));
+        if out_ms <= clip.in_ms { continue; }
+        voice_clips.push(PlanVoiceClip {
+            id: clip.id, asset_id: asset, path: path.clone(), version: expected_version, sha256: hash.clone(),
+            start_ms: clip.start_ms, in_ms: clip.in_ms, out_ms, volume: clip.volume, duck_bgm_db: clip.duck_bgm_db,
+        });
+    }
     let mut plan = MediaPlan {
         project_id: project.into(),
         sequence_id: sequence.into(),
@@ -160,6 +224,8 @@ pub(super) fn prepare_plan(
         revision: snap.revision,
         title: snap.title,
         preset: output,
+        bgm,
+        voice_clips,
         duration_ms: 0,
         segments,
     };
@@ -171,14 +237,22 @@ pub(super) fn prepare_plan(
 }
 #[tauri::command]
 pub async fn canvas_sequence_preview_plan(
+    app: AppHandle,
     db: State<'_, Arc<Database>>,
     project_id: String,
     sequence_id: String,
 ) -> AppResult<MediaPlan> {
     let db = db.inner().clone();
-    tokio::task::spawn_blocking(move || prepare_plan(&db, &project_id, &sequence_id, None, false))
-        .await
-        .map_err(|e| fail(e.to_string()))?
+    let plan = tokio::task::spawn_blocking(move || {
+        prepare_plan(&db, &project_id, &sequence_id, None, false)
+    }).await.map_err(|error| fail(error.to_string()))??;
+    if let Some(bgm) = &plan.bgm {
+        app.asset_protocol_scope().allow_file(&bgm.path).map_err(|error| fail(error.to_string()))?;
+    }
+    for voice in &plan.voice_clips {
+        app.asset_protocol_scope().allow_file(&voice.path).map_err(|error| fail(error.to_string()))?;
+    }
+    Ok(plan)
 }
 #[tauri::command]
 pub fn canvas_sequence_export_status(
@@ -321,6 +395,15 @@ pub async fn canvas_sequence_export_start(
     .await
     .map_err(|e| fail(e.to_string()))?
 }
+fn retry_plan(db: &Database, project: &str, job: &str) -> AppResult<MediaPlan> {
+    let raw: String = db.lock_conn()?.query_row(
+        "SELECT frozen_plan_json FROM canvas_video_export_jobs
+         WHERE id=?1 AND project_id=?2 AND status IN ('failed','interrupted','cancelled')",
+        params![job, project],
+        |row| row.get(0),
+    ).optional()?.ok_or_else(|| fail("只能重试已失败、取消或中断的原项目任务"))?;
+    Ok(serde_json::from_str(&raw)?)
+}
 #[tauri::command]
 pub async fn canvas_sequence_export_retry(
     app: AppHandle,
@@ -332,11 +415,15 @@ pub async fn canvas_sequence_export_retry(
 ) -> AppResult<String> {
     let db = db.inner().clone();
     let paths = paths.inner().clone();
-    tokio::task::spawn_blocking(move||{preflight()?;
-        let raw:String=db.lock_conn()?.query_row("SELECT frozen_plan_json FROM canvas_video_export_jobs WHERE id=?1 AND project_id=?2 AND status IN ('failed','interrupted','cancelled')",params![job_id,project_id],|r|r.get(0)).optional()?.ok_or_else(||fail("只能重试已失败、取消或中断的原项目任务"))?;
-        let plan:MediaPlan=serde_json::from_str(&raw)?;let id=job_key(request_id.as_deref())?;
-        if store_job(&db,&id,&plan)?{launch(app,db,paths,id.clone(),plan);}Ok(id)
-    }).await.map_err(|e|fail(e.to_string()))?
+    tokio::task::spawn_blocking(move || {
+        preflight()?;
+        let plan = retry_plan(&db, &project_id, &job_id)?;
+        let id = job_key(request_id.as_deref())?;
+        if store_job(&db, &id, &plan)? {
+            launch(app, db, paths, id.clone(), plan);
+        }
+        Ok(id)
+    }).await.map_err(|error| fail(error.to_string()))?
 }
 pub fn recover_exports(db: &Database, paths: &LibraryPaths) -> AppResult<()> {
     ingest::recover_sequence_publications(db, paths)?;
@@ -476,6 +563,32 @@ fn run(
             command.args(["-f", "lavfi", "-i", &dims]);
             audio.push(false);
         }
+    }
+    if let Some(bgm) = &plan.bgm {
+        if !active_job(db, id)? { return Err(fail("导出已取消")); }
+        let frozen = scratch.0.join("background-audio");
+        fs::copy(&bgm.path, &frozen)?;
+        if Some(fingerprint(&frozen)?).as_ref() != bgm.sha256.as_ref() {
+            return Err(fail("背景音乐原件已修改，此冻结版本无法导出"));
+        }
+        command.args(["-protocol_whitelist", "file,pipe", "-i"]).arg(frozen);
+    }
+    let mut staged_voice = HashMap::new();
+    for (i, clip) in plan.voice_clips.iter().enumerate() {
+        if !active_job(db, id)? { return Err(fail("导出已取消")); }
+        let key = (&clip.path, &clip.sha256);
+        let frozen = match staged_voice.get(&key) {
+            Some(file) => file,
+            None => {
+                let file = scratch.0.join(format!("voice-{i}"));
+                fs::copy(&clip.path, &file).map_err(|e| fail(format!("无法读取冻结的旁白原件：{e}")))?;
+                if Some(fingerprint(&file)?).as_ref() != clip.sha256.as_ref() {
+                    return Err(fail("旁白原件已修改，此冻结版本无法导出"));
+                }
+                staged_voice.entry(key).or_insert(file)
+            }
+        };
+        command.args(["-protocol_whitelist", "file,pipe", "-i"]).arg(frozen);
     }
     let graph = plan.filters_at(&audio, &display_starts)?;
     fs::write(scratch.0.join("filters.txt"), graph)?;
@@ -624,6 +737,8 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    include!("canvas_sequence_bgm_export_tests.rs");
+    include!("canvas_sequence_voice_export_tests.rs");
     #[test]
     #[ignore = "requires FFmpeg and ffprobe"]
     fn canvas_sequence_real_mixed_workflow_receipt_to_final_mp4() {
@@ -895,6 +1010,8 @@ mod tests {
                 include_placeholder_fallback: false,
             },
             duration_ms: 0,
+            bgm: None,
+            voice_clips: Vec::new(),
             segments,
         };
         plan.place().unwrap();

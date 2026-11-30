@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 struct Detached {
     previous_key: String,
     detached_key: String,
+    #[serde(default)]
+    voice_links: Vec<String>,
     loose: bool,
     section: bool,
     slot: Option<Slot>,
@@ -27,6 +29,7 @@ pub(crate) fn detach_node_tx(tx: &Transaction<'_>, project: &str, node: &str) ->
         let mut record = Detached {
             previous_key: super::state_key(tx, project, seq)?,
             detached_key: String::new(),
+            voice_links: Vec::new(),
             loose: doc.deleted,
             section: doc.section_node_id.as_deref() == Some(node),
             slot: None,
@@ -68,7 +71,13 @@ pub(crate) fn detach_node_tx(tx: &Transaction<'_>, project: &str, node: &str) ->
             if s.slot_kind == SlotKind::Clip && s.takes.is_empty()
                 || s.slot_kind != SlotKind::Clip && s.source_node_id == node
             {
-                doc.slots.remove(index);
+                let removed=doc.slots.remove(index);
+                for voice in &mut doc.voice_clips {
+                    if voice.linked_slot_id.as_ref()==Some(&removed.id) {
+                        record.voice_links.push(voice.id.clone());
+                        voice.linked_slot_id=None;
+                    }
+                }
             } else {
                 record.replacement = Some(s.clone());
             }
@@ -126,6 +135,11 @@ pub(crate) fn restore_node_tx(tx: &Transaction<'_>, project: &str, node: &str) -
                             })
                         })
                         .unwrap_or_else(|| record.index.min(doc.slots.len()));
+                    for voice in &mut doc.voice_clips {
+                        if voice.linked_slot_id.is_none() && record.voice_links.contains(&voice.id) {
+                            voice.linked_slot_id=Some(original.id.clone());
+                        }
+                    }
                     doc.slots.insert(index, original);
                 }
                 if let (Some(prior), Some(t)) = (record.after, record.prior_transition) {

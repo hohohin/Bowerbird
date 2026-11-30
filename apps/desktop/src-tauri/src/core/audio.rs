@@ -246,6 +246,58 @@ fn waveform_using(
         return Err(changed());
     }
     let stamp = Stamp::read(&source.path)?;
+    let waveform = cached_waveform(paths, &source, &stamp, Some(&source.version), decode,
+        || verify(db, asset, &source, &stamp))?;
+    db.conn.lock().unwrap().execute("UPDATE assets SET duration=?2 WHERE id=?1 AND store_path=?3 AND COALESCE((SELECT fingerprint FROM external_assets WHERE asset_id=?1),(SELECT sha256 FROM creative_file_fingerprints WHERE asset_id=?1))=?4 AND COALESCE(duration,0)<>?2",
+        params![asset,waveform.duration,source.stored,source.version])?;
+    verify(db, asset, &source, &stamp)?;
+    Ok(AudioWaveform {
+        source_version: source.version,
+        waveform,
+        source_path: source.path,
+    })
+}
+
+/// A video take carries the registered [size, mtime, hash] tuple. Reading its
+/// audio must not update the video's duration or change the take's identity.
+pub fn sequence_waveform(
+    paths: &LibraryPaths, db: &Database, asset: &str, version: &str,
+) -> AppResult<AudioWaveform> {
+    let lock = source_lock(asset);
+    let _guard = lock.lock().unwrap();
+    let current_version = || -> AppResult<String> {
+        Ok(db.lock_conn()?.query_row(
+            "SELECT json_array(a.size, a.file_mtime, COALESCE(e.fingerprint, f.sha256))
+             FROM assets a LEFT JOIN external_assets e ON e.asset_id=a.id
+             LEFT JOIN creative_file_fingerprints f ON f.asset_id=a.id
+             WHERE a.id=?1 AND NOT EXISTS(SELECT 1 FROM trashed_asset_originals WHERE asset_id=a.id)
+               AND NOT EXISTS(SELECT 1 FROM removed_missing_asset_originals WHERE asset_id=a.id)",
+            [asset], |r| r.get(0))?)
+    };
+    if current_version()? != version { return Err(changed()); }
+    let path = db.resolve_asset_original(asset)?;
+    if !external_files::video_path(&path) { return Err(changed()); }
+    let (size, mtime, hash): (Option<u64>, Option<i64>, Option<String>) = serde_json::from_str(version)?;
+    let hash = hash.as_deref().filter(|h| !h.is_empty());
+    let stamp = Stamp::read(&path)?;
+    let modified = fs::metadata(&path)?.modified()?.duration_since(UNIX_EPOCH).ok().map(|v| v.as_secs() as i64);
+    if size.is_some_and(|s| s != stamp.bytes) || (hash.is_none() && mtime.is_some() && mtime != modified) {
+        return Err(changed());
+    }
+    let source = Source { stored: path.to_string_lossy().into_owned(), path, version: version.into() };
+    let check = || {
+        if current_version()? != version || db.resolve_asset_original(asset)? != source.path
+            || Stamp::read(&source.path)? != stamp { return Err(changed()); }
+        Ok(())
+    };
+    let waveform = cached_waveform(paths, &source, &stamp, hash, &crate::media::audio::decode, check)?;
+    Ok(AudioWaveform { source_version: source.version, source_path: source.path, waveform })
+}
+
+fn cached_waveform(
+    paths: &LibraryPaths, source: &Source, stamp: &Stamp, fingerprint: Option<&str>,
+    decode: &dyn Fn(&Path) -> AppResult<Waveform>, check: impl Fn() -> AppResult<()>,
+) -> AppResult<Waveform> {
     let key = format!(
         "{:x}",
         Sha256::digest(
@@ -254,21 +306,22 @@ fn waveform_using(
     );
     let directory = paths.root.join("audio-waveforms");
     let destination = directory.join(format!("{key}.json"));
-    let waveform = if let Some(waveform) = read_cache(&destination, &source, &stamp) {
+    let waveform = if let Some(waveform) = read_cache(&destination, source, stamp) {
         touch(&destination);
         waveform
     } else {
         // Validate the already indexed revision on cache miss only. Hot requests do
         // not hash or decode the original again, including across folder references.
-        if external_files::fingerprint(&source.path)? != source.version {
+        let actual_hash = fingerprint.map(|_| external_files::fingerprint(&source.path)).transpose()?;
+        if fingerprint.is_some_and(|hash| Some(hash) != actual_hash.as_deref()) {
             return Err(changed());
         }
-        verify(db, asset, &source, &stamp)?;
+        check()?;
         let waveform = decode(&source.path)?;
         if !waveform.valid() {
             return Err(AppError::Media("音频波形无效，请检查文件是否完整".into()));
         }
-        verify(db, asset, &source, &stamp)?;
+        check()?;
         publish(
             &directory,
             &destination,
@@ -281,15 +334,8 @@ fn waveform_using(
         )?;
         waveform
     };
-    verify(db, asset, &source, &stamp)?;
-    db.conn.lock().unwrap().execute("UPDATE assets SET duration=?2 WHERE id=?1 AND store_path=?3 AND COALESCE((SELECT fingerprint FROM external_assets WHERE asset_id=?1),(SELECT sha256 FROM creative_file_fingerprints WHERE asset_id=?1))=?4 AND COALESCE(duration,0)<>?2",
-        params![asset,waveform.duration,source.stored,source.version])?;
-    verify(db, asset, &source, &stamp)?;
-    Ok(AudioWaveform {
-        source_version: source.version,
-        waveform,
-        source_path: source.path,
-    })
+    check()?;
+    Ok(waveform)
 }
 
 #[cfg(test)]

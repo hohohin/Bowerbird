@@ -143,6 +143,8 @@
 
 ## 播放视频、悬停预览并保存截帧
 
+配音卡和项目音频通过同一套旁白编辑操作绑定到播放线。读取区间、音源版本、缺失状态和镜头绑定可复用 [旁白数据模块](../../apps/desktop/src-tauri/src/core/canvas_sequence/voice_track.rs)，画板拖入与音轨编辑可复用 [旁白轨组件](../../apps/desktop/src/components/SequenceVoiceTrack.tsx)。
+
 画板多镜头剪辑使用 [SequenceEditorDock](../../apps/desktop/src/components/SequenceEditorDock.tsx) 与 [SequencePlaybackEngine](../../apps/desktop/src/lib/sequencePlaybackEngine.ts)。读取、预览、冻结导出和显式运行时生成参考的公共边界见 [画板播放线与成片导出](../VIDEO-MEDIA.md#画板播放线磁吸播放条与成片导出)。
 
 - 用途／关键词：VideoPlayer、视频播放、悬停、当前帧、尾帧、sourceKey、来源版本。

@@ -444,6 +444,7 @@ pub(super) fn run_with_timeout(
     timeout: Duration,
     mut report: impl FnMut(&Stage),
 ) -> AppResult<Stage> {
+    job.provider.ensure_enabled()?;
     if cancel.load(Ordering::SeqCst) {
         return Err(error("生成已取消，可以重新生成"));
     }

@@ -131,6 +131,9 @@ pub(super) fn apply(
         EditOp::RemoveSlot { slot_id } => {
             let i = slot_index(doc, slot_id)?;
             doc.slots.remove(i);
+            for voice in &mut doc.voice_clips {
+                if voice.linked_slot_id.as_ref() == Some(slot_id) { voice.linked_slot_id = None; }
+            }
             if let Some(last) = doc.slots.last_mut() {
                 last.transition = Transition::Cut;
             }
@@ -185,6 +188,24 @@ pub(super) fn apply(
             }
             set_clip(tx, &doc.project_id, take, clip, changes)?;
         }
+        EditOp::AttachVoiceClip { voice_node_id, asset_id, linked_slot_id, start_ms } =>
+            super::voice_track::attach(tx, doc, voice_node_id, asset_id, linked_slot_id, *start_ms)?,
+        EditOp::UpdateVoiceClip { voice_clip_id, patch } =>
+            super::voice_track::update(tx, doc, voice_clip_id, patch)?,
+        EditOp::RemoveVoiceClip { voice_clip_id } => {
+            let index = super::voice_track::index(doc, voice_clip_id)?;
+            doc.voice_clips.remove(index);
+        }
+        EditOp::AlignSlotToVoice { voice_clip_id } => {
+            super::voice_track::align(tx, doc, voice_clip_id, changes)?;
+            super::workflow::shorten_dissolves(tx,doc);
+        }
+        EditOp::SetBgm { bgm } => {
+            let (_, duration) = super::bgm_source(tx, &doc.project_id, &bgm.asset_id)?;
+            bgm.validate(duration)?;
+            doc.bgm = Some(bgm.clone());
+        }
+        EditOp::ClearBgm => doc.bgm = None,
         EditOp::SetTransition {
             slot_id,
             transition,

@@ -1,6 +1,7 @@
 import type { Asset } from "./types";
 
 export interface VoiceCardSettings {
+  provider?: import("./voice").VoiceProvider;
   id?: string;
   sampleText?: string;
   seed?: number;
@@ -8,6 +9,8 @@ export interface VoiceCardSettings {
   clip?: { assetId: string; start: number; end: number; name: string; transcript: string };
 }
 export interface VoiceCardRequest {
+  provider?: import("./voice").VoiceProvider;
+  receipt?: import("./voice").VoiceOutputReceipt;
   key: string;
   jobId?: string;
   previewKey?: string;

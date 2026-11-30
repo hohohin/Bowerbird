@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,22 +8,73 @@ import { chromium } from "../../html-renderer/node_modules/playwright/index.mjs"
 // This fixture keeps the full production workspace, global history and preview dock.
 // Only the native transport is replaced. Native tests handle immutable media and SQLite.
 function install() {
-    const ids = ['qaA', 'qaB', 'qaC', 'qaD'], nodes = ids.map((id, i) => ({ id, assetId: id, projectId: 'p', threadId: 't', role: 'reference', kind: 'asset', hiddenAt: null, positionLocked: false, createdAt: 1, updatedAt: 1, x: 100 + i * 315, y: 60 + (i % 2) * 75, width: 150, height: 125, zIndex: 1, payloadJson: JSON.stringify({ schema_version: 1, snapshot: { name: id, width: 160, height: 90 } }) }));
+    const ids = ['qaA', 'qaB', 'qaC', 'qaD'], nodes = ids.map((id, i) => ({ id, assetId: id, projectId: 'p', threadId: 't', role: 'reference', kind: 'asset', hiddenAt: null, positionLocked: false, createdAt: 1, updatedAt: 1, x: 100 + i * 315, y: 60 + (i % 2) * (sessionStorage.getItem("qa-separated-rows") ? 260 : 75), width: 150, height: 125, zIndex: 1, payloadJson: JSON.stringify({ schema_version: 1, snapshot: { name: id, width: 160, height: 90 } }) }));
     sessionStorage.setItem('reference-drafts', JSON.stringify(ids.map(id => ({ id, name: id, ext: 'mp4', source: 'imported', duration: 1, width: 160, height: 90, store_path: '/f/' + id + '.mp4', thumb_path: null }))));
+    const voiceScene = sessionStorage.getItem("qa-voice-scene") === "yes";
+    const audio = id => ({id, name:id === "narr-audio" ? "画板原音频" : "角色对白", ext:"wav", store_path:"/qa-media/tone.wav", duration:id==="narr-audio" ? .8 : 1.2, source:"imported", created_at:1});
+    if (voiceScene) {
+      nodes.push({...nodes[0],id:"narr-node",assetId:"narr-audio",x:130,y:260,width:180,height:100});
+      const drafts = JSON.parse(sessionStorage.getItem("reference-drafts"));
+      sessionStorage.setItem("reference-drafts", JSON.stringify([...drafts,audio("narr-audio")]));
+    }
     sessionStorage.setItem('reference-fixture', JSON.stringify({ canvas: { projectId: 'p', draftJson: '{}', createdAt: 1, updatedAt: 1 }, nodes, edges: [], groups: [], groupItems: [], executionLinks: [], threads: [{ id: 't', projectId: 'p', title: 'QA', archivedAt: null }], view: { projectId: 'p', panX: 24, panY: 28, zoom: .95, sourcePanelWidth: 300, viewMode: 'canvas', timelineScope: 'all' } }));
-    const model = { order: [], revision: 0, history: [], calls: [] };
+    const model = { order: [], revision: 0, history: [], calls: [], bgm: null, ranges: {}, released: [], voiceClips: [], lastGood: {}, jobs: [], waveRequests: [], version:1 };
+    const load = HTMLMediaElement.prototype.load;
+    HTMLMediaElement.prototype.load = function () {
+        if (!this.getAttribute("src")) model.released.push(this.tagName);
+        return load.call(this);
+    };
     window.qa = model;
-    const shot = (id, i) => ({ id: 'slot-' + id, slotKind: 'clip', sourceNodeId: id, primaryNodeId: id, activeTakeId: 'take-' + id, takes: [{ id: 'take-' + id, nodeId: id, assetId: id, sourceVersion: 'v1', outputKey: null }], plannedDurationMs: 1000, transition: { type: 'cut' }, state: 'ready', prompt: null, referenceAssetId: null, mediaError: null, assetId: id, clip: { inMs: 0, outMs: 1000, speed: 1, volume: 1, muted: false, fadeInMs: 0, fadeOutMs: 0 }, startMs: 1000 * i, effectiveMs: 1000 });
-    const snap = () => !model.order.length ? null : ({ id: 'qa-sequence', projectId: 'p', title: 'QA', revision: model.revision, sectionNodeId: null, aspectRatio: '16:9', fpsNum: 25, fpsDen: 1, durationMs: 1000 * model.order.length, slots: model.order.map(shot), latestExport: null });
+    const shot = (id, i) => voiceScene && id === "qaB" ? {
+      id:"slot-qaB",slotKind:"generation",sourceNodeId:id,primaryNodeId:id,activeTakeId:null,takes:[],plannedDurationMs:model.planned ?? 1000,
+      transition:{type:"cut"},state:"pending",prompt:"待生成镜头",referenceAssetId:null,mediaError:null,assetId:null,clip:null,startMs:i*1000-(model.dissolve?200:0),effectiveMs:model.planned ?? 1000
+    } : ({ id: 'slot-' + id, slotKind: 'clip', sourceNodeId: id, primaryNodeId: id, activeTakeId: 'take-' + id, takes: [{ id: 'take-' + id, nodeId: id, assetId: id, sourceVersion: 'v1', outputKey: null }], plannedDurationMs: 1000, transition: model.dissolve && i===0 ? {type:'dissolve',durationMs:200} : { type: 'cut' }, state: 'ready', prompt: null, referenceAssetId: null, mediaError: null, assetId: id, clip: { inMs: 200, outMs: 2200, speed: 2, ...model.ranges[id], volume: 1, muted: false, fadeInMs: 0, fadeOutMs: 0 }, startMs: 1000 * i, effectiveMs: 1000 });
+    const voiceSnapshot = () => model.voiceClips.map(clip => {
+      const doc=JSON.parse(sessionStorage.getItem("workflow-p") || '{"document":{"nodes":[]}}').document;
+      const card=doc.nodes.find(n=>n.id===clip.voiceNodeId);
+      const published=card?.outputs.image?.assetIds?.[0];
+      if(published) model.lastGood[card.id]=published;
+      const assetId=clip.assetId ?? (card ? model.lastGood[card.id] ?? null : null);
+      const duration=assetId ? (assetId==="narr-audio" ? model.version === 1 ? 800 : 1500 : assetId==="speech-2-out" ? 1900 : 1200) : null;
+      return {...clip,assetId,sourceVersion:assetId ? "v"+model.version : null, sourceDurationMs:duration, outMs:clip.outMs ?? duration ?? 0,
+        state:clip.voiceNodeId && !card || model.unavailable === assetId && assetId ? "unavailable" : assetId ? "ready" : "pending"};
+    });
+    const snap = () => !model.order.length ? null : ({ id: 'qa-sequence', projectId: 'p', title: 'QA', revision: model.revision, sectionNodeId: null, aspectRatio: '16:9', fpsNum: 25, fpsDen: 1, durationMs: 1000 * model.order.length, slots: model.order.map(shot), bgm: model.bgm, voiceClips:voiceSnapshot(), latestExport: null });
     let transport;
     Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, get: () => transport, set: value => {
             const fallback = value.invoke.bind(value);
             transport = { ...value, invoke: async (cmd, args) => {
+                    if (voiceScene && cmd === "voice_environment") return {phase:"ready",message:"就绪",can_install:false};
+                    if (voiceScene && cmd === "voice_snapshot") return {voices:[{id:"speaker",name:"配音员",asset_id:"reference",reference:"/qa-media/tone.wav"}],config:{},jobs:model.jobs,assets:model.jobs.filter(j=>j.asset_id).map(j=>audio(j.asset_id))};
+                    if (voiceScene && cmd === "voice_start") {
+                      const job={id:"speech-"+(model.jobs.length+1),project:args.project,request_key:args.requestKey,text:args.text,
+                        provider:args.provider,asset_id:null,purpose:"speech",status:"running",message:"合成中",voice_id:args.voiceId};
+                      model.jobs.push(job); return job.id;
+                    }
+                    if (voiceScene && cmd === "voice_job") {
+                      const job=model.jobs.find(j=>j.id===args.id || j.request_key===args.requestKey);
+                      return job?{job,asset:job.asset_id && !model.holdReceipt ? audio(job.asset_id):null}:null;
+                    }
+                    if (voiceScene && cmd === "get_assets_by_ids") {
+                      const assets=await fallback(cmd,args);
+                      return [...(assets??[]),...args.assetIds.filter(id=>(id==="narr-audio" || id.startsWith("speech-"))&&!assets?.some(a=>a.id===id)).map(audio)];
+                    }
+                    if (voiceScene && cmd === "audio_waveform" && !args.sequenceVersion) {
+                      const version=model.version;
+                      model.waveRequests.push({assetId:args.assetId,version});
+                      if (args.assetId === "narr-audio" && model.holdWave) { model.holdWave=false; await new Promise(resolve=>{model.finishWave=resolve;}); }
+                      return {sourceVersion:"sha-"+version,duration:version===1?.8:1.5, sampleRate:100,channels:1,framesPerPeak:10,
+                        totalFrames:version===1?80:150,peaks:Array.from({length:version===1?8:15},(_,i)=>i<(version===1?8:3)?[-1,1]:[0,0])};
+                    }
                     if (cmd === 'canvas_sequence_list') {
                         return snap() ? [snap()] : [];
                     }
+                    if (cmd === "material_catalog_assets" && args.projectId === "p") return [{ id:"qaMusic", name:"试用配乐", ext:"wav", store_path:"/qa-media/tone.wav", duration:4 }];
+                    if (cmd === "audio_waveform" && args.sequenceVersion === "v1") return { sourceVersion:"v1",duration:.8,
+                        sampleRate:100,channels:1,framesPerPeak:10,totalFrames:80,peaks:Array.from({length:8},()=>[-.8,.8]) };
                     if (cmd === 'canvas_sequence_preview_plan')
-                        return { projectId: 'p', sequenceId: 'qa-sequence', revision: model.revision, durationMs: 1000 * model.order.length, preset: { width: 160, height: 90 }, segments: model.order.map((id, i) => ({ slotId: 'slot-' + id, nodeId: id, title: id, assetId: id, path: null, version: 'v1', posterPath: null, inMs: 0, outMs: 1000, speed: 1, gain: 1, fadeInMs: 0, fadeOutMs: 0, startMs: 1000 * i, durationMs: 1000, overlapNextMs: 0 })) };
+                        return { projectId: 'p', sequenceId: 'qa-sequence', revision: model.revision, durationMs: 1000 * model.order.length, preset: { width: 160, height: 90 },
+                            bgm: model.bgm && {...model.bgm, path:"/qa-media/tone.wav", version:"qa", durationMs:4000}, segments: model.order.map((id, i) => ({ slotId: 'slot-' + id, nodeId: id, title: id, assetId: id, path: null, version: 'v1', posterPath: "/qa-media/monitor.jpg", inMs: 200, outMs: 2200, speed: 2, gain: 1, fadeInMs: 0, fadeOutMs: 0, startMs: 1000 * i, durationMs: 1000, overlapNextMs: 0 })) };
                     if (cmd === 'canvas_sequence_mutate') {
                         const { op, expectedRevision } = args.request;
                         model.calls.push({ op, expectedRevision });
@@ -37,7 +88,7 @@ function install() {
                         }
                         if (expectedRevision !== null && expectedRevision !== model.revision)
                             throw Error('unexpected revision');
-                        const tok = String(model.history.push([...model.order]) - 1);
+                        const tok = String(model.history.push(structuredClone({ order:model.order, ranges:model.ranges, bgm:model.bgm, voiceClips:model.voiceClips, planned:model.planned })) - 1);
                         if (op.type === 'create_sequence')
                             model.order = op.nodeIds;
                         else if (op.type === 'insert_slot')
@@ -48,8 +99,21 @@ function install() {
                                 throw Error('incorrect endpoints');
                             model.order = model.order.slice(0, 2);
                         }
-                        else if (op.type === 'restore')
-                            model.order = [...model.history[Number(op.token)]];
+                        else if (op.type === 'restore') Object.assign(model, structuredClone(model.history[Number(op.token)]));
+                        else if (op.type === 'split_slot') model.order.splice(model.order.indexOf(op.slotId.slice(5)) + 1, 0, 'qaSplit');
+                        else if (op.type === 'remove_slot') model.order = model.order.filter(id => id !== op.slotId.slice(5));
+                        else if (op.type === 'update_clip_range') model.ranges[op.nodeId] = {inMs:op.inMs,outMs:op.outMs};
+                        else if (op.type === "attach_voice_clip") model.voiceClips.push({id:"voice-"+model.revision,voiceNodeId:op.voiceNodeId??null,assetId:op.assetId??null,
+                          linkedSlotId:op.linkedSlotId??null,startMs:op.startMs,inMs:0,outMs:null,volume:1,muted:false,duckBgmDb:-10});
+                        else if (op.type === "update_voice_clip") Object.assign(model.voiceClips.find(c=>c.id===op.voiceClipId),op.patch);
+                        else if (op.type === "remove_voice_clip") model.voiceClips=model.voiceClips.filter(c=>c.id!==op.voiceClipId);
+                        else if (op.type === "align_slot_to_voice") {
+                          const v=voiceSnapshot().find(c=>c.id===op.voiceClipId);
+                          if (v.linkedSlotId === "slot-qaB") model.planned=2000;
+                          else model.ranges[v.linkedSlotId.slice(5)]={inMs:200,outMs:200+2*(v.outMs-v.inMs)};
+                        }
+                        else if (op.type === 'set_bgm') model.bgm = op.bgm;
+                        else if (op.type === 'clear_bgm') model.bgm = null;
                         else
                             throw Error('unexpected ' + op.type);
                         model.revision++;
@@ -68,10 +132,17 @@ let browser;
 try {
     await server.listen();
     browser = await chromium.launch({ channel: process.env.BOWERBIRD_TEST_BROWSER || (process.platform === "win32" ? "msedge" : "chrome"), headless: true });
-    const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+    const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 });
     page.setDefaultTimeout(16000);
     const problems = [];
     page.on("pageerror", error => problems.push(error.message));
+    await page.route("**/qa-media/monitor.jpg*", route => route.fulfill({ path:join(root,"../../dev-doc/ui-studies/canvas-video-sequence/studio.jpg"), contentType:"image/jpeg" }));
+    const wav = Buffer.alloc(44 + 32000 * 2);
+    wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ",8);
+    wav.writeUInt32LE(16,16); wav.writeUInt16LE(1,20); wav.writeUInt16LE(1,22);
+    wav.writeUInt32LE(8000,24); wav.writeUInt32LE(16000,28); wav.writeUInt16LE(2,32); wav.writeUInt16LE(16,34);
+    wav.write("data",36); wav.writeUInt32LE(wav.length - 44,40);
+    await page.route("**/qa-media/tone.wav*", route => route.fulfill({ body:wav,contentType:"audio/wav" }));
     await page.addInitScript(install);
     await page.goto(server.resolvedUrls.local[0] + entry);
     const pen = page.getByRole("button", { name: "播放线工具" }), card = id => page.locator(`[data-canvas-node-id="${id}"]`), edge = index => page.locator(".canvas-sequence-hit").nth(index), clips = page.locator(".sequence-dock-clip");
@@ -130,7 +201,9 @@ try {
     assert.deepEqual(await ids(), ['slot-qaA', 'slot-qaB', 'slot-qaC']);
     assert.deepEqual(await callTypes(), ['create_sequence', 'insert_slot', 'disconnect_slots', 'restore']);
     const board = await page.locator('[data-canvas-stage]').boundingBox(), dock = await page.locator('.sequence-editor-dock').boundingBox();
-    assert.ok(Math.abs((board.y + board.height) - (dock.y + dock.height)) < 35, JSON.stringify({ board, dock }));
+    const composer = await page.locator(".canvas-composer-host").boundingBox();
+    const availableBottom = Math.min(board.y + board.height, composer.y);
+    assert.ok(availableBottom >= dock.y + dock.height && availableBottom - (dock.y + dock.height) < 35, JSON.stringify({board, composer, dock}));
     assert.deepEqual(await pos(), start);
     assert.equal(await page.locator('.sequence-editor-dock .canvas-sequence-edge').count(), 0);
     await pen.click();
@@ -192,8 +265,288 @@ try {
             assert.deepEqual(await page.evaluate(()=>qa.calls.map(c=>c.expectedRevision)),[null,1]);
         }
     }
+    await page.evaluate(() => sessionStorage.setItem("qa-separated-rows", "1"));
+    await page.reload();
+    const mod = process.platform === "darwin" ? "Meta" : "Control";
+    await card("qaC").click({ modifiers:[mod] });
+    await card("qaB").click({ modifiers:[mod] });
+    await card("qaA").click({ modifiers:[mod] });
+    await card("qaC").click({ button:"right" });
+    await page.getByRole("menuitem", {name:"按位置串成播放线"}).click();
+    await clips.nth(2).waitFor();
+    assert.deepEqual(await ids(), ["slot-qaA","slot-qaC","slot-qaB"]);
+    assert.deepEqual(await callTypes(), ["create_sequence"]);
+    assert.deepEqual(await page.locator("[data-playline-badge]").allTextContents(),["#01 · 1.0s","#02 · 1.0s","#03 · 1.0s"]);
+
+    const review = page.locator(".sequence-dock-monitor"), dockRoot = page.locator(".sequence-editor-dock");
+    const waitCanvas = async minWidth => page.waitForFunction(width => {
+      const el = document.querySelector(".sequence-dock-monitor"), rect = el.getBoundingClientRect();
+      return rect.width >= width && Math.abs(el.width - Math.round(rect.width * devicePixelRatio)) <= 2
+        && Math.abs(el.height - Math.round(rect.height * devicePixelRatio)) <= 2;
+    }, minWidth);
+    await waitCanvas(315);
+    // The clip covers source 0.2..2.2s while its audio stops at 0.8s. Only the first ~30% carries ink.
+    await page.waitForFunction(() => {
+      const el = document.querySelector(".sequence-clip-waveform");
+      if (!el?.width || !el.height) return false;
+      const ctx=el.getContext("2d"), alpha=x=>ctx.getImageData(Math.round(el.width*x),0,2,el.height).data.some((v,i)=>i%4===3&&v);
+      return alpha(.1) && !alpha(.65);
+    });
+    const evidence = process.env.BOWERBIRD_SEQUENCE_UI_EVIDENCE;
+    if (evidence) { await mkdir(evidence,{recursive:true}); await dockRoot.screenshot({path:join(evidence,"sequence-expanded.png")}); }
+    await page.getByRole("button",{name:"影院放大预览"}).click();
+    await waitCanvas(800);
+    assert.equal(await page.locator("dialog:modal").count(),1);
+    assert.equal(await review.count(),1);
+    if (evidence) await page.screenshot({path:join(evidence,"sequence-cinema.png")});
+    await page.keyboard.press("Escape");
+    await waitCanvas(315);
+    await page.waitForFunction(()=>!document.querySelector("dialog:modal"));
+    assert.equal(await page.getByRole("button",{name:"影院放大预览"}).evaluate(b=>b===document.activeElement),true);
+
+    const seek=page.getByRole("slider",{name:"序列播放头"});
+    async function headAt(ticks) {
+      await seek.focus(); await seek.press("Home"); await review.focus();
+      for(let i=0;i<ticks;i++) await page.keyboard.press("Shift+ArrowRight");
+      assert.equal(Number(await seek.inputValue()),ticks*200);
+    }
+    const lastOp=()=>page.evaluate(()=>qa.calls.at(-1)?.op);
+    async function undoTo(type) {
+      await page.waitForFunction(t=>qa.calls.at(-1)?.op.type===t,type);
+      await page.keyboard.press(mod+"+z");
+      await page.waitForFunction(()=>qa.calls.at(-1)?.op.type==="restore");
+      await page.waitForFunction(()=>!document.querySelector(".sequence-dock-play").disabled);
+    }
+    await headAt(2);
+    await page.keyboard.press("ArrowLeft"); assert.equal(Number(await seek.inputValue()),360);
+    await page.keyboard.press("ArrowRight"); assert.equal(Number(await seek.inputValue()),400);
+    await page.keyboard.press("[");
+    assert.deepEqual(await lastOp(),{type:"update_clip_range",nodeId:"qaA",inMs:1000,outMs:2200});
+    await undoTo("update_clip_range");
+    await headAt(2); await page.keyboard.press("]");
+    assert.deepEqual(await lastOp(),{type:"update_clip_range",nodeId:"qaA",inMs:200,outMs:1000});
+    await undoTo("update_clip_range");
+    await headAt(7);
+    await page.keyboard.press("s");
+    assert.deepEqual(await lastOp(),{type:"split_slot",slotId:"slot-qaC",atTimelineOffsetMs:400});
+    await undoTo("split_slot");
+    await clips.first().focus(); await page.keyboard.press("Backspace");
+    await page.waitForFunction(()=>qa.calls.at(-1)?.op.type==="remove_slot");
+    assert.deepEqual(await lastOp(),{type:"remove_slot",slotId:"slot-qaA"});
+    assert.equal(await card("qaA").count(),1);
+    await undoTo("remove_slot");
+    const callsBefore = (await callTypes()).length;
+    await page.locator("[data-canvas-stage]").focus(); await page.keyboard.press("Backspace");
+    assert.equal((await callTypes()).length,callsBefore);
+    await headAt(0);
+    await page.keyboard.press("l");
+    await page.getByRole("button",{name:"暂停序列"}).waitFor();
+    await page.getByText("2×",{exact:true}).waitFor();
+    await page.keyboard.press("k"); await page.getByRole("button",{name:"播放序列"}).waitFor();
+    await page.keyboard.press("j"); await page.getByText("0.5×",{exact:true}).waitFor();
+    await page.keyboard.press("k");
+
+    await page.getByRole("button",{name:"添加音乐"}).click();
+    const query=page.getByRole("searchbox",{name:"搜索项目音频"});
+    await query.fill("节奏"); await query.press("Backspace"); await query.press("s");
+    assert.equal((await callTypes()).length,callsBefore);
+    await page.getByText("没有匹配的项目音频").waitFor();
+    await query.fill("试用");
+    await page.getByRole("button",{name:"试用配乐"}).click();
+    await page.waitForFunction(()=>qa.calls.at(-1)?.op.type==="set_bgm");
+    assert.equal((await lastOp()).bgm.assetId,"qaMusic");
+    const musicForm=dockRoot.locator(".sequence-dock-bgm form");
+    await musicForm.getByRole("spinbutton",{name:"音乐起点 ms"}).fill("2000");
+    await musicForm.getByRole("checkbox",{name:"循环"}).check();
+    await musicForm.getByRole("button",{name:"应用音乐设置"}).click();
+    await page.waitForFunction(()=>qa.bgm?.offsetMs===2000 && qa.bgm.loop);
+    const releases=await page.evaluate(()=>qa.released.length);
+    await page.getByRole("button",{name:"收起播放条"}).click();
+    await page.waitForFunction(n=>qa.released.slice(n).filter(t=>t==="VIDEO").length===3 && qa.released.slice(n).includes("AUDIO"),releases);
+    assert.ok((await review.boundingBox()).width<=85);
+    await page.getByRole("button",{name:"展开播放条"}).click();
+    await waitCanvas(315);
+    await page.getByRole("button",{name:"移除音乐"}).click();
+    await page.waitForFunction(()=>qa.bgm===null);
+    await review.focus(); await undoTo("clear_bgm");
+    assert.equal(await page.evaluate(()=>qa.bgm.offsetMs),2000);
+    const beforeClose=await page.evaluate(()=>qa.released.length);
+    await page.getByRole("button",{name:"关闭预览坞"}).click();
+    await dockRoot.waitFor({state:"detached"});
+    await page.waitForFunction(n=>qa.released.slice(n).filter(t=>t==="VIDEO").length===3 && qa.released.slice(n).includes("AUDIO"),beforeClose);
+    await page.evaluate(()=>{sessionStorage.setItem("qa-voice-scene","yes");sessionStorage.removeItem("qa-separated-rows");});
+    await page.reload();
+    await pen.click(); await card("qaA").click(); await card("qaB").click();
+    await clips.nth(1).waitFor(); await page.keyboard.press("Escape");
+    await page.evaluate(async()=>{
+      const {canvasWorkflowController}=await import("/src/lib/canvasWorkflowRuntime.ts");
+      const {newWorkflowNode}=await import("/src/lib/canvasWorkflow.ts");
+      window.store.setState({cloudAuth:{logged_in:true,user_id:"qa"},cloudEntitlement:{user_id:"qa",tier:"pro",offline_state:"fresh",is_test_account:true,
+        balances:{daily:0,sub:0,topup:0},generation_services:[],policy:{can_use_byo:true,can_use_cloud:true}}});
+      const ctrl=canvasWorkflowController("p");
+      await ctrl.edit([...ctrl.document.nodes,{...newWorkflowNode("voice",560,55,"codex"),id:"narr-card",voice:{id:"speaker"},prompt:"第一句对白"}]);
+      await ctrl.flush();
+    });
+    const voiceCard=page.locator('[data-workflow-card="narr-card"]').first();
+    const lane=page.locator("[data-sequence-voice-drop]"), blocks=page.locator("[data-voice-clip]");
+    async function dropAt(from,fraction) {
+      const b=await from.boundingBox(), dst=await lane.boundingBox();
+      assert.ok(b && dst);
+      await page.mouse.move(b.x+Math.min(25,b.width*.25),b.y+Math.min(10,b.height*.5));
+      await page.mouse.down(); await page.mouse.move(dst.x+dst.width*fraction,dst.y+dst.height/2,{steps:20}); await page.mouse.up();
+    }
+    await dropAt(voiceCard.locator("header").first(),.23);
+    await blocks.first().waitFor();
+    assert.equal(await blocks.first().getAttribute("data-state"),"pending");
+    assert.ok(Math.abs((await lastOp()).startMs-460)<10);
+    await blocks.first().click();
+    const text=voiceCard.getByRole("textbox",{name:"配音台词"});
+    await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="配音台词");
+    await text.fill("这是正式的新台词");
+    assert.equal(await page.evaluate(()=>qa.jobs.length),0);
+    await voiceCard.getByRole("button",{name:"生成配音"}).click();
+    await page.waitForFunction(()=>qa.jobs.length===1);
+    async function notifyJob(id,status,project="p") {
+      await page.evaluate(async ({id,status,project})=>{
+        const job=qa.jobs.find(j=>j.id===id);
+        await window.__TAURI_INTERNALS__.invoke("plugin:event|emit",{event:"voice://job-updated",
+          payload:{project,id,purpose:"speech",request_key:job?.request_key,status}});
+      }, {id,status,project});
+    }
+    await notifyJob("speech-1","succeeded","other-project");
+    await notifyJob("speech-1","succeeded");
+    assert.equal(await blocks.first().getAttribute("data-state"),"pending");
+    await page.evaluate(()=>Object.assign(qa.jobs[0],{status:"succeeded",asset_id:"speech-1-out",message:"完成"}));
+    await page.evaluate(()=>{qa.holdReceipt=true;});
+    await notifyJob("speech-1","succeeded");
+    assert.equal(await blocks.first().getAttribute("data-state"),"pending");
+    await page.evaluate(()=>{qa.holdReceipt=false;});
+    await notifyJob("speech-1","succeeded");
+    await page.waitForFunction(()=>document.querySelector("[data-voice-clip]")?.dataset.state==="ready");
+    assert.equal(await page.evaluate(()=>qa.jobs[0].provider),"voxcpm2");
+    const form=dockRoot.locator(".sequence-voice-parameters");
+    await text.fill("改词后由用户再次生成");
+    assert.equal(await page.evaluate(()=>qa.jobs.length),1);
+    await voiceCard.getByRole("button",{name:"生成配音"}).click();
+    await page.waitForFunction(()=>qa.jobs.length===2);
+    assert.equal(await form.getByRole("spinbutton",{name:"出点 ms"}).inputValue(),"1200");
+    await page.evaluate(()=>Object.assign(qa.jobs[1],{status:"succeeded",asset_id:"speech-2-out",message:"完成"}));
+    await notifyJob("speech-2","succeeded");
+    await page.waitForFunction(()=>document.querySelector(".sequence-voice-parameters [name=outMs]")?.value==="1900");
+    await notifyJob("speech-1","succeeded");
+    assert.equal(await form.getByRole("spinbutton",{name:"出点 ms"}).inputValue(),"1900");
+    await form.getByRole("spinbutton",{name:"开始 ms"}).fill("300");
+    await form.getByRole("spinbutton",{name:"出点 ms"}).fill("700");
+    await form.getByLabel("绑定镜头").selectOption("slot-qaA");
+    await form.getByRole("button",{name:"应用旁白设置"}).click();
+    await page.waitForFunction(()=>qa.calls.at(-1).op.type==="update_voice_clip");
+    assert.deepEqual((await lastOp()).patch,{linkedSlotId:"slot-qaA",startMs:300,outMs:700});
+    await form.getByRole("button",{name:"按旁白时长对齐镜头"}).click();
+    await undoTo("align_slot_to_voice");
+    await form.getByLabel("绑定镜头").selectOption("slot-qaB");
+    await form.getByRole("button",{name:"应用旁白设置"}).click();
+    await page.waitForFunction(()=>qa.voiceClips[0].linkedSlotId==="slot-qaB");
+    await form.getByRole("button",{name:"按旁白时长对齐镜头"}).click();
+    await dockRoot.getByText("镜头已对齐至 2.00 秒").waitFor();
+    await undoTo("align_slot_to_voice");
+    await page.evaluate(()=>{qa.holdWave=true;});
+    await dropAt(card("narr-node"),.62);
+    await blocks.nth(1).waitFor();
+    assert.equal((await lastOp()).assetId,"narr-audio");
+    await page.waitForFunction(()=>typeof qa.finishWave==="function");
+    const refresh=()=>page.evaluate(()=>window.__TAURI_INTERNALS__.invoke("plugin:event|emit",{event:"canvas-sequence://updated",payload:{projectId:"p"}}));
+    await page.evaluate(()=>{qa.version=2;});
+    await refresh();
+    await page.waitForFunction(()=>qa.waveRequests.some(r=>r.assetId==="narr-audio" && r.version===2));
+    await page.evaluate(()=>qa.finishWave());
+    await page.waitForFunction(()=>{
+      const el=document.querySelectorAll("[data-voice-clip]")[1]?.querySelector("canvas");
+      if (!el?.width) return false;
+      const ink=x=>{
+        const w=4, bitmap=el.getContext("2d").getImageData(Math.floor(el.width*x),0,w,el.height).data;
+        let rows=0; for(let y=0;y<el.height;y++) if(Array.from({length:w},(_,col)=>bitmap[4*(y*w+col)+3]).some(Boolean)) rows++;
+        return rows;
+      };
+      return ink(.15)>ink(.8)+1;
+    });
+    await blocks.nth(1).click();
+    await form.getByRole("spinbutton",{name:"出点 ms"}).waitFor({state:"attached"});
+    assert.equal(await form.getByRole("spinbutton",{name:"出点 ms"}).inputValue(),"1500");
+    await form.getByRole("button",{name:"打开原音频"}).click();
+    await page.getByRole("button",{name:"关闭预览",exact:true}).click();
+    await notifyJob("speech-older","succeeded"); await notifyJob("speech-1","failed");
+    assert.equal(await blocks.first().getAttribute("data-state"),"ready");
+    await page.evaluate(()=>{qa.unavailable="narr-audio";}); await refresh();
+    await page.waitForFunction(()=>document.querySelectorAll("[data-voice-clip]")[1]?.dataset.state==="unavailable");
+    assert.equal(await blocks.nth(1).locator("canvas").count(),0);
+    await page.evaluate(()=>{qa.unavailable=null;}); await refresh();
+    await page.waitForFunction(()=>document.querySelectorAll("[data-voice-clip]")[1]?.dataset.state==="ready");
+    await page.getByRole("button",{name:"添加音乐"}).click();
+    await page.getByRole("button",{name:"试用配乐"}).click();
+    const bgm=dockRoot.locator(".sequence-dock-bgm form");
+    await bgm.getByRole("spinbutton",{name:"音乐起点 ms"}).fill("3000");
+    await bgm.getByRole("button",{name:"应用音乐设置"}).click();
+    await dockRoot.locator('[data-bgm-end-ms="1000"]').waitFor();
+    const cut=await dockRoot.locator('[data-cut-slot="slot-qaB"]').boundingBox(), music=await dockRoot.locator("[data-bgm-end-ms]").boundingBox();
+    assert.ok(Math.abs(cut.x-music.x-music.width)<2,"music ends at the second shot cut");
+    await bgm.getByRole("checkbox",{name:"循环"}).check();
+    await bgm.getByRole("button",{name:"应用音乐设置"}).click();
+    await dockRoot.locator('[data-bgm-end-ms="2000"][data-loop=true]').waitFor();
+    await page.evaluate(()=>{qa.dissolve=true;qa.revision++;}); await refresh();
+    const blend=dockRoot.getByRole("img",{name:"叠化"});
+    await blend.waitFor();
+    const rulerCut=dockRoot.locator('[data-cut-slot="slot-qaB"]');
+    await rulerCut.click(); assert.equal(Number(await seek.inputValue()),800);
+    const trackScroll=dockRoot.locator(".sequence-track-scroll");
+    const trackPositions=()=>page.evaluate(()=>["[data-cut-slot='slot-qaB']",'.sequence-cut-map i','.sequence-track-head i',".sequence-music-lane",".sequence-voice-lanes"].map(s=>document.querySelector(s).getBoundingClientRect().left));
+    const aligned=await trackPositions();
+    assert.ok(Math.abs(aligned[0]-aligned[1])<2 && Math.abs(aligned[0]-aligned[2])<2);
+    if(evidence) await dockRoot.screenshot({path:join(evidence,"sequence-voice-tracks.png")});
+    await trackScroll.evaluate(el=>{el.style.width="240px";el.scrollLeft=48;});
+    const scrolled=await trackPositions();
+    assert.ok((await trackScroll.evaluate(el=>el.scrollLeft))>0);
+    assert.ok(Math.abs(scrolled[0]-scrolled[1])<2 && Math.abs(scrolled[0]-scrolled[2])<2 && Math.abs(scrolled[3]-scrolled[4])<2);
+    await trackScroll.evaluate(el=>{el.style.width="";el.scrollLeft=0;});
+    await page.evaluate(async()=>{
+      const {canvasWorkflowController}=await import("/src/lib/canvasWorkflowRuntime.ts"), ctrl=canvasWorkflowController("p");
+      await ctrl.edit(ctrl.document.nodes.filter(n=>n.id!=="narr-card")); await ctrl.flush();
+    });
+    await page.waitForFunction(()=>document.querySelector("[data-voice-clip]")?.dataset.state==="unavailable");
+    assert.equal(await blocks.nth(1).getAttribute("data-state"),"ready");
+    await blocks.first().click(); await form.getByRole("button",{name:"移出旁白"}).click(); await undoTo("remove_voice_clip");
+    assert.equal(await blocks.count(),2);
+    const durations=await page.evaluate(async()=>{
+      const {compileAgentPrompt,newWorkflowNode}=await import("/src/lib/canvasWorkflow.ts");
+      const {executeAgentCard}=await import("/src/lib/canvasWorkflowCardExecutors.ts");
+      const manual="景别由远到近", node={...newWorkflowNode("agent",10,10,"codex"),skill:"hyperframes",targetDurationMs:1250,prompt:manual};
+      const step={}, submitted=[];
+      const host={step:async(_,__,patch)=>Object.assign(step,patch),chatResult:async()=>{submitted.push(step.agentInput.prompt);return null;}};
+      const submit=()=>executeAgentCard(host,{runId:"isolated",step,node,halted:()=>false,orderedAssets:[],outputTargets:[],agentVisualProfile:null,agentInput:compileAgentPrompt(node,{})});
+      await submit();node.targetDurationMs=3600;await submit();
+      return {submitted,manual:node.prompt,ordinary:compileAgentPrompt({...node,skill:null},{}).prompt,legacy:compileAgentPrompt({...node,targetDurationMs:undefined},{}).prompt};
+    });
+    assert.match(durations.submitted[0],/1250 毫秒/);assert.equal(durations.submitted[1],durations.submitted[0]);
+    assert.equal(durations.ordinary,durations.manual);assert.equal(durations.legacy,durations.manual);
+    const providerCheck=await page.evaluate(async()=>{
+      const {voiceApi}=await import("/src/lib/voice.ts");
+      const {canvasWorkflowController}=await import("/src/lib/canvasWorkflowRuntime.ts");
+      const {newWorkflowNode}=await import("/src/lib/canvasWorkflow.ts");
+      const ctrl=canvasWorkflowController("p"), before=qa.jobs.length;
+      const fetcher=window.fetch; let external=0, message="";
+      window.fetch=(input,init)=>{const url=new URL(input instanceof Request?input.url:String(input),location.href); if(url.origin!==location.origin) external++; return fetcher(input,init);};
+      try{
+        try{await voiceApi.start("p","关闭的提供商","speaker",undefined,"off",undefined,undefined,"doubao_tts");}catch(e){message=String(e);}
+        await ctrl.edit([...ctrl.document.nodes,{...newWorkflowNode("voice",520,80,"codex"),id:"gated-voice",voice:{id:"speaker",provider:"doubao_tts"},prompt:"不应提交"}]);await ctrl.flush();
+        try{await ctrl.start("gated-voice",true);}catch{}
+      }finally{window.fetch=fetcher;}
+      return {before,after:qa.jobs.length,external,message};
+    });
+    assert.equal(providerCheck.before,providerCheck.after);assert.equal(providerCheck.external,0);assert.match(providerCheck.message,/尚未开放/);
+    const gated=page.locator('[data-workflow-card="gated-voice"]').first();
+    await gated.getByText("当前语音引擎尚未开放",{exact:true}).waitFor();
+    assert.equal(await gated.getByRole("button",{name:"生成配音"}).count(),0);
     assert.deepEqual(problems, []);
-    console.log('CanvasWorkspace playback line gestures, geometry, dock and undo passed.');
+    console.log('CanvasWorkspace playline, cinema, BGM, voice card generation, waveform revisions, track alignment, provider gating and undo passed.');
 }
 finally {
     await browser?.close();

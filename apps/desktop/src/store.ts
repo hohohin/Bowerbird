@@ -209,6 +209,7 @@ export type DescribeTask =
 
 type CanvasDeletionTarget = { assetIds: string[]; removeFromCanvas: () => void };
 type CanvasMenuSelection = {
+  onSequence?: () => void;
   primaryNodeId?: string;
   projectId: string;
   nodeIds: string[];

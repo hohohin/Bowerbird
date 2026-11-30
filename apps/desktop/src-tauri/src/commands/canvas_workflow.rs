@@ -3,7 +3,7 @@ use std::{collections::{HashMap, HashSet}, future::Future, sync::Arc};
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 use crate::{db::Database, error::{AppError, AppResult}};
 use crate::cloud::{AuthClient, EntitlementService};
 use super::project_canvas::run_canvas_db;
@@ -354,7 +354,7 @@ impl Database {
         })
     }
     #[cfg(test)]
-    fn workflow_save(&self, project_id: &str, revision: i64, document: Value) -> AppResult<i64> {
+    pub(crate) fn workflow_save(&self, project_id: &str, revision: i64, document: Value) -> AppResult<i64> {
         self.workflow_save_with_content(project_id, revision, document, None)
     }
 
@@ -362,7 +362,7 @@ impl Database {
     fn workflow_save_with_content(&self, project_id: &str, revision: i64, document: Value, created_content: Option<&NewCanvasNode>) -> AppResult<i64> {
         let assets = validate_workflow_save(project_id, &document, created_content)?;
         self.with_workflow_save_transaction(project_id, revision, |tx, previous| {
-            Self::write_workflow(tx, project_id, revision, &document, created_content, &assets, previous)
+            Self::write_workflow(tx, project_id, revision, &document, created_content, &assets, previous).map(|(revision,_)|revision)
         })
     }
 
@@ -391,7 +391,7 @@ impl Database {
         created_content: Option<&NewCanvasNode>,
         assets: &HashSet<String>,
         previous: &Value,
-    ) -> AppResult<i64> {
+    ) -> AppResult<(i64,Vec<(String,i64)>)> {
         validate_schedule_claims(previous, document)?;
         // Conversation history keeps its native row. Its single visible Agent projection
         // owns placement and visibility, including undo of a removed card.
@@ -428,9 +428,9 @@ impl Database {
         let next_revision = revision + 1;
         tx.execute("INSERT INTO canvas_workflows(project_id,revision,document_json) VALUES (?1,?2,?3) ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision,document_json=excluded.document_json", params![project_id, next_revision, document.to_string()])?;
         sync_workflow_runs_tx(&tx, project_id, next_revision, document)?;
-        crate::core::canvas_sequence::sync_outputs_tx(&tx, project_id, document)?;
+        let changed=crate::core::canvas_sequence::sync_outputs_tx(&tx, project_id, document)?;
         tx.commit()?;
-        Ok(next_revision)
+        Ok((next_revision,changed))
     }
 }
 
@@ -454,20 +454,32 @@ pub async fn canvas_workflow_get(db: State<'_, Arc<Database>>, project_id: Strin
     run_canvas_db(db.inner(), move |db| db.workflow_get(&project_id)).await
 }
 #[tauri::command]
-pub async fn canvas_workflow_save(db: State<'_, Arc<Database>>, auth: State<'_, AuthClient>, entitlement: State<'_, EntitlementService>, project_id: String, revision: i64, document: Value, created_content: Option<NewCanvasNode>) -> AppResult<i64> {
-    save_workflow_with_authorization(db.inner(), project_id, revision, document, created_content, || {
+pub async fn canvas_workflow_save(app: AppHandle, db: State<'_, Arc<Database>>, auth: State<'_, AuthClient>, entitlement: State<'_, EntitlementService>, project_id: String, revision: i64, document: Value, created_content: Option<NewCanvasNode>) -> AppResult<i64> {
+    let (saved,changed)=save_workflow_with_changes(db.inner(), project_id.clone(), revision, document, created_content, || {
         require_pro(&auth, &entitlement)
-    }).await
+    }).await?;
+    for (id, revision) in changed {
+        let _=app.emit("canvas-sequence://updated",json!({"projectId":project_id,"sequenceId":id,"revision":revision}));
+    }
+    Ok(saved)
 }
 
+#[cfg(test)]
 async fn save_workflow_with_authorization<F>(
+    db: &Arc<Database>, project_id:String, revision:i64, document: Value,
+    created_content:Option<NewCanvasNode>, authorize:impl FnOnce()->F,
+) -> AppResult<i64> where F:Future<Output=AppResult<()>> {
+    save_workflow_with_changes(db,project_id,revision,document,created_content,authorize).await.map(|(r,_)|r)
+}
+
+async fn save_workflow_with_changes<F>(
     db: &Arc<Database>,
     project_id: String,
     revision: i64,
     document: Value,
     created_content: Option<NewCanvasNode>,
     authorize: impl FnOnce() -> F,
-) -> AppResult<i64>
+) -> AppResult<(i64,Vec<(String,i64)>)>
 where
     F: Future<Output = AppResult<()>>,
 {
