@@ -131,7 +131,7 @@ try {
   assert.equal(await editor.evaluate(el => getComputedStyle(el, '::before').opacity), '0', 'focus hides placeholder');
   for (const theme of ['dark', 'light']) {
     await page.evaluate(value => document.documentElement.dataset.theme = value, theme);
-    for (const mode of ['图片', '视频', '对话']) {
+    for (const mode of ['图片', '视频', 'Agent']) {
       await dock.getByRole('button', { name: mode, exact: true }).click();
       assert.equal(await dock.getByRole('button', { name: mode, exact: true }).getAttribute('aria-pressed'), 'true');
       assert.equal(await dock.locator('.composer-mode-picker > button[aria-pressed="true"]').count(), 1);
@@ -193,10 +193,10 @@ try {
   for (const [width, theme] of [[1440, 'dark'], [840, 'light']]) {
     await page.setViewportSize({ width, height: 900 });
     await page.evaluate(value => document.documentElement.dataset.theme = value, theme);
-    for (const [mode, message] of [['图片', /即梦.*未登录/], ['视频', /即梦.*未登录/], ['对话', /ChatGPT.*未登录/]]) {
+    for (const [mode, message] of [['图片', /即梦.*未登录/], ['视频', /即梦.*未登录/], ['Agent', /ChatGPT.*未登录/]]) {
       await dock.getByRole('button', { name: mode, exact: true }).click();
       await assertFeedbackInEditorColumn(dock.getByRole('status').filter({ hasText: message }));
-      if (mode === '对话') await assertFeedbackInEditorColumn(dock.getByText(/Enter 换行/));
+      if (mode === 'Agent') await assertFeedbackInEditorColumn(dock.getByText(/Enter 换行/));
     }
   }
   await dock.getByRole('button', { name: '图片', exact: true }).click();

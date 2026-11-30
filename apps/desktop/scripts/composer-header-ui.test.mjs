@@ -22,7 +22,7 @@ try {
     await page.setViewportSize({ width, height: 1000 });
     await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
     const positions = [];
-    for (const name of ['图片', '视频', '对话']) {
+    for (const name of ['图片', '视频', 'Agent']) {
       await page.getByRole('group', { name: '创作方式' }).getByRole('button', { name, exact: true }).click();
       // Compare settled positions, after the existing composer mode transition.
       await page.waitForTimeout(400);

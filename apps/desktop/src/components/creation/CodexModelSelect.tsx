@@ -1,5 +1,5 @@
 import { useStore } from "zustand";
-import { Brain, Cpu, RotateCw } from "lucide-react";
+import { Brain, Cpu, RotateCw, Zap } from "lucide-react";
 import { DSH_MODELS, selectChatCodexModel, type ChatCodexOptions } from "../../lib/localChat";
 import { codexModelCatalog } from "../../lib/chatCapabilities";
 import { TacticalSelect } from "../TacticalSelect";
@@ -12,9 +12,9 @@ export function useChatCodexModels() {
 
 const effortLabels: Record<string, string> = { off: "关闭", max: "最高", none: "无推理", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "极高" };
 const serviceDefaultLabel = "跟随服务配置";
-export function CodexModelSelect({ value, onChange, catalog, disabled, allowServiceDefault = false, provider = "codex-local", compact = false }: {
+export function CodexModelSelect({ value, onChange, catalog, disabled, allowServiceDefault = false, provider = "codex-local", compact = false, codexStyle = false }: {
   allowServiceDefault?: boolean; provider?: import("../../lib/localChat").ChatProvider; value: ChatCodexOptions; onChange: (options: ChatCodexOptions) => void; catalog: ReturnType<typeof useChatCodexModels>; disabled?: boolean;
-  compact?: boolean;
+  compact?: boolean; codexStyle?: boolean;
 }) {
   const codex = provider === "codex-local";
   const name = codex ? "Codex" : "DSH";
@@ -31,7 +31,7 @@ export function CodexModelSelect({ value, onChange, catalog, disabled, allowServ
   const effortLabel = effortValue ? effortName(effortValue) : serviceDefault && !modelValue ? serviceDefaultLabel : loading ? "读取中…" : "无可选强度";
   return <div className="chat-codex-options" aria-busy={loading}>
     <TacticalSelect aria-label={name + " 模型"} title={compact ? `${name} 模型 · ${modelLabel}` : name + " 模型"} aria-description={compact ? modelLabel : undefined}
-      icon={compact ? <Cpu size={13} /> : undefined} value={modelValue} disabled={disabled || loading || !models.length}
+      icon={compact ? codexStyle ? <Zap size={13} /> : <Cpu size={13} /> : undefined} value={modelValue} disabled={disabled || loading || !models.length}
       onValueChange={next => onChange(selectChatCodexModel(value, next, models))}>
       {serviceDefault && <option value="">{serviceDefaultLabel}</option>}
       {!models.length && !value.model && <option value="" disabled>{loading ? "读取模型…" : "无可用模型"}</option>}
@@ -39,7 +39,7 @@ export function CodexModelSelect({ value, onChange, catalog, disabled, allowServ
       {models.map(item => <option key={item.model} value={item.model}>{item.displayName || item.model}</option>)}
     </TacticalSelect>
     <TacticalSelect aria-label={name + " 推理强度"} title={compact ? `${name} 推理强度 · ${effortLabel}` : name + " 推理强度"} aria-description={compact ? effortLabel : undefined}
-      icon={compact ? <Brain size={13} /> : undefined} value={effortValue} disabled={disabled || loading || !efforts.length}
+      icon={compact && !codexStyle ? <Brain size={13} /> : undefined} value={effortValue} disabled={disabled || loading || !efforts.length}
       onValueChange={next => onChange({ model: model?.model, reasoningEffort: next })}>
       {serviceDefault && !modelValue && !effortValue && <option value="" disabled>{serviceDefaultLabel}</option>}
       {!efforts.length && !value.reasoningEffort && <option value="" disabled>{loading ? "读取中…" : "无可选强度"}</option>}

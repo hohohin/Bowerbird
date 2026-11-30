@@ -10,7 +10,7 @@
 
 ## 画板工具收纳组
 
-容器、基础内容、工作流和工具箱共用 [CanvasToolGroup](../../apps/desktop/src/components/CanvasToolGroup.tsx)。宿主提供工具名称、图标、可用状态和选用回调。组件负责记忆外层工具及鼠标、键盘手势，弹层沿用 `app-context-menu` 表面和悬浮滚动条。画板宿主继续负责卡片放置、发条附着和权益入口。Agent 工具和卡片共用 [WorkflowLayerPresentation](../../apps/desktop/src/components/WorkflowLayerPresentation.tsx) 的图标。
+容器、基础内容、工作流和工具箱共用 [CanvasToolGroup](../../apps/desktop/src/components/CanvasToolGroup.tsx)。宿主提供工具名称、图标、可用状态和选用回调。组件负责记忆外层工具及鼠标、键盘手势，弹层沿用 `app-context-menu` 表面和悬浮滚动条。画板宿主继续负责卡片放置、发条附着和权益入口。Agent 工具、工作流卡片、创作框模式按钮和对话详情共用 [WorkflowLayerPresentation](../../apps/desktop/src/components/WorkflowLayerPresentation.tsx) 的 AgentCardIcon。
 
 ## 让新界面沿用主题、按钮和字段
 
@@ -123,7 +123,7 @@ H3 图片卡和视频卡在原文框下复用 `H3OptimizationActions` 和 `H3Pro
 - Codex CLI 和本机 DSH 共用 [AgentCardQuestion](../../apps/desktop/src/components/AgentCardQuestion.tsx)。提问与工作流卡片的右上关闭按钮共用 `canvas-tactical-card-close` 样式。待答快照与回答分别使用 `localChat.questions` 和 `localChat.answerQuestion`，桌面根据 provider 将答案交给原生会话。
 - Agent 卡片的回复操作在 [AgentCardConversation](../../apps/desktop/src/components/AgentCardConversation.tsx)。复制与详情共用 `useCopyChatReply`，重跑沿用画布的单卡运行入口。
 - 付费确认复用 [ChatPaidConfirmation](../../apps/desktop/src/components/ChatPaidConfirmation.tsx) 与 [localChatPaid](../../apps/desktop/src/lib/localChatPaid.ts)。普通发送传当前轮报价，工作流按模型汇总本次执行范围，经同一弹窗确认后向原生透传授权。
-- 本机／Cloud 来源使用 `creation/ChatProviderSelect.tsx`，模型和推理参数使用 `creation/CodexModelSelect.tsx`，由 Agent 卡片、`CreationBoard` 和 `LocalChatPanel` 共用。Agent 卡片启用选择器的紧凑图标显示。能力快照由 [chatCapabilities.ts](../../apps/desktop/src/lib/chatCapabilities.ts) 在主窗口启动时读取。Cloud 报价按登录账号隔离，本机 Codex 安装／登录变化后重读目录，DSH 设置结果同步到所有选择器。发送仍由原生执行路径验证。
+- 本机／Cloud 来源使用 `creation/ChatProviderSelect.tsx`，模型和推理参数使用 `creation/CodexModelSelect.tsx`，由 Agent 卡片、`CreationBoard` 和 `LocalChatPanel` 共用。Agent 卡片和对话详情共用紧凑的模型与推理图标。详情显示当前会话来源及额度提示，并把选择器、附件和发送放在同一行。本机 Codex 根据已载入会话的来源采用专属样式，通过 CodexModelSelect 的 `codexStyle` 使用单个模型图标，沿用相同的菜单与选项。用时行只折叠同轮已有的公开工具记录，视频交付继续独立展示。能力快照由 [chatCapabilities.ts](../../apps/desktop/src/lib/chatCapabilities.ts) 在主窗口启动时读取。Cloud 报价按登录账号隔离，本机 Codex 安装／登录变化后重读目录，DSH 设置结果同步到所有选择器。发送仍由原生执行路径验证。
 - 型号及支持的推理强度来自 `localChat.models()` 的本机 CLI 能力目录。只用于桌面对话，不把图片生成 provider 当成 Codex 子模型；Cloud 隐藏且不发送这些参数。
 - 参数属于下一轮消息，未发送选择随草稿保留，已发送选择从会话恢复。更换型号时重新核对该型号支持的强度，过期选项不静默替换。
 

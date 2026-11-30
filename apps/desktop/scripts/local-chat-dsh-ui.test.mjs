@@ -36,7 +36,7 @@ try {
   await composer.locator('.ProseMirror').waitFor();
   const expand = composer.getByRole('button', { name: '展开创作描述', exact: true });
   if (await expand.count()) await expand.click();
-  await page.getByRole('group', { name: '创作方式' }).getByRole('button', { name: '对话', exact: true }).click();
+  await page.getByRole('group', { name: '创作方式' }).getByRole('button', { name: 'Agent', exact: true }).click();
   const entitlement = page.getByRole('checkbox', {name: '本机权益', exact: true});
   await entitlement.uncheck();
   await openMenu();

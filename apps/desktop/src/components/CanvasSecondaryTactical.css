@@ -163,37 +163,6 @@ html .app-popover.model-select-menu { border:1px solid var(--bb-line);border-rad
 .canvas-tactical .local-chat-card-title { font-weight:500; }
 .canvas-tactical .local-chat-card-heading small { font:9px ui-monospace,Consolas,monospace;letter-spacing:.3px; }
 .canvas-tactical .canvas-chat-history { border-color:var(--cs-rule);border-radius:8px;background:var(--cs-card);box-shadow:var(--cs-lift); }
-.local-chat-heading-icon { border-radius:0;color:var(--holo-ink);background:transparent; }
-.local-chat-message.is-user { border-color:transparent;border-radius:0;background:var(--holo-field); }
-.local-chat-message.is-assistant .local-chat-message-label strong { color:var(--bb-ink-soft); }
-.local-chat-message-label time { font-family:ui-monospace,Consolas,monospace;font-size:9px; }
-.local-chat-text pre { border-color:transparent;border-radius:0;background:var(--holo-field); }
-.local-chat-text p code { border-radius:2px; }
-.local-chat-tool,.local-chat-card-action { border-color:transparent;border-top-color:var(--bb-line);border-radius:0;background:transparent; }
-.local-chat-tool summary>svg { stroke-width:1.5; }
-.local-chat-card-action-buttons button { border-color:transparent;border-radius:0;background:var(--holo-selection);color:var(--holo-ink); }
-.local-chat-card-action-buttons button:hover { color:var(--holo-ink);border-color:transparent;background:var(--holo-primary); }
-.local-chat-reply-area { border-top-color:transparent;background:var(--bb-surface); }
-.local-chat-reply-box { border-color:transparent;border-radius:0;background:var(--holo-field); }
-.local-chat-reply-box:focus-within { border-color:transparent;outline:1px dashed var(--holo-ink);outline-offset:2px; }
-.local-chat-provider { border-color:transparent;border-radius:0;background:transparent; }
-.local-chat-provider-avatar { border-radius:2px; }
-.local-chat-status-dot { border-radius:0; }
-.local-chat-add-image { border-color:transparent;border-radius:0;background:transparent; }
-.local-chat-add-image:hover { border-color:transparent;color:var(--holo-ink);background:var(--holo-hover); }
-.local-chat-send { border-radius:0;background:var(--holo-primary);color:var(--holo-on-primary); }
-.local-chat-send.is-stop { background:var(--holo-selection);color:var(--holo-ink); }
-.local-chat-reference>button:first-child,.local-chat-reference-remove { border-color:transparent;border-radius:2px; }
-.local-chat-reference-remove:focus-visible { outline-offset:1px; }
-.local-chat-latest { border-color:var(--bb-line);border-radius:4px;color:var(--bb-ink-soft); }
-.local-chat-search { border-color:transparent;border-radius:0;background:var(--holo-field); }
-.local-chat-search:focus-within { border-color:transparent;outline:1px dashed var(--holo-ink);outline-offset:2px; }
-.local-chat-history-entry { position:relative;border-color:transparent;border-radius:0;background:transparent; }
-.local-chat-history-entry:hover { border-color:transparent;background:var(--holo-hover); }
-.local-chat-history-entry[aria-current="true"] { border-color:transparent;background:var(--holo-selection); }
-.local-chat-history-entry[aria-current="true"]::after { content:"";position:absolute;right:5px;bottom:5px;width:3px;height:3px;background:var(--holo-pixel);box-shadow:var(--holo-glow);pointer-events:none; }
-.local-chat-history-entry-title svg { color:var(--bb-muted); }
-:is(.local-chat-panel,.local-chat-history) button:focus-visible { outline:1px dashed var(--holo-ink);outline-offset:3px; }
 
 /* Timeline rows use compact square records, with open separators and explicit focus. */
 .canvas-tactical .creative-timeline-layout { background:var(--cs-base); }
@@ -291,15 +260,14 @@ html .app-popover.model-select-menu { border:1px solid var(--bb-line);border-rad
 @media (prefers-reduced-motion:no-preference) {
   .composer-glass :is(.composer-mode-picker>button,.composer-add-material,.composer-chat-history,.composer-collapse,.composer-description-actions .composer-expand,.generation-send-button):hover:not(:disabled),
   .model-select .model-select-trigger:hover,.model-select-menu :is(.model-select-option,.model-select-local):hover:not(:disabled),
-  .local-chat-history-entry:hover,.local-chat-card-action-buttons button:hover:not(:disabled),
   .workflow-generation-history-popover li button:hover,.workflow-template-library button:hover:not(:disabled),.workflow-reference-menu button:hover:not(:disabled),
   .canvas-tactical .canvas-text-stylebar button:hover,
   .canvas-tactical .creative-timeline-locate:hover,.canvas-tactical .canvas-frequent-heading button:hover:not(:disabled) { animation:canvas-tactical-contact 160ms steps(1,end); }
 }
 @media (forced-colors:active) {
-  .composer-glass .composer-mode-thumb,.composer-glass .generation-send-button:not(:disabled),.local-chat-send,
+  .composer-glass .composer-mode-thumb,.composer-glass .generation-send-button:not(:disabled),
   .workflow-template-library button[aria-pressed="true"] { background:Highlight;color:HighlightText;forced-color-adjust:none; }
-  .canvas-tactical .canvas-chat-node,.local-chat-history-entry,.local-chat-reply-box,
+  .canvas-tactical .canvas-chat-node,
   .workflow-template-library :is(input,textarea,:is(select, .tactical-select-trigger),button) { border-color:ButtonText; }
   html .app-popover.model-select-menu,.model-select .model-select-trigger,
   .composer-glass .composer-parameters .model-select .model-select-trigger { background:Canvas;color:CanvasText;border-color:ButtonText;box-shadow:none; }
