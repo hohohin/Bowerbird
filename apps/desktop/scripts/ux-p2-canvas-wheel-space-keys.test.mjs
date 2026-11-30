@@ -5,7 +5,7 @@ import { chromium } from "../../html-renderer/node_modules/playwright/index.mjs"
 const fixture = "virtual:canvas-wheel-space-keys";
 const server = await createServer({
   cacheDir: ".tmp/canvas-wheel-space-keys/vite",
-  server: { host: "127.0.0.1", port: 0, hmr: false, watch: null },
+  server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false, watch: null },
   plugins: [{
     name: "canvas-wheel-space-keys-fixture",
     resolveId(id) { if (id === fixture) return "\0" + fixture; },

@@ -123,6 +123,7 @@ try {
   await panel.getByRole('button', { name: '取回回复', exact: true }).click();
   await panel.getByText('花影入月', { exact: true }).waitFor();
   assert.equal(await panel.getByRole('button', {name:'DSH 设置', exact:true}).count(), 0);
+  await page.getByRole('checkbox', { name: 'Cloud 已登录', exact: true }).check();
   await openSettings();
   await settings.getByRole('button', {name: '手动配置服务地址', exact:true}).click();
   assert.equal(await settings.getByRole('textbox', { name: '服务地址', exact: true }).inputValue(), 'http://127.0.0.1:3081');
@@ -145,7 +146,6 @@ try {
   assert.doesNotMatch(await panel.innerText(), /MALFORMED_RESPONSE/);
 
   await panel.getByRole('button', { name: '发起新对话', exact: true }).click();
-  await page.getByRole('checkbox', { name: 'Cloud 已登录', exact: true }).check();
   await page.getByRole('checkbox', { name: '本机权益', exact: true }).uncheck();
   await openMenu();
   await menu.getByRole('button', { name: 'DSH · Cloud', exact: true }).click();
@@ -155,7 +155,7 @@ try {
   await composer.getByRole('combobox', {name: 'DSH 模型'}).click();
   await page.getByRole('option', {name: /Pro/i}).click();
   await composer.getByRole('combobox', {name: 'DSH 推理强度'}).click();
-  await page.getByRole('option', {name: 'high', exact:true}).click();
+  await page.getByRole('option', {name: '高', exact:true}).click();
   await composer.getByRole('button', { name: '发送', exact: true }).click();
   await panel.waitFor();
   assert.match(await panel.locator('.local-chat-provider').innerText(), /DSH · Cloud · 0 Bcoin/);
