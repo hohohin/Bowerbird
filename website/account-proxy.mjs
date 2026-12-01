@@ -6,6 +6,7 @@ const ROUTES = new Map([
   ["GET /functions/v1/wechat-login", ["state", "forceFunctionRegion"]],
   ["POST /functions/v1/wechat-login", ["forceFunctionRegion"]],
   ["GET /functions/v1/entitlement", ["forceFunctionRegion"]],
+  ["POST /functions/v1/entitlement", ["forceFunctionRegion"]],
   ["POST /functions/v1/redeem-code", ["forceFunctionRegion"]],
   ["POST /functions/v1/comfy-download", ["forceFunctionRegion"]],
   ["GET /functions/v1/create-checkout", ["forceFunctionRegion"]],
@@ -103,6 +104,9 @@ export function createAccountProxy({
         "/functions/v1/create-checkout", "/functions/v1/checkout-status"].includes(path)) {
         const bearer = request.headers.authorization;
         if (typeof bearer !== "string" || !/^Bearer [^\s]{1,8192}$/.test(bearer)) throw fail(401);
+        // Edge verifies the signature and account. Reject non-JWT credentials here.
+        if (path === "/functions/v1/entitlement" && request.method === "POST"
+          && !/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/.test(bearer)) throw fail(401);
         headers.Authorization = bearer;
       }
       let body;
@@ -114,6 +118,8 @@ export function createAccountProxy({
         try { parsed = JSON.parse(body.toString("utf8")); } catch { throw fail(400); }
         if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") throw fail(400);
         if (otp && (typeof parsed.email !== "string" || parsed.phone)) throw fail(400);
+        if (path === "/functions/v1/entitlement"
+          && (parsed.action !== "start_trial" || Object.keys(parsed).length !== 1)) throw fail(400);
       }
       timer = setTimeout(() => controller.abort(), timeoutMs);
       const result = await fetchImpl(target, { method: request.method, headers, body, redirect: "manual", signal: controller.signal });

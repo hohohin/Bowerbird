@@ -6,7 +6,7 @@ import { defineConfig } from "vite";
 // pages at their public URLs, including the account SDK loaded at runtime.
 const EXTRA_FILES = [
   "account-sdk.js", "app.bundle.js", "app-v2.bundle.js", "user-error.js",
-  "billing.js", "assets/logo.png",
+  "assets/logo.png",
   "wechat-callback.html", "wechat-callback.css",
   "admin/index.html", "admin/admin.js", "admin/admin.css",
 ];

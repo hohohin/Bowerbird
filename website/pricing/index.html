@@ -4,13 +4,15 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#100e0e" />
-    <meta name="description" content="比较 Bowerbird 免费版与 Pro 的功能、订阅价格和赠币规则，查看 Bcoin 充值包并估算自定义充值金额。" />
+    <meta name="description" content="比较 Bowerbird 免费版、Pro 和 Studio，在线购买 Pro 或为云端任务充值 Bcoin。" />
     <title>订阅与充值 · Bowerbird 园丁鸟</title>
     <link rel="icon" type="image/png" href="../assets/logo.png" />
     <link rel="stylesheet" href="../styles.css" />
-    <link rel="stylesheet" href="../homepage-upgrade.css" />
+    <link rel="stylesheet" href="../homepage-nav.css" />
+    <link rel="stylesheet" href="../account-dialog.css" />
     <link rel="stylesheet" href="../billing.css" />
-    <script src="/billing.js" defer></script>
+    <script src="/account-sdk.js" defer></script>
+    <script type="module" src="../billing.js"></script>
   </head>
   <body class="pricing-page">
     <a class="skip" href="#main">跳到正文</a>
@@ -21,70 +23,231 @@
         </a>
         <button class="menu-toggle" id="menu-toggle" type="button" aria-label="导航菜单" aria-expanded="false" aria-controls="site-nav"><span></span><span></span></button>
         <nav class="site-nav" id="site-nav" aria-label="主导航">
-          <a href="/#features">桌面功能</a><a href="/#projects">项目画板</a>
+          <a href="/#features">桌面功能</a>
+          <a href="/#projects">项目画板</a>
           <a href="/pricing/" aria-current="page">订阅与充值</a>
+          <button class="nav-account" type="button" data-account-open hidden>登录 / 注册</button>
           <a class="nav-download" href="/#download">下载桌面版 <span aria-hidden="true">↓</span></a>
         </nav>
       </div>
     </header>
     <main id="main">
-      <section class="module price-intro" aria-labelledby="page-title">
-        <h1 id="page-title">订阅与<span>充值。</span></h1>
-      </section>
+      <div class="billing-shell">
+        <section class="price-intro" aria-labelledby="page-title">
+          <h1 id="page-title">订阅与<span>充值</span></h1>
+          <p>用 Pro 解锁创作工作流，用 Bcoin 按量使用云端服务。</p>
+          <nav class="billing-jumps" aria-label="收费中心导航">
+            <a href="#plans">订阅方案</a><a href="#comparison">功能对比</a><a href="#recharge">Bcoin 充值</a><a href="#faq">常见问题</a>
+          </nav>
+        </section>
 
-      <section class="module price-section" id="subscription" aria-labelledby="plans">
-        <div class="billing-lead">
-          <h2 id="plans">订阅方案</h2>
-        </div>
-        <div class="comparison">
-          <table>
-            <caption class="visually-hidden">免费版与 Pro 的价格和权益</caption>
-            <colgroup><col class="feature-col" /><col class="free-col" /><col class="pro-col" /></colgroup>
-            <thead><tr>
-              <th scope="col"><span class="feature-title">功能与价格</span><small class="payment-state">在线购买暂未开放</small></th>
-              <th scope="col"><span class="plan">免费版</span><div class="amount"><small>¥</small>0</div></th>
-              <th scope="col"><span class="plan">Pro</span><div class="amount"><small>¥</small>39<span> / 月</span></div><div class="yearly">¥359 / 年</div><small class="renewal">一次购买，到期手动续购</small></th>
-            </tr></thead>
-            <tbody>
-              <tr><th scope="row">工作流卡片<small>连接多个创作步骤</small></th><td class="unavailable">不含</td><td><span class="included">支持</span></td></tr>
-              <tr><th scope="row">接入自有订阅<small>需自备 ChatGPT 或即梦订阅</small></th><td class="unavailable">不含</td><td><span class="included">支持</span></td></tr>
-              <tr><th scope="row">本地生成<small>需兼容设备</small></th><td class="unavailable">不含</td><td><span class="included">支持</span></td></tr>
-              <tr><th scope="row">每订阅月赠币<small>年付分 12 次发放</small></th><td class="unavailable">无</td><td><strong class="grant">800 Bcoin</strong><small>到账后 30 天有效</small></td></tr>
-              <tr><th scope="row">素材管理与普通画板</th><td><span class="included">支持</span></td><td><span class="included">支持</span></td></tr>
-              <tr><th scope="row">Cloud 云端服务<small>按任务报价扣除 Bcoin</small></th><td>按量计费</td><td>按量计费</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section class="module recharge" id="recharge" aria-labelledby="recharge-title">
-        <div class="billing-lead">
-          <div><h2 id="recharge-title">Bcoin 充值</h2><p>为云端任务补充余额。充值 Bcoin 永久有效，免费版与 Pro 同价。</p></div>
-          <span class="payment-state">在线充值暂未开放</span>
-        </div>
-        <div class="pack-panel">
-          <ul class="denominations" aria-label="充值包金额与 Bcoin 数量">
-            <li data-yuan="5"><strong>100 <small>Bcoin</small></strong><span>¥5</span></li>
-            <li data-yuan="10"><strong>200 <small>Bcoin</small></strong><span>¥10</span></li>
-            <li data-yuan="20"><strong>400 <small>Bcoin</small></strong><span>¥20</span></li>
-            <li data-yuan="50"><strong>1,000 <small>Bcoin</small></strong><span>¥50</span></li>
-            <li data-yuan="100"><strong>2,000 <small>Bcoin</small></strong><span>¥100</span></li>
-            <li data-yuan="500"><strong>10,000 <small>Bcoin</small></strong><span>¥500</span></li>
-          </ul>
-          <p class="custom-note" id="custom-note">自定义金额可从 1 元起，按整数元换算。</p>
-          <div class="calculator" id="calculator" hidden>
-            <label for="custom-yuan">金额换算</label>
-            <div class="conversion"><div class="amount-box"><span aria-hidden="true">¥</span><input id="custom-yuan" type="text" inputmode="numeric" pattern="[0-9]+" value="20" aria-label="自定义金额，单位元" aria-describedby="amount-hint" autocomplete="off" /></div><span aria-hidden="true">→</span><output id="coin-total" for="custom-yuan" aria-label="换算结果">400 Bcoin</output></div>
-            <p class="hint" id="amount-hint">选择充值包，或输入自定义整数金额。</p>
+        <section class="account-strip" aria-label="账号权益">
+          <div id="account-guest">
+            <p>登录后即可在线升级 Pro 或充值 Bcoin</p>
+            <small>新账号注册赠 <strong>200 Bcoin</strong>，到账后 30 天有效</small>
           </div>
+          <div id="account-member" hidden>
+            <div class="account-identity"><strong id="account-name"></strong><span class="badge" id="account-tier"></span></div>
+            <small id="membership-end" hidden></small>
+          </div>
+          <div id="account-wallet" hidden>
+            <p><strong id="account-balance">—</strong> <span>Bcoin 可用</span></p>
+            <small id="account-breakdown"></small>
+          </div>
+          <div class="account-actions">
+            <button class="billing-button" type="button" data-account-open hidden>登录 / 注册</button>
+            <button class="billing-button lightweight" id="start-trial" type="button" hidden>领取 7 天 Pro 功能体验</button>
+            <button class="billing-button lightweight" id="refresh-entitlement" type="button" hidden>刷新权益</button>
+          </div>
+          <p class="account-note" id="desktop-note" hidden>与桌面应用共用同一账号，付款成功后切回桌面端自动同步权益。</p>
+          <p class="account-note" id="account-feedback" role="status" hidden></p>
+        </section>
+        <div class="order-strip" id="payment-recovery" role="region" aria-label="待支付订单" hidden>
+          <p id="order-guidance" role="status"></p>
+          <button class="billing-button" id="recover-order" type="button"></button>
         </div>
-      </section>
+
+        <section class="billing-section" id="subscription" aria-labelledby="plans">
+          <div class="section-heading plans-heading">
+            <h2 id="plans">订阅方案</h2>
+            <fieldset class="billing-cycle" id="billing-cycle" hidden>
+              <legend class="visually-hidden">选择 Pro 付费周期</legend>
+              <label><input type="radio" name="cycle" value="monthly" /><span>按月付</span></label>
+              <label><input type="radio" name="cycle" value="yearly" checked /><span>按年付 <small>立省 ¥109 · 77 折</small></span></label>
+            </fieldset>
+          </div>
+          <div class="plan-grid">
+            <article class="plan-card" data-plan="free" aria-labelledby="free-title">
+              <div class="plan-heading"><h3 id="free-title">免费版 <small>Free</small></h3></div>
+              <p class="plan-purpose">个人素材整理与轻量云端体验</p>
+              <p class="plan-price"><strong><span>¥</span>0</strong><small>/ 永久免费</small></p>
+              <p class="plan-terms">本地素材与画板随时可用</p>
+              <button class="billing-button plan-action" id="free-cta" type="button" hidden>免费登录领取 200 Bcoin</button>
+              <div class="plan-highlight"><strong>注册赠 200 Bcoin</strong><small>新账号一次性领取 · 到账后 30 天有效</small></div>
+              <ul class="plan-features">
+                <li>连接本地文件夹、标签、颜色与以文搜图</li>
+                <li>扩展与探索采集，管理多类型素材原件</li>
+                <li>无限项目画板与音视频基础编辑</li>
+                <li>Cloud 生图、视频、分层与反推按量计费</li>
+                <li>最高 <strong>1 个</strong>并发生成任务</li>
+              </ul>
+            </article>
+
+            <article class="plan-card featured-plan" data-plan="pro" aria-labelledby="pro-title">
+              <div class="plan-heading"><h3 id="pro-title">Pro</h3><span class="badge featured-badge">最受欢迎</span></div>
+              <p class="plan-purpose">独立创作者与多步骤创作工作流</p>
+              <div id="pro-price-display" aria-live="polite" aria-atomic="true">
+                <p class="plan-price"><strong><span>¥</span><span id="pro-month-price">29.92</span></strong><small>/ 月</small></p>
+                <p class="plan-terms" id="pro-terms">按年一次支付 ¥359 · 比月付省 ¥109<noscript> · 月付 ¥39 / 月</noscript></p>
+              </div>
+              <button class="billing-button plan-action primary-action" id="pro-cta" type="button" hidden>登录后升级 Pro</button>
+              <p class="renewal-note">一次购买对应所选周期，到期不自动扣款</p>
+              <div class="plan-highlight"><strong>每订阅月赠 800 Bcoin</strong><small>面值 ¥40 · 年付分 12 次 · 每笔到账后 30 天有效</small></div>
+              <ul class="plan-features">
+                <li>包含免费版全部能力</li>
+                <li>指令、生成、Agent、发条与触发器连线编排</li>
+                <li>接入 ChatGPT / Codex、即梦会员与本机 DSH，免扣 Bcoin</li>
+                <li>本机 ComfyUI H3 图像与视频生成（需兼容设备）</li>
+                <li>最高 <strong>4 个</strong>并发生成任务</li>
+              </ul>
+            </article>
+
+            <article class="plan-card" data-plan="studio" aria-labelledby="studio-title">
+              <div class="plan-heading"><h3 id="studio-title">Studio</h3><span class="badge" id="studio-badge">规划中</span></div>
+              <p class="plan-purpose">高频创作者与专业创意工作室</p>
+              <p class="plan-price studio-price"><strong>即将推出</strong></p>
+              <p class="plan-terms">历史 Studio 账号继续保留权益</p>
+              <button class="billing-button plan-action" id="studio-cta" type="button" disabled>暂未开放新购</button>
+              <div class="plan-highlight"><strong>团队协作</strong><small>工作室协作能力规划中</small></div>
+              <ul class="plan-features planned-features">
+                <li>包含 Pro 全部能力</li>
+                <li>最高 <strong>8 个</strong>并发任务、<strong>4 个</strong>并发 Agent</li>
+                <li>优先处理队列</li>
+                <li>更高月度赠币额度</li>
+              </ul>
+            </article>
+          </div>
+        </section>
+
+        <section class="billing-section" id="comparison" aria-labelledby="comparison-title">
+          <div class="section-heading"><h2 id="comparison-title">功能对比</h2></div>
+          <div class="comparison">
+            <table>
+              <caption class="visually-hidden">免费版、Pro 与 Studio 权益对比，Studio 新功能为规划</caption>
+              <colgroup><col class="feature-col" /><col /><col /><col /></colgroup>
+              <thead><tr><th scope="col">功能维度</th><th scope="col">免费版</th><th class="pro-cell" scope="col">Pro</th><th scope="col">Studio</th></tr></thead>
+          <tbody>
+            <tr class="matrix-group"><th scope="rowgroup" colspan="4">素材库与画板基础</th></tr>
+            <tr><th scope="row">本地目录连接与原件管理</th><td><span class="check" aria-label="支持" role="img">✓</span></td><td class="pro-cell"><span class="check" aria-label="支持" role="img">✓</span></td><td><span class="check" aria-label="支持" role="img">✓</span></td></tr>
+            <tr><th scope="row">全局标签、颜色与本机以文搜图</th><td><span class="check" aria-label="支持" role="img">✓</span></td><td class="pro-cell"><span class="check" aria-label="支持" role="img">✓</span></td><td><span class="check" aria-label="支持" role="img">✓</span></td></tr>
+            <tr><th scope="row">无限项目画板与素材排版</th><td><span class="check" aria-label="支持" role="img">✓</span></td><td class="pro-cell"><span class="check" aria-label="支持" role="img">✓</span></td><td><span class="check" aria-label="支持" role="img">✓</span></td></tr>
+            <tr><th scope="row">文本、办公、音视频基础预览与裁剪</th><td><span class="check" aria-label="支持" role="img">✓</span></td><td class="pro-cell"><span class="check" aria-label="支持" role="img">✓</span></td><td><span class="check" aria-label="支持" role="img">✓</span></td></tr>
+          </tbody>
+          <tbody>
+            <tr class="matrix-group"><th scope="rowgroup" colspan="4">AI 工作流与创作效率</th></tr>
+            <tr><th scope="row">Cloud 云端生图、视频、分层与反推</th><td>按量计费</td><td class="pro-cell">按量计费</td><td>按量计费</td></tr>
+            <tr><th scope="row">画板工作流卡片与连线编排</th><td><span class="dash" aria-label="不含" role="img">—</span></td><td class="pro-cell"><span class="check" aria-label="支持" role="img">✓</span></td><td><span class="check" aria-label="支持" role="img">✓</span></td></tr>
+            <tr><th scope="row">发条与定时触发调度</th><td><span class="dash" aria-label="不含" role="img">—</span></td><td class="pro-cell"><span class="check" aria-label="支持" role="img">✓</span></td><td><span class="check" aria-label="支持" role="img">✓</span></td></tr>
+            <tr><th scope="row">同时运行生成任务数</th><td>1 个</td><td class="pro-cell">4 个</td><td>8 个</td></tr>
+          </tbody>
+          <tbody>
+            <tr class="matrix-group"><th scope="rowgroup" colspan="4">自有订阅与本地算力</th></tr>
+            <tr><th scope="row">接入自有 ChatGPT / Codex 订阅</th><td><span class="dash" aria-label="不含" role="img">—</span></td><td class="pro-cell">免扣 Bcoin</td><td>免扣 Bcoin</td></tr>
+            <tr><th scope="row">接入自有即梦会员</th><td><span class="dash" aria-label="不含" role="img">—</span></td><td class="pro-cell">免扣 Bcoin</td><td>免扣 Bcoin</td></tr>
+            <tr><th scope="row">本机 DSH 对话与技能</th><td><span class="dash" aria-label="不含" role="img">—</span></td><td class="pro-cell"><span class="check" aria-label="支持" role="img">✓</span></td><td><span class="check" aria-label="支持" role="img">✓</span></td></tr>
+            <tr><th scope="row">本机 ComfyUI H3 本地生成</th><td><span class="dash" aria-label="不含" role="img">—</span></td><td class="pro-cell"><span class="check" aria-label="支持" role="img">✓</span></td><td><span class="check" aria-label="支持" role="img">✓</span></td></tr>
+          </tbody>
+          <tbody>
+            <tr class="matrix-group"><th scope="rowgroup" colspan="4">Bcoin 赠币与服务权益</th></tr>
+            <tr><th scope="row">注册赠币 · 一次性 · 30 天有效</th><td>200 Bcoin</td><td class="pro-cell">200 Bcoin</td><td>200 Bcoin</td></tr>
+            <tr><th scope="row">每订阅月赠币 · 年付分 12 次</th><td><span class="dash" aria-label="不含" role="img">—</span></td><td class="pro-cell">800 Bcoin</td><td>规划中</td></tr>
+            <tr><th scope="row">7 天 Pro 功能体验 · 每账号一次</th><td>主动领取</td><td class="pro-cell"><span class="dash" aria-label="不含" role="img">—</span></td><td><span class="dash" aria-label="不含" role="img">—</span></td></tr>
+            <tr><th scope="row">优先处理队列</th><td><span class="dash" aria-label="不含" role="img">—</span></td><td class="pro-cell"><span class="dash" aria-label="不含" role="img">—</span></td><td>规划中</td></tr>
+          </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="billing-section" id="recharge" aria-labelledby="recharge-title">
+          <div class="section-heading"><div><h2 id="recharge-title">Bcoin 按量充值</h2><p>为 Cloud 生图、视频、分层与反推补充余额。</p></div></div>
+          <ul class="recharge-terms" aria-label="充值规则">
+            <li>¥1 = 20 Bcoin</li><li>充值永久有效</li><li>Free / Pro 同价</li><li>失败任务自动退还</li>
+          </ul>
+          <div class="recharge-grid">
+            <div class="pack-panel">
+              <h3>选择充值金额</h3>
+              <ul class="denominations" aria-label="充值包金额与 Bcoin 数量">
+                <li data-yuan="5"><strong>100 <small>Bcoin</small></strong><span>¥5</span></li>
+                <li data-yuan="10"><strong>200 <small>Bcoin</small></strong><span>¥10</span></li>
+                <li data-yuan="20"><strong>400 <small>Bcoin</small></strong><span>¥20</span></li>
+                <li data-yuan="50"><strong>1,000 <small>Bcoin</small></strong><span>¥50</span></li>
+                <li data-yuan="100"><strong>2,000 <small>Bcoin</small></strong><span>¥100</span></li>
+                <li data-yuan="500"><strong>10,000 <small>Bcoin</small></strong><span>¥500</span></li>
+              </ul>
+              <p class="custom-note" id="custom-note">也可自定义充值金额，从 ¥1 起按整数元换算。</p>
+              <div class="calculator" id="calculator" hidden>
+                <label for="custom-yuan">自定义金额</label>
+                <div class="conversion">
+                  <div class="amount-box"><span aria-hidden="true">¥</span><input id="custom-yuan" type="text" inputmode="numeric" pattern="[0-9]+" value="20" aria-label="自定义金额，单位元" aria-describedby="amount-hint" autocomplete="off" /></div>
+                  <span aria-hidden="true">→</span>
+                  <output id="coin-total" for="custom-yuan" aria-label="到账 Bcoin">400 Bcoin</output>
+                </div>
+                <p class="amount-hint" id="amount-hint">选择充值包，或输入自定义整数金额。</p>
+                <button class="billing-button primary-action" id="recharge-cta" type="button">登录后充值</button>
+                <a class="billing-link" id="recharge-recovery-link" href="#payment-recovery" hidden>查看订单处理提示 ↑</a>
+              </div>
+            </div>
+            <aside class="usage-panel" aria-labelledby="usage-title">
+              <h3 id="usage-title">Bcoin 消耗速查</h3>
+              <dl>
+                <div><dt>图像生成</dt><dd>Seedream Lite <strong>8 Bcoin/张</strong>。Seedream 5.0 / 5.5 Pro 1K、1.5K <strong>10 Bcoin/张</strong>，2K <strong>20 Bcoin/张</strong>。每张输出从第 2 张参考图起，每张参考图加 1 Bcoin。</dd></div>
+                <div><dt>理解与分类</dt><dd>自动分类 <strong>1 Bcoin/张</strong>，标准反推与短改写 <strong>1 Bcoin/次</strong>。</dd></div>
+                <div><dt>透明分层</dt><dd>单层修改 <strong>10–20 Bcoin/次</strong>。拆图按实际图元结算，<strong>5–10 Bcoin/层</strong>。</dd></div>
+                <div><dt>云端视频 <small>5 秒 · 16:9 · 24 fps 示例</small></dt><dd>480p <strong>110 Bcoin</strong> · 720p <strong>245 Bcoin</strong> · 1080p <strong>600 Bcoin</strong>。提交前按参数实时报价。</dd></div>
+              </dl>
+            </aside>
+          </div>
+        </section>
+
+        <section class="billing-section billing-faq" id="faq" aria-labelledby="faq-title">
+          <div class="section-heading"><h2 id="faq-title">常见问题</h2></div>
+          <div class="billing-questions">
+            <details><summary>Pro 会自动续费吗？</summary><p>到期后不会自动扣款。每次购买覆盖你选择的一个月或一年，到期可手动续购。</p></details>
+            <details><summary>付款后怎样在桌面端使用权益？</summary><p>官网与桌面应用共用账号。支付成功后，切回已登录同一账号的 Bowerbird 桌面应用，权益会自动同步。</p></details>
+            <details><summary>接入自有订阅会扣 Bcoin 吗？</summary><p>Pro 支持通过自有 ChatGPT / Codex、即梦会员或本机 DSH 创作，这些渠道不扣 Bcoin。选择 Bowerbird Cloud 时，按提交前显示的任务报价扣费。</p></details>
+            <details><summary>赠币和充值 Bcoin 的有效期分别是多久？</summary><p>注册及订阅赠币每笔到账后 30 天有效，充值 Bcoin 永久有效。系统优先扣除最早到期的 Bcoin。</p></details>
+            <details><summary>Pro 年付如何发放每月 800 Bcoin？</summary><p>年付覆盖 12 个订阅月，每个订阅月发放 800 Bcoin。首笔在首个订阅月开始时到账，之后按订阅月发放，每笔到账后 30 天有效。</p></details>
+            <details><summary>生成失败会退回 Bcoin 吗？</summary><p>Cloud 确认任务失败后，会自动退还该任务预留的 Bcoin。结果仍在核对时，可先查询原任务。</p></details>
+          </div>
+        </section>
+      </div>
     </main>
+
+    <dialog class="checkout-dialog" id="checkout-dialog" aria-labelledby="checkout-title">
+      <div class="checkout-heading"><h2 id="checkout-title">微信支付</h2><button class="billing-button lightweight" id="checkout-dismiss" type="button" aria-label="关闭微信支付">×</button></div>
+      <div class="checkout-content" id="checkout-content">
+        <p id="checkout-account"></p>
+        <p id="checkout-product" hidden></p>
+        <strong id="checkout-amount" hidden></strong>
+        <div class="checkout-qr" id="checkout-qr" hidden>
+          <img id="checkout-code" alt="微信付款二维码" width="240" height="240" hidden />
+          <p id="checkout-qr-note"></p>
+        </div>
+        <p id="checkout-status" role="status"></p>
+        <p id="checkout-countdown" hidden></p>
+        <p id="checkout-error" role="alert" hidden></p>
+      </div>
+      <div class="checkout-actions">
+        <button class="billing-button" id="checkout-query" type="button">查询支付结果</button>
+        <button class="billing-button" id="checkout-close" type="button">关闭</button>
+      </div>
+    </dialog>
+
     <footer class="site-footer">
       <div class="footer-main">
         <div><a class="brand" href="/"><span class="brand-mark"><img src="../assets/logo.png" alt="" /></span><span>Bowerbird</span></a><p>本地素材库与 AI 创作画板。</p></div>
         <div class="footer-links"><div><strong>产品</strong><a href="/#features">功能</a><a href="/#projects">项目</a><a href="/#download">下载</a></div>
-          <div><strong>了解更多</strong><a href="/pricing/" aria-current="page">订阅与充值</a><a href="/#faq">常见问题</a></div></div>
+          <div><strong>了解更多</strong><a href="/pricing/" aria-current="page">订阅与充值</a><a href="/#faq">官网常见问题</a></div></div>
       </div>
       <div class="footer-bottom"><span>© 猫九条科技有限公司</span><span>ICP备案/许可证号：<a class="footer-record-link" href="https://beian.miit.gov.cn/" target="_blank" rel="noreferrer">粤ICP备2026118842号-1</a></span></div>
     </footer>

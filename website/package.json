@@ -19,7 +19,8 @@
     "prosemirror-keymap": "^1.2.3",
     "prosemirror-model": "^1.25.11",
     "prosemirror-state": "^1.4.4",
-    "prosemirror-view": "^1.42.1"
+    "prosemirror-view": "^1.42.1",
+    "qrcode": "1.5.4"
   },
   "devDependencies": {
     "vite": "^5.4.8"

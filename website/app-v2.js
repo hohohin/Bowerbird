@@ -800,7 +800,7 @@ function showGenerationMessage(title, detail, state = "ready") {
     }
     if (feedback) {
       feedback.hidden = state !== "error";
-      feedback.textContent = state === "error" ? `${title}。${detail || ""}` : "";
+      feedback.replaceChildren(state === "error" ? `${title}。` : "", state === "error" ? detail || "" : "");
     }
     return;
   }
@@ -808,7 +808,7 @@ function showGenerationMessage(title, detail, state = "ready") {
   generationResult.classList.toggle("is-error", state === "error");
   generationPlaceholder.hidden = false;
   generationStatus.textContent = title;
-  providerStatus.textContent = detail;
+  providerStatus.replaceChildren(detail || "");
   providerStatus.hidden = !detail;
 }
 
@@ -976,6 +976,7 @@ async function startWechatLogin() {
   const random = crypto.randomUUID().replace(/-/g, "");
   const state = `web_${random}`;
   try {
+    window.sessionStorage.removeItem("bowerbird.wechatLoginReturnTo");
     window.sessionStorage.setItem(WECHAT_LOGIN_STATE_KEY, state);
   } catch {
     // 隐私模式下 sessionStorage 不可用时仍可发起，仅失去回调端校验。
@@ -1097,7 +1098,11 @@ generateButton.addEventListener("click", async () => {
       if (response.status === 402) {
         graphOutputState = "error";
         renderCreationGraph();
-        showGenerationMessage("云端积分不足", "可在桌面端购买积分包", "error");
+        const recharge = document.createElement("a");
+        recharge.href = "/pricing/#recharge";
+        recharge.textContent = "前往官网充值 Bcoin";
+        recharge.style.textDecoration = "underline";
+        showGenerationMessage("云端积分不足", recharge, "error");
         return;
       }
       throw Object.assign(new Error(payload.error?.message || (typeof payload.error === "string" ? payload.error : "生成未完成")), { status: response.status, code: payload.error?.code });

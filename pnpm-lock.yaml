@@ -431,6 +431,9 @@ importers:
       prosemirror-view:
         specifier: ^1.42.1
         version: 1.42.1
+      qrcode:
+        specifier: 1.5.4
+        version: 1.5.4
     devDependencies:
       vite:
         specifier: ^5.4.8

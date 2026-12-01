@@ -15,7 +15,7 @@ assert.ok(html.includes("window.location.replace(desktopHref)"));
 // callback state machine and auth exchange run unchanged; no OS scheme opens.
 const fixture = html
   .replace("window.location.replace(desktopHref)", "window.__callbackNavigation(desktopHref)")
-  .replace('window.location.replace("/")', 'window.__callbackNavigation("/")');
+  .replace("window.location.replace(returnTo)", "window.__callbackNavigation(returnTo)");
 const server = startServer({ root, host: "127.0.0.1", port: 0 });
 await once(server, "listening");
 const origin = `http://127.0.0.1:${server.address().port}`;
@@ -111,8 +111,22 @@ try {
   assert.equal(await page.evaluate(() => sessionStorage.getItem("bowerbird.wechatLoginState")), null);
   await screenshot("web-success");
   await page.waitForFunction(() => window.__navigations.includes("/"));
+  for (const [stored, expected] of [
+    ["/pricing/", "/pricing/"], ["/pricing/?from=desktop#recharge", "/pricing/?from=desktop#recharge"],
+    ["https://external.invalid/", "/"], ["//external.invalid/", "/"], ["/\\external.invalid/", "/"],
+    ["/\r\n/external.invalid/", "/"],
+  ]) {
+    await page.evaluate(value => sessionStorage.setItem("bowerbird.wechatLoginReturnTo", value), stored);
+    await callback({ state: "web_fixture", code: "synthetic" });
+    await page.waitForFunction(() => typeof window.__finishSession === "function");
+    await page.evaluate(() => window.__finishSession());
+    await page.getByRole("heading", { name: "微信登录成功" }).waitFor();
+    assert.equal(await page.locator("#primary").getAttribute("href"), expected);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem("bowerbird.wechatLoginReturnTo")), null);
+    await page.waitForFunction(value => window.__navigations.includes(value), expected);
+  }
   assert.deepEqual(errors, []);
-  console.log("PASS: built callback styles/logo, desktop automatic refusal/manual gesture, web pending/success, errors, mobile layout, focus and reduced motion");
+  console.log("PASS: built callback assets, desktop automatic refusal/manual gesture, web pending/success, same-origin return, rejected external paths, mobile layout, focus and reduced motion");
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));

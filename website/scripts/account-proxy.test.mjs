@@ -70,6 +70,24 @@ test("bearer required and preserved for entitlement and redemption; signed bytes
   assert.equal((await send("/functions/v1/redeem-code", "POST", '{"code":"test"}')).status, 401);
 });
 
+test("entitlement POST forwards only the trial action and requires a user JWT", async t => {
+  const { send, calls } = await fixture(t);
+  const path = "/functions/v1/entitlement";
+  const body = '{"action":"start_trial"}';
+  const auth = { Authorization: "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlIn0.fixture-signature" };
+  assert.equal((await send(path, "POST", body)).status, 401);
+  assert.equal((await send(path, "POST", body, { Authorization: "Bearer public-key" })).status, 401);
+  for (const invalid of ['{}', '{"action":"redeem"}', '{"action":"start_trial","user_id":"other"}', '[]']) {
+    assert.equal((await send(path, "POST", invalid, auth)).status, 400);
+  }
+  assert.equal(calls.length, 0);
+  const response = await send(path, "POST", body, auth);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers["cache-control"], "no-store");
+  assert.equal(calls[0].headers.Authorization, auth.Authorization);
+  assert.equal(calls[0].body.toString(), body);
+});
+
 test("Comfy download authorizes POST only, preserves bearer and never caches grants", async t => {
   const { send, calls } = await fixture(t);
   const path = "/functions/v1/comfy-download", body = '{"version":"h3-v1-comfy-0.42.1","file":"portable.7z"}';
