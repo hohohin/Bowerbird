@@ -15,7 +15,19 @@ await page.route("**/*", route => new URL(route.request().url()).hostname === "1
 await page.addInitScript(() => { window.total = 4; });
 const open = path => page.goto(`${server.resolvedUrls.local[0]}scripts/fixtures/${path}`);
 const sidebar = () => page.getByRole("complementary", { name: "素材库导航", exact: true }).first();
-const click = name => sidebar().getByRole("button", { name, exact: true }).click();
+const row = name => sidebar().getByRole("button", { name, exact: true });
+const click = name => row(name).click();
+const tagHeading = () => sidebar().locator(".library-sidebar-tag-heading");
+const selectionPaint = target => target.evaluate(element => {
+  const { backgroundColor, color, boxShadow } = getComputedStyle(element);
+  const mark = getComputedStyle(element, "::after");
+  return { backgroundColor, color, boxShadow, mark: [mark.content, mark.width, mark.height, mark.right, mark.bottom, mark.backgroundColor] };
+});
+const noPersistentMark = async heading => {
+  await page.mouse.move(0, 0);
+  await heading.blur();
+  assert.equal(await heading.evaluate(element => getComputedStyle(element, "::after").content), "none");
+};
 const sections = () => page.locator(".catalog-scroller:visible [data-catalog-section]").evaluateAll(values => values.map(node => node.dataset.catalogSection));
 const sameGeometry = async expected => {
   const bounds = await Promise.all([sidebar().boundingBox(), page.locator(".catalog-scroller:visible").first().boundingBox()]);
@@ -27,30 +39,47 @@ const selected = count => page.getByRole("group", { name: "分类素材所选操
 try {
   await open("catalog-paging/preview.html?split");
   await page.locator('[data-asset-id="asset-0"]').waitFor();
+  await page.evaluate(() => document.documentElement.dataset.theme = "dark");
+  await page.waitForFunction(() => document.querySelector(".app-topbar")?.getBoundingClientRect().height === 44);
   assert.deepEqual(await sections(), ["all"]);
   assert.deepEqual(await page.locator(".catalog-scroller [data-asset-id]").evaluateAll(cards => cards.map(card => card.dataset.assetId)), ["asset-0","asset-1","asset-2","asset-3"]);
   const projects = sidebar().getByRole("button", { name: "项目", exact: true });
   assert.equal(await projects.locator("svg:not(.library-sidebar-chevron)").count(), 1);
   assert.equal(await sidebar().getByRole("button", { name: "项目A", exact: true }).locator("svg").count(), 0);
   const initial = await sameGeometry();
-  const manageTags = sidebar().getByRole("button", { name: "标签管理", exact: true });
-  await manageTags.getByText("标签管理", { exact: true }).waitFor();
-  const tag = sidebar().getByRole("button", { name: "标签模式", exact: true });
+  const manageTags = row("标签管理");
+  assert.equal(await tagHeading().count(), 0);
+  const hierarchy = row("层级模式");
+  const tag = row("标签模式");
+  const all = row("全部素材");
+  assert.equal(await hierarchy.getAttribute("aria-pressed"), "true");
+  assert.equal(await all.getAttribute("aria-current"), "true");
+  const activePaint = await selectionPaint(all);
+  assert.match(activePaint.boxShadow, /2px 0px 0px 0px inset$/);
+  assert.deepEqual(activePaint.mark, ['""', "2px", "2px", "3px", "3px", activePaint.color]);
+  const modePaint = await selectionPaint(hierarchy);
+  assert.equal(modePaint.boxShadow, "none");
+  assert.equal(modePaint.color, activePaint.color);
+  assert.deepEqual(modePaint.mark.slice(0, 3), ['""', "12px", "2px"]);
   assert.equal(await tag.locator("span").isVisible(), false);
   await tag.hover();
   await tag.locator("span", { hasText: "标签模式" }).waitFor();
   assert.equal(await tag.locator("span svg").count(), 1);
   await sameGeometry(initial);
+  assert.equal(await projects.getAttribute("aria-expanded"), "true");
+  await noPersistentMark(projects);
 
   await projects.click({ position: { x: 32, y: 14 } });
   assert.equal(await projects.getAttribute("aria-expanded"), "false");
   assert.equal(await projects.locator(".lucide-chevron-right").count(), 1);
   await sidebar().getByRole("button", { name: "项目A", exact: true }).waitFor({ state: "hidden" });
+  await noPersistentMark(projects);
   assert.deepEqual(await sections(), ["all"]);
   await projects.press("Space");
   assert.equal(await projects.getAttribute("aria-expanded"), "true");
   assert.equal(await projects.locator(".lucide-chevron-down").count(), 1);
   await click("全部项目素材");
+  assert.deepEqual(await selectionPaint(row("全部项目素材")), activePaint);
   await page.locator('[data-catalog-section="p"] .library-reference-badge').first().waitFor();
   assert.deepEqual(await sections(), ["p","q"]);
   await page.locator('[data-catalog-section="q"] [data-asset-id="asset-0"]').first().waitFor();
@@ -63,21 +92,29 @@ try {
   await click("项目B");
   await page.waitForFunction(() => window.requests.some(request => request.command === "catalog_page" && request.args.filter.projectId === "q"));
   await page.locator('.catalog-scroller:visible [data-catalog-section="all"]').waitFor();
-  assert.equal(await sidebar().getByRole("button", { name: "项目B", exact: true }).getAttribute("aria-current"), "true");
+  assert.equal(await row("项目B").getAttribute("aria-current"), "true");
+  assert.deepEqual(await selectionPaint(row("项目B")), activePaint);
   await projects.click();
   assert.equal(await projects.getAttribute("aria-expanded"), "false");
   assert.deepEqual(await sections(), ["all"]);
   await page.keyboard.press("e");
   await sidebar().getByRole("navigation", { name: "标签首字母索引" }).waitFor();
+  await manageTags.getByText("标签管理", { exact: true }).waitFor();
+  assert.equal(await tagHeading().getByRole("button").count(), 2);
+  assert.equal(await all.getAttribute("aria-current"), null);
+  assert.deepEqual(await selectionPaint(tag), modePaint);
   await sameGeometry(initial);
   await page.waitForFunction(() => window.requests.some(request => request.command === "catalog_overview" && request.args.filter.kind === "tags" && request.args.filter.projectId === null));
   await sidebar().getByRole("button", { name: "Z 末尾", exact: true }).click();
   await sidebar().getByRole("button", { name: "Z 末尾", exact: true, current: "location" }).waitFor();
+  assert.deepEqual(await selectionPaint(row("Z 末尾")), activePaint);
   const tagDisclosure = sidebar().getByRole("button", { name: "拼音 A–Z", exact: true });
+  await noPersistentMark(tagDisclosure);
   const tagScrollTop = await page.locator(".catalog-scroller:visible").evaluate(el => el.scrollTop);
   await tagDisclosure.click({ position: { x: 12, y: 14 } });
   assert.equal(await tagDisclosure.getAttribute("aria-expanded"), "false");
   assert.equal(await tagDisclosure.locator(".lucide-chevron-right").count(), 1);
+  await noPersistentMark(tagDisclosure);
   await sidebar().getByRole("navigation", { name: "标签首字母索引" }).waitFor({ state: "hidden" });
   assert.equal(await manageTags.isVisible(), true);
   assert.equal(await page.locator(".catalog-scroller:visible").evaluate(el => el.scrollTop), tagScrollTop);
@@ -90,6 +127,7 @@ try {
   assert.equal(await tag.getAttribute("aria-pressed"), "true");
   await page.keyboard.press("q");
   assert.equal(await projects.getAttribute("aria-expanded"), "false");
+  assert.equal(await tagHeading().count(), 0);
   await projects.click();
   assert.equal(await sidebar().getByRole("button", { name: "项目B", exact: true }).getAttribute("aria-current"), "true");
   await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -101,9 +139,12 @@ try {
   await page.screenshot({ path: `${output}/project.png` });
 
   const manager = page.getByRole("dialog", { name: "标签管理", exact: true });
+  await page.keyboard.press("e");
+  await manageTags.waitFor();
   await manageTags.press("Enter");
-  await manager.getByText("项目 · 项目B", { exact: true }).waitFor();
-  await page.waitForFunction(() => window.requests.some(request => request.command === "project_classification_labels" && request.args.projectId === "q"));
+  await manager.getByText("素材库", { exact: true }).waitFor();
+  await manager.getByRole("button", { name: "#Z 末尾", exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.requests.some(request => request.command === "project_classification_labels")), false);
   await page.keyboard.press("Escape");
   await manager.waitFor({ state: "hidden" });
   assert.equal(await manageTags.evaluate(button => button === document.activeElement), true);
@@ -200,6 +241,13 @@ try {
     assert.equal(await manageTags.evaluate(button => button === document.activeElement), true);
   }
   await page.setViewportSize({ width: 1280, height: 900 });
+  await click("收起侧栏");
+  assert.equal(await tagHeading().count(), 0);
+  assert.equal(await sidebar().locator(".library-sidebar-manage-tags").count(), 0);
+  assert.equal((await sidebar().boundingBox()).width, 44);
+  await click("展开侧栏");
+  await manageTags.waitFor();
+  await sameGeometry(initial);
 
   await page.addInitScript(() => {
     if (location.search === "?pending-tags") {
@@ -221,8 +269,6 @@ try {
   await lastTag.waitFor();
   await page.getByRole("button", { name: "清空搜索", exact: true }).click();
   await sidebar().getByRole("button", { name: "A 素材", exact: true, current: "location" }).waitFor();
-  await page.evaluate(() => window.changeKind("all"));
-  await page.locator('.catalog-scroller [data-catalog-section="all"] [data-asset-id="asset-0"]').waitFor();
   const tagOverviewCount = await page.evaluate(() => {
     window.catalogGate = new Promise(resolve => { window.releaseCatalog = resolve; });
     return window.requests.filter(({ command, args }) =>
@@ -254,14 +300,23 @@ try {
   assert.equal(await sidebar().getByRole("treeitem", { name: "风景", exact: true }).locator("svg[data-folder-glyph]").count(), 0);
   assert.deepEqual(await sections(), ["root","child","nested","empty","second","offline"]);
   const folders = sidebar().getByRole("button", { name: "文件夹", exact: true });
+  const folderOverview = row("全部文件夹素材");
+  assert.equal(await folderOverview.getAttribute("aria-current"), "true");
+  const folderPaint = await selectionPaint(folderOverview);
+  assert.deepEqual(folderPaint, activePaint);
+  await noPersistentMark(folders);
   await folders.click({ position: { x: 34, y: 14 } });
   assert.equal(await folders.getAttribute("aria-expanded"), "false");
   assert.equal(await folders.locator(".lucide-chevron-right").count(), 1);
+  await noPersistentMark(folders);
   await sidebar().getByRole("tree", { name: "文件夹层级" }).waitFor({ state: "hidden" });
   assert.deepEqual(await sections(), ["root","child","nested","empty","second","offline"]);
   await folders.press("Space");
   assert.equal(await folders.getAttribute("aria-expanded"), "true");
-  await sidebar().getByRole("treeitem", { name: "风景", exact: true }).click();
+  const landscape = sidebar().getByRole("treeitem", { name: "风景", exact: true });
+  await landscape.click();
+  assert.equal(await landscape.getAttribute("aria-selected"), "true");
+  assert.deepEqual(await selectionPaint(landscape), folderPaint);
   await page.locator('[data-connection-entry="child-0"]').waitFor();
   assert.deepEqual(await sections(), ["child","nested"]);
   await page.locator('[data-connection-entry="child-0"] button').first().click({ modifiers: ["Control"] });
@@ -310,8 +365,60 @@ try {
   await page.reload();
   await sidebar().getByRole("button", { name: "展开侧栏", exact: true }).waitFor();
   await click("展开侧栏");
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await open("catalog-paging/preview.html");
+  await row("项目B").waitFor();
+  const longProjectName = "项目B".repeat(20);
+  await page.evaluate(name => {
+    const [first, second] = window.store.getState().projects;
+    window.store.setState({ activeProjectId: "q", projects: [first, { ...first, id: "r", name: "项目C" }, { ...second, name }] });
+  }, longProjectName);
+  const projectRows = sidebar().getByRole("navigation", { name: "项目", exact: true }).locator(".library-sidebar-children > button");
+  const projectOrder = () => projectRows.evaluateAll(rows => rows.map(button => button.dataset.projectDropId ?? button.textContent));
+  const currentRows = sidebar().locator('[data-current-project="true"]');
+  const assertCurrent = async name => {
+    assert.equal(await currentRows.count(), 1);
+    assert.equal(await row(name).getAttribute("data-current-project"), "true");
+    await row(name).getByText("当前", { exact: true }).waitFor();
+  };
+  await row(longProjectName).waitFor();
+  assert.deepEqual(await projectOrder(), ["全部项目素材", "q", "p", "r"]);
+  await assertCurrent(longProjectName);
+  const currentPaint = await selectionPaint(row(longProjectName));
+  assert.notEqual(currentPaint.backgroundColor, "rgba(0, 0, 0, 0)");
+  assert.equal(currentPaint.boxShadow, "none");
+  await click("项目A");
+  assert.equal(await row("项目A").getAttribute("aria-current"), "true");
+  await assertCurrent(longProjectName);
+  assert.deepEqual(await selectionPaint(row(longProjectName)), currentPaint);
+  await click("回到当前项目");
+  assert.equal(await row(longProjectName).getAttribute("aria-current"), "true");
+  await assertCurrent(longProjectName);
+  await click("全部素材");
+  await assertCurrent(longProjectName);
+  assert.equal(await row(longProjectName).getAttribute("aria-current"), null);
+  await click("全部文件夹素材");
+  await assertCurrent(longProjectName);
+  assert.deepEqual(await selectionPaint(row(longProjectName)), currentPaint);
+  await page.evaluate(() => window.changeProject(true));
+  await assertCurrent("项目A");
+  assert.deepEqual(await projectOrder(), ["全部项目素材", "p", "r", "q"]);
+  await page.evaluate(() => window.changeProject(false));
+  await assertCurrent(longProjectName);
+
+  await page.setViewportSize({ width: 320, height: 760 });
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(value => document.documentElement.dataset.theme = value, theme);
+    assert.equal(await row(longProjectName).evaluate(button => {
+      const name = button.querySelector("span"), badge = button.querySelector("small");
+      return getComputedStyle(name).textOverflow === "ellipsis" && name.scrollWidth > name.clientWidth &&
+        name.getBoundingClientRect().right <= badge.getBoundingClientRect().left &&
+        badge.getBoundingClientRect().right <= button.getBoundingClientRect().right;
+    }), true);
+  }
   assert.deepEqual(errors, []);
-  console.log("PASS stable navigation, tag management and section jumps, scoped labels, keyboard focus, narrow light/dark sidebar, folder subtree and remembered sidebar");
+  console.log("PASS navigation geometry and selection, tag-only management and focus, current project ordering, folder subtree and remembered sidebar");
 } catch (error) {
   if (errors.length) console.error(errors);
   await page.screenshot({ path: `${output}/failure.png` }).catch(() => {});

@@ -34,6 +34,14 @@ try {
   await assets("global", "first").first().waitFor();
   await row("层级模式").click();
   await assets("q").first().waitFor();
+  await page.evaluate(() => window.store.setState({ projects: window.store.getState().projects.map(project =>
+    project.id === "q" ? { ...project, archived_at: Date.now() } : project) }));
+  await assets("p", "p").first().waitFor();
+  assert.equal(await row("全部项目素材").getAttribute("aria-current"), "true");
+  assert.equal(await row("项目B").count(), 0);
+  await page.evaluate(() => window.store.setState({ projects: window.store.getState().projects.map(project =>
+    project.id === "q" ? { ...project, archived_at: null } : project) }));
+  await assets("q").first().waitFor();
   await page.evaluate(() => window.store.setState({ projects: window.store.getState().projects.filter(project => project.id !== "q") }));
   await assets("p", "p").first().waitFor();
   assert.equal(await row("全部项目素材").getAttribute("aria-current"), "true");

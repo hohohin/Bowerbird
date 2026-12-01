@@ -23,8 +23,8 @@ const useSidebarWidth = create<{ width: number; resize: (width: number) => void 
   } };
 });
 
-export function LibrarySidebar({ projects, bodyRef, contextProjectId, tagsExpanded, onToggleTags, onManageTags, explore }: {
-  projects: Project[]; bodyRef: RefCallback<HTMLDivElement>; contextProjectId: string | null;
+export function LibrarySidebar({ projects, bodyRef, currentProjectId, tagsExpanded, onToggleTags, onManageTags, explore }: {
+  projects: Project[]; bodyRef: RefCallback<HTMLDivElement>; currentProjectId: string | null;
   tagsExpanded: boolean; onToggleTags: () => void; onManageTags: () => void;
   explore?: { open: boolean; onClose: () => void; onOpenProject?: (id: string) => void };
 }) {
@@ -39,6 +39,9 @@ export function LibrarySidebar({ projects, bodyRef, contextProjectId, tagsExpand
   const drop = useProjectAssetDrop();
   const actions = mode.getState();
   const hierarchy = sidebarMode === "hierarchy";
+  const currentProject = projects.find(project => project.id === currentProjectId);
+  const orderedProjects = currentProject ? [currentProject, ...projects.filter(project => project.id !== currentProjectId)] : projects;
+  const browsedProject = target.kind === "projects" ? projects.find(project => project.id === target.projectId) : undefined;
   const ProjectChevron = projectsExpanded ? ChevronDown : ChevronRight;
   const TagChevron = tagsExpanded ? ChevronDown : ChevronRight;
   function setCollapsed(value: boolean) {
@@ -59,17 +62,17 @@ export function LibrarySidebar({ projects, bodyRef, contextProjectId, tagsExpand
           </button>
         </>}
     </div>
-    <div className="library-sidebar-tag-heading" data-mode={sidebarMode}>
-      {!hierarchy && !collapsed && <button type="button" className="catalog-row library-sidebar-primary" aria-expanded={tagsExpanded} aria-controls={tagListId}
+    {!hierarchy && !collapsed && <div className="library-sidebar-tag-heading">
+      <button type="button" className="catalog-row library-sidebar-primary" aria-expanded={tagsExpanded} aria-controls={tagListId}
         onClick={onToggleTags}>拼音 A–Z
         <TagChevron size={14} className="library-sidebar-chevron" aria-hidden="true"/>
-      </button>}
+      </button>
       <button type="button" className="library-sidebar-manage-tags" title="标签管理" aria-label="标签管理" aria-haspopup="dialog"
         onClick={event => {
           event.currentTarget.focus({ preventScroll: true });
           onManageTags();
         }}><Settings2 size={15} aria-hidden="true"/><span>标签管理</span></button>
-    </div>
+    </div>}
     <div className="library-sidebar-scroll" hidden={collapsed} data-mode={sidebarMode}>
       {hierarchy && <nav className="library-sidebar-projects" aria-label="项目">
         <button type="button" className="catalog-row library-sidebar-primary" aria-expanded={projectsExpanded} aria-controls={projectListId}
@@ -79,10 +82,11 @@ export function LibrarySidebar({ projects, bodyRef, contextProjectId, tagsExpand
         <div id={projectListId} hidden={!projectsExpanded}>
           <div className="library-sidebar-children">
             <button type="button" className="catalog-row"
-              aria-current={target.kind === "projects" && (!target.projectId || !projects.some(project => project.id === target.projectId)) || undefined}
+              aria-current={target.kind === "projects" && !browsedProject || undefined}
               onClick={() => actions.selectHierarchy({ kind: "projects", projectId: null })}>全部项目素材</button>
-            {projects.map(project => <button type="button" key={project.id} className="catalog-row library-sidebar-project"
-              aria-current={target.kind === "projects" && target.projectId === project.id || undefined}
+            {orderedProjects.map(project => <button type="button" key={project.id} className="catalog-row library-sidebar-project"
+              aria-current={browsedProject === project || undefined} data-current-project={currentProject === project || undefined}
+              aria-description={currentProject === project ? "当前项目" : undefined}
               aria-label={project.name} title={project.name} {...drop(project)}
               onDoubleClick={explore?.onOpenProject ? () => explore.onOpenProject?.(project.id) : undefined}
               onContextMenu={event => {
@@ -90,10 +94,13 @@ export function LibrarySidebar({ projects, bodyRef, contextProjectId, tagsExpand
                 const bounds = event.currentTarget.getBoundingClientRect();
                 useStore.getState().openProjectContextMenu(event.clientX || bounds.left, event.clientY || bounds.bottom, project.id);
               }}
-              onClick={() => actions.selectHierarchy({ kind: "projects", projectId: project.id })}><span>{project.name}</span></button>)}
+              onClick={() => actions.selectHierarchy({ kind: "projects", projectId: project.id })}>
+              <span>{project.name}</span>
+              {currentProject === project && <small className="library-sidebar-current-badge">当前</small>}
+            </button>)}
           </div>
-          {contextProjectId && target.kind === "projects" && target.projectId && target.projectId !== contextProjectId && projects.some(project => project.id === contextProjectId) &&
-            <button type="button" className="catalog-row library-sidebar-back" onClick={() => actions.selectHierarchy({ kind: "projects", projectId: contextProjectId })}>回到当前项目</button>}
+          {currentProject && browsedProject && browsedProject !== currentProject &&
+            <button type="button" className="catalog-row library-sidebar-back" onClick={() => actions.selectHierarchy({ kind: "projects", projectId: currentProject.id })}>回到当前项目</button>}
         </div>
       </nav>}
       <div ref={hierarchy || tagsExpanded ? bodyRef : null} id={hierarchy ? undefined : tagListId}

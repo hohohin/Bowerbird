@@ -26,12 +26,14 @@ export function LibraryCatalog({ explore, ...props }: Props) {
   const mode = useLibraryModeStore();
   const sidebarMode = mode(s => s.sidebarMode), target = mode(s => s.hierarchyTarget);
   const context = mode(s => s.contextProjectId);
+  const activeProjectId = useStore(s => s.activeProjectId);
+  const currentProjectId = context ?? activeProjectId;
   const projects = useStore(s => s.projects);
   const available = projects.filter(project => !project.archived_at && (!project.provisional || project.id === context));
   const [sidebarBody, setSidebarBody] = useState<HTMLDivElement | null>(null);
   const [foldersExpanded, setFoldersExpanded] = useState(true);
   const [tagsExpanded, setTagsExpanded] = useState(true);
-  const [manager, setManager] = useState<{ projectId?: string; labelAction?: LabelAction } | null>(null);
+  const [manager, setManager] = useState<{ labelAction?: LabelAction } | null>(null);
   const [labelToLocate, setLabelToLocate] = useState<CatalogJump | null>(null);
   const middle = useRef<HTMLDivElement>(null);
   const middleOpen = explore?.middleOpen;
@@ -48,10 +50,10 @@ export function LibraryCatalog({ explore, ...props }: Props) {
   const preview = explore ? { show: explore.middleOpen, heading: explore.heading, captureReceipts: explore.captureReceipts,
     tagId: explore.previewTag, onSelectTag: explore.onSelectTag } : undefined;
   function openTagManager(labelAction?: LabelAction) {
-    setManager({ projectId: project?.id, labelAction });
+    setManager({ labelAction });
   }
   return <div className="library-catalog library-tactical">
-    <LibrarySidebar projects={available} bodyRef={setSidebarBody} contextProjectId={context}
+    <LibrarySidebar projects={available} bodyRef={setSidebarBody} currentProjectId={currentProjectId}
       explore={explore ? { open: explore.directoryOpen, onClose: explore.onCloseDirectory, onOpenProject: explore.onOpenProject } : undefined}
       tagsExpanded={tagsExpanded} onToggleTags={() => setTagsExpanded(expanded => !expanded)} onManageTags={openTagManager}/>
     <div ref={middle} id={explore ? "explore-material-stream" : undefined} className="library-catalog-content"
@@ -65,7 +67,7 @@ export function LibraryCatalog({ explore, ...props }: Props) {
         foldersExpanded={foldersExpanded} onFoldersExpandedChange={setFoldersExpanded}
         selectedFolderId={target.kind === "folders" ? target.folderId : null} key={props.media}/>}
     </div>
-    {manager && <LocalClassificationDialog initialView="labels" projectId={manager.projectId} initialLabelAction={manager.labelAction}
+    {manager && <LocalClassificationDialog initialView="labels" initialLabelAction={manager.labelAction}
       onNavigateToLabel={({ id }) => {
         const actions = mode.getState();
         actions.setSidebarMode("tags");

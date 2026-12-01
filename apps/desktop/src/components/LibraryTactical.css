@@ -137,6 +137,9 @@ html[data-theme="light"] .app-topbar.library-tactical {
 .library-tactical .library-rgb-orb { border-radius: 0; box-shadow: none; }
 .library-tactical :is(.catalog-row, .file-place-row):hover { background: var(--lt-hover); }
 .library-tactical :is(.catalog-row, .file-place-row):is([aria-current="location"], [aria-selected="true"], [aria-pressed="true"]) { background: var(--lt-nav); color: var(--lt-ink); }
+.library-tactical .library-sidebar :is([aria-current="true"], [aria-current="location"], [role="treeitem"][aria-selected="true"]):where(:not([data-capture-drop-target])) {
+  background: var(--lt-nav); color: var(--bb-blue); box-shadow: inset 2px 0 var(--bb-blue);
+}
 .library-tactical .catalog-alphabet button:not([aria-disabled="true"]) { color: var(--lt-ink); }
 .library-tactical .catalog-section-title { background: transparent; border-color: transparent; color: var(--lt-ink); backdrop-filter: none; box-shadow: none; }
 .library-tactical .catalog-section-heading.is-pinned .catalog-section-title { background: var(--lt-screen); border-radius: 0; }
@@ -190,13 +193,14 @@ html[data-theme="light"] .app-topbar.library-tactical {
   .library-color-action, .file-place-row, .folder-navigation button, .file-places-heading button) { position: relative; }
 .library-tactical.library-motion-root :is(.library-view-switch, .library-media-switch, .library-filter-trigger, .catalog-section-title)::after,
 .library-tactical .library-filter-trigger::before { content: none; }
+.library-tactical .library-sidebar :is([aria-current="true"], [aria-current="location"], [role="treeitem"][aria-selected="true"]):where(:not([data-capture-drop-target]))::after,
 .library-tactical :is(.app-button-dark, .app-button-accent, .topbar-account-trigger,
   .library-view-switch button, .library-media-switch button, .library-view-segments button,
   .library-filter-trigger, .catalog-sidebar-heading button, .catalog-row:where(:not([data-capture-drop-target])), .catalog-selection button,
   .folder-selection-bar button, .app-popover button, .folder-popover button, .library-color-action,
   .thumbnail-size-slider, .file-place-row, .folder-navigation button, .file-places-heading button,
   .file-place-remove, .folder-address):not(:disabled):is(:hover, :focus-visible, [aria-selected="true"],
-  [aria-pressed="true"], [aria-expanded="true"], [data-active="true"], [aria-current="location"])::after {
+  [aria-pressed="true"], [aria-expanded="true"]:where(:not(.library-sidebar *)), [data-active="true"], [aria-current="location"])::after {
   content: ""; position: absolute; inset: auto 3px 3px auto; width: 2px; height: 2px;
   border: 0; border-radius: 0; background: currentColor; opacity: .8; pointer-events: none;
   box-shadow: none; transform: none; animation: library-tactical-contact 160ms steps(1,end);
