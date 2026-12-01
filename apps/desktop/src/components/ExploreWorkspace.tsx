@@ -1,7 +1,7 @@
 import { projectCanvasCallbacks } from "../lib/projectCanvasCallbacks";
 import { userErrorMessage } from "../lib/userError";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
-import { PanelLeftOpen } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
+import { LayoutGrid, PanelLeft } from "lucide-react";
 import { PanelEdgeHandle } from "./PanelEdgeHandle";
 import { SourceBrowserPanel } from "./SourceBrowserPanel";
 import { ExploreLibrary } from "./ExploreLibrary";
@@ -81,8 +81,8 @@ export function ExploreWorkspace({ url, open, navigationId = 0, layout = "canvas
   const [directoryWidth, setDirectoryWidth] = useState(0);
   const root = useRef<HTMLDivElement>(null);
   const internalDragRef = useRef(false);
-  const handle = useRef<HTMLDivElement>(null);
-  const focusHandle = useRef(false);
+  const middleToggle = useRef<HTMLButtonElement>(null);
+  const sidebarToggle = useRef<HTMLButtonElement>(null);
   const resizeStart = useRef<{ pointer: number; x: number; width: number } | null>(null);
   const maximumWidth = Math.max(MIN_EXPLORER_WIDTH, workspaceWidth - 280);
   const maximumMiddleWidth = Math.max(0, Math.min(MAX_MIDDLE_WIDTH, workspaceWidth - directoryWidth - MIN_EXPLORER_WIDTH));
@@ -109,19 +109,15 @@ export function ExploreWorkspace({ url, open, navigationId = 0, layout = "canvas
     remember(CANVAS_WIDTH_KEY, width);
     remember(MIDDLE_WIDTH_KEY, middleWidth);
   }, [resizing, width, middleWidth]);
-  useLayoutEffect(() => {
-    if (!focusHandle.current) return;
-    focusHandle.current = false;
-    handle.current?.querySelector("button")?.focus({ preventScroll: true });
-  }, [middleOpen]);
   function showMiddle(visible: boolean) {
-    focusHandle.current = true;
     setMiddleOpen(visible);
     remember(MIDDLE_OPEN_KEY, visible);
+    middleToggle.current?.focus({ preventScroll: true });
   }
   function toggleSidebar() {
     setSidebarOpen(!sidebarOpen);
     remember(SIDEBAR_OPEN_KEY, !sidebarOpen);
+    sidebarToggle.current?.focus({ preventScroll: true });
   }
   const resize = (next: number) => {
     if (home) setMiddleWidth(Math.max(minimumMiddleWidth, Math.min(maximumMiddleWidth, next)));
@@ -305,45 +301,69 @@ export function ExploreWorkspace({ url, open, navigationId = 0, layout = "canvas
     } catch (error) { discard(); notifyError(error, "采集任务未加入，请重试"); }
   }
 
+  function acceptExplorerDrag(event: DragEvent) {
+    if (!open || internalDragRef.current) return;
+    const state = useStore.getState();
+    const types = event.dataTransfer.types;
+    const text = event.dataTransfer.getData("text/plain");
+    // Native fallback may expose only the text type until the actual drop.
+    const accepts = types.includes(EXPLORER_MIME) || (types.includes("text/plain") && (!text || text.startsWith("bowerbird-explorer:")));
+    if (getDragAssets()?.length || !accepts) { clearDropFeedback(); return; }
+    event.preventDefault(); event.stopPropagation();
+    if (state.projectRoutePending) { event.dataTransfer.dropEffect = "none"; clearDropFeedback(); return; }
+    const destination = resolveCaptureDropTarget(event.target, state);
+    event.dataTransfer.dropEffect = destination.disabled ? "none" : "copy";
+    showDropFeedback(destination, event.target);
+    dragMotion.over(event.clientX, event.clientY, destination.kind === "tag");
+  }
+
   const preferredWidth = home ? displayedMiddleWidth : browserWidth;
   const minimum = home ? minimumMiddleWidth : MIN_EXPLORER_WIDTH;
   const maximum = home ? maximumMiddleWidth : maximumWidth;
   const dragDirection = home ? 1 : -1;
-  const revealMiddle = home && !middleOpen;
+  const resizeGrip: HTMLAttributes<HTMLDivElement> = {
+    onKeyDown: event => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault(); event.stopPropagation();
+      resize(event.key === "Home" ? minimum : event.key === "End" ? maximum : preferredWidth + (event.key === "ArrowLeft" ? -20 : 20) * dragDirection);
+    },
+    onPointerDown: event => {
+      if (event.button !== 0 || resizeStart.current) return;
+      event.preventDefault(); event.stopPropagation(); event.currentTarget.focus({ preventScroll: true });
+      resizeStart.current = { pointer: event.pointerId, x: event.clientX, width: preferredWidth };
+      event.currentTarget.setPointerCapture(event.pointerId); setResizing(true);
+    },
+    onPointerMove: event => {
+      const start = resizeStart.current;
+      if (start?.pointer === event.pointerId) resize(start.width + (event.clientX - start.x) * dragDirection);
+    },
+    onPointerUp: event => {
+      if (resizeStart.current?.pointer !== event.pointerId) return;
+      finishResize(); event.currentTarget.releasePointerCapture(event.pointerId);
+    },
+    onPointerCancel: finishResize, onLostPointerCapture: finishResize,
+    onDoubleClick: () => { if (home) setMiddleWidth(DEFAULT_MIDDLE_WIDTH); else setWidth(DEFAULT_EXPLORER_WIDTH); },
+  };
   const browser = <aside id="explore-browser-panel" className="explore-browser" style={home ? undefined : { width: browserWidth }} hidden={!open} aria-label="探索面板">
       {url && <SourceBrowserPanel onCreateProject={onCreateProject} url={url} navigationId={navigationId} onClose={onClose} visible={open}
         suspended={resizing} closeOnEscape={layout === "canvas"}
-        leadingControls={home && !sidebarOpen ? <button type="button" className="explore-open-directory" title="展开侧栏" aria-label="展开侧栏"
-          onClick={toggleSidebar}><PanelLeftOpen size={15} aria-hidden="true" /></button> : undefined} />}
-      <PanelEdgeHandle ref={handle} variant="overlay" side="left" className={`explore-panel-handle ${resizing ? "is-library-resizing" : ""}`}
-        closeLabel={home ? (middleOpen ? "关闭素材流" : "展开素材流") : "收起浏览器"}
-        revealLabel={revealMiddle ? "素材流" : undefined} onClose={home ? () => showMiddle(!middleOpen) : onClose} onEscape={home ? undefined : onClose}
-        grip={revealMiddle ? undefined : {
-        "aria-label": home ? "调整素材流宽度" : "调整浏览器宽度", "aria-controls": home ? "explore-material-stream" : "explore-browser-panel",
-        "aria-valuemin": minimum, "aria-valuemax": maximum, "aria-valuenow": preferredWidth,
-        title: "拖动调整宽度 · 左右方向键微调 · 双击恢复默认宽度",
-        onKeyDown: event => {
-          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-          event.preventDefault(); event.stopPropagation();
-          resize(event.key === "Home" ? minimum : event.key === "End" ? maximum : preferredWidth + (event.key === "ArrowLeft" ? -20 : 20) * dragDirection);
-        },
-        onPointerDown: event => {
-          if (event.button !== 0 || resizeStart.current) return;
-          event.preventDefault(); event.stopPropagation(); event.currentTarget.focus({ preventScroll: true });
-          resizeStart.current = { pointer: event.pointerId, x: event.clientX, width: preferredWidth };
-          event.currentTarget.setPointerCapture(event.pointerId); setResizing(true);
-        },
-        onPointerMove: event => {
-          const start = resizeStart.current;
-          if (start?.pointer === event.pointerId) resize(start.width + (event.clientX - start.x) * dragDirection);
-        },
-        onPointerUp: event => {
-          if (resizeStart.current?.pointer !== event.pointerId) return;
-          finishResize(); event.currentTarget.releasePointerCapture(event.pointerId);
-        },
-        onPointerCancel: finishResize, onLostPointerCapture: finishResize,
-        onDoubleClick: () => { if (home) setMiddleWidth(DEFAULT_MIDDLE_WIDTH); else setWidth(DEFAULT_EXPLORER_WIDTH); },
-      }} />
+        leadingControls={home ? <div className="explore-pane-toggles" role="group" aria-label="面板显示">
+          <button type="button" ref={sidebarToggle} aria-pressed={sidebarOpen} aria-label={sidebarOpen ? "收起侧栏" : "展开侧栏"}
+            title={sidebarOpen ? "收起目录侧栏" : "展开目录侧栏"} onClick={toggleSidebar}>
+            <PanelLeft size={15} aria-hidden="true" />
+          </button>
+          <button type="button" ref={middleToggle} aria-pressed={middleOpen} aria-controls="explore-material-stream"
+            aria-label={middleOpen ? "收起素材流" : "展开素材流"} title={middleOpen ? "收起素材流" : "展开素材流"} onClick={() => showMiddle(!middleOpen)}>
+            <LayoutGrid size={15} aria-hidden="true" />
+          </button>
+        </div> : undefined} />}
+      {layout === "canvas" && <PanelEdgeHandle variant="overlay" side="left" className={`explore-panel-handle ${resizing ? "is-library-resizing" : ""}`}
+        closeLabel="收起浏览器" onClose={onClose} onEscape={onClose} grip={{
+          ...resizeGrip,
+          "aria-label": "调整浏览器宽度", "aria-controls": "explore-browser-panel",
+          "aria-valuemin": MIN_EXPLORER_WIDTH, "aria-valuemax": maximumWidth, "aria-valuenow": browserWidth,
+          title: "拖动调整宽度 · 左右方向键微调 · 双击恢复默认宽度",
+        }} />}
     </aside>;
   const feedbackOnly = home && !middleOpen && !sidebarOpen && !dockOpen && (classifications.length > 0 || !!feedback || !!foreground);
   return <div ref={root} className={`explore-workspace ${open ? "is-open" : ""} ${home ? "is-home-explore" : ""}`}
@@ -356,21 +376,8 @@ export function ExploreWorkspace({ url, open, navigationId = 0, layout = "canvas
         if (open && event.currentTarget.contains(event.target as Node)) internalDragRef.current = true;
       }}
       onDragEndCapture={clearInternalDrag}
-      onDragOverCapture={event => {
-        if (!open || internalDragRef.current) return;
-        const state = useStore.getState();
-        const types = event.dataTransfer.types;
-        const text = event.dataTransfer.getData("text/plain");
-        // Native fallback may expose only the text type until the actual drop.
-        const accepts = types.includes(EXPLORER_MIME) || (types.includes("text/plain") && (!text || text.startsWith("bowerbird-explorer:")));
-        if (getDragAssets()?.length || !accepts) { clearDropFeedback(); return; }
-        event.preventDefault(); event.stopPropagation();
-        if (state.projectRoutePending) { event.dataTransfer.dropEffect = "none"; clearDropFeedback(); return; }
-        const destination = resolveCaptureDropTarget(event.target, state);
-        event.dataTransfer.dropEffect = destination.disabled ? "none" : "copy";
-        showDropFeedback(destination, event.target);
-        dragMotion.over(event.clientX, event.clientY, destination.kind === "tag");
-      }}
+      onDragEnterCapture={acceptExplorerDrag}
+      onDragOverCapture={acceptExplorerDrag}
       onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) { clearDropFeedback(); dragMotion.leave(); } }}
       onDropCapture={event => void drop(event)}>
       {open && <div className="explore-learning-hint"><LearningHint topic="explore" /></div>}
@@ -378,6 +385,10 @@ export function ExploreWorkspace({ url, open, navigationId = 0, layout = "canvas
       {(home || visitedHome) && <div className="explore-home-content" hidden={!home}><ExploreLibrary active={home}
         middleOpen={middleOpen} sidebarOpen={sidebarOpen} dockOpen={dockOpen} onCloseMiddle={() => showMiddle(false)}
         onToggleSidebar={toggleSidebar} onOpenProject={onOpenProject} onCreateProject={onCreateProject} captureReceipts={captureReceipts} /></div>}
+      {home && middleOpen && <div {...resizeGrip} className="explore-middle-resize" data-resizing={resizing || undefined}
+        role="separator" aria-orientation="vertical" aria-label="调整素材流宽度" aria-controls="explore-material-stream"
+        aria-valuemin={minimumMiddleWidth} aria-valuemax={maximumMiddleWidth} aria-valuenow={Math.round(displayedMiddleWidth)} tabIndex={0}
+        title="拖动调整素材流宽度 · 左右方向键微调 · 双击恢复默认宽度" />}
       {foreground}
       <ExplorerClassificationDock items={classifications} onDone={removeClassification} />
       {open && feedback && feedback.projectId === activeProjectId && <ExplorerCaptureFeedback value={feedback} onDone={clearFeedback} />}
