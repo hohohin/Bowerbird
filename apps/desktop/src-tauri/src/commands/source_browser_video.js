@@ -121,17 +121,33 @@
       return result;
     };
   }
-  function sources(video) { return [video.currentSrc, video.src, ...[...video.querySelectorAll('source[src]')].map(node => node.src)]; }
+  function sources(video) {
+    return [video.currentSrc, video.getAttribute('src')?.trim() && video.src,
+      ...Array.from(video.querySelectorAll('source[src]'), node => node.getAttribute('src').trim() && node.src)];
+  }
   function pageUrl(video, fallback) {
     const [kind] = identity(location.href);
     const card = video.closest(kind === 'pin' ? `[data-test-id="${rules.pinterest.pinWrapper}"]` : kind === 'xhs' ? `.${CSS.escape(rules.xiaohongshu.noteCardClass)}` : 'a[href]');
     if (!card) return fallback;
-    const links = [...card.querySelectorAll('a[href]')].map(link => link.href).filter(url => new URL(url).origin === location.origin && identity(url)[0] === kind && identity(url)[1]);
-    const ids = new Set(links.map(url => identity(url)[1]));
-    return ids.size === 1 ? links[0] : fallback;
+    const links = new Map();
+    for (const link of card.querySelectorAll('a[href]')) {
+      try {
+        const href = link.href;
+        if (typeof href !== 'string') continue;
+        const url = new URL(href);
+        const [site, id] = identity(url.href);
+        if (url.origin === location.origin && site === kind && id && !links.has(id)) links.set(id, url.href);
+      } catch { /* ignore a malformed link */ }
+    }
+    return links.size === 1 ? links.values().next().value : fallback;
   }
-  function remember(video, source, pageUrl) {
-    if (video instanceof HTMLVideoElement && sources(video).includes(source)) bounded(gestures, source, {video, pageUrl, documentUrl:location.href}, 8);
+  function remember(video, source, sourcePage) {
+    if (!(video instanceof HTMLVideoElement) || video.ownerDocument !== document || !video.isConnected) return;
+    if (!sources(video).includes(source)) {
+      const url = http(source);
+      if (!url || url !== resolveImmediate(video, sourcePage)) return;
+    }
+    bounded(gestures, source, {video, pageUrl:sourcePage, documentUrl:location.href}, 8);
   }
   function current(source, pageUrl) {
     const gesture = gestures.get(source);
@@ -241,6 +257,31 @@
     if (record.is_drm || record.drm || record.video?.is_drm || record.video?.drm_type) fail('此视频受播放保护，无法采集。');
     return kind === 'xhs' ? noteVideoUrls(record.video) : pinVideoUrls(record, video);
   }
+  function siteVideoUrl(video, kind, id) {
+    const latest = metadata.get(kind + ':' + id);
+    const recent = latest ? videoUrls(latest,kind,video) : [];
+    let urls = kind === 'pin' ? preferredPinUrls([...recent, ...pinInitialUrls(id,video)]) : recent;
+    if (!urls.length) {
+      const states = [window.__INITIAL_STATE__, window.__PWS_DATA__, window.__PWS_INITIAL_PROPS__];
+      for (const node of document.querySelectorAll('script#__PWS_DATA__,script#__PWS_INITIAL_PROPS__,script#__NEXT_DATA__')) {
+        if (node.textContent.length <= MAX_TEXT) { try { states.push(JSON.parse(node.textContent)); } catch {} }
+      }
+      const matches = states.flatMap(state => stateRecords(state,kind,id));
+      urls = [...new Set(matches.flatMap(record => videoUrls(record,kind,video)))];
+    }
+    if (urls.length > 1) fail('网页提供了多个视频来源，暂时无法确认本次拖动的视频。');
+    return urls[0] || null;
+  }
+  function resolveImmediate(video, sourcePage) {
+    try {
+      if (!(video instanceof HTMLVideoElement) || video.ownerDocument !== document || !video.isConnected || video.mediaKeys) return null;
+      const url = new URL(sourcePage);
+      const [kind, id] = identity(url.href);
+      const [currentKind, currentId] = identity(pageUrl(video, location.href));
+      if (url.origin !== location.origin || !id || kind !== currentKind || id !== currentId) return null;
+      return siteVideoUrl(video, kind, id);
+    } catch { return null; }
+  }
   async function resolve(source, pageUrl) {
     if (http(source)) return source;
     const gesture = current(source, pageUrl);
@@ -251,16 +292,8 @@
     current(source, pageUrl);
     const [kind,id] = identity(pageUrl);
     if (id) {
-      const states = [window.__INITIAL_STATE__, window.__PWS_DATA__, window.__PWS_INITIAL_PROPS__];
-      for (const node of document.querySelectorAll('script#__PWS_DATA__,script#__PWS_INITIAL_PROPS__,script#__NEXT_DATA__')) {
-        if (node.textContent.length <= MAX_TEXT) { try { states.push(JSON.parse(node.textContent)); } catch {} }
-      }
-      const latest = metadata.get(kind + ':' + id);
-      const recent = latest ? videoUrls(latest,kind,gesture.video) : [];
-      const cached = kind === 'pin' ? preferredPinUrls([...recent, ...pinInitialUrls(id,gesture.video)]) : recent;
-      const urls = [...new Set(cached.length ? cached : states.flatMap(state => stateRecords(state,kind,id)).flatMap(record => videoUrls(record,kind,gesture.video)))];
-      if (urls.length === 1) return urls[0];
-      if (urls.length > 1) fail('网页提供了多个视频来源，暂时无法确认本次拖动的视频。');
+      const url = siteVideoUrl(gesture.video, kind, id);
+      if (url) return url;
     }
     const segments = appended.get(object) || [];
     const matches = [...manifests].filter(([,entry]) => segments.some(segment => entry.patterns.some(pattern => pattern.test(segment.url))));
@@ -331,6 +364,6 @@
       throw error;
     }
   }
-  window.__bbSourceVideo = Object.freeze({pageUrl, remember, resolve, open, read, close, manifestBase});
+  window.__bbSourceVideo = Object.freeze({pageUrl, remember, resolve, resolveImmediate, open, read, close, manifestBase});
   window.addEventListener('pagehide', () => { for (const id of reads.keys()) void close(id); });
 })();

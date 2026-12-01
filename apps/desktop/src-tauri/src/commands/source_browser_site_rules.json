@@ -19,6 +19,9 @@
   },
   "xiaohongshu": {
     "noteCardClass": "note-item",
+    "playerContainers": ["xgplayer", "player-container", "player-el", "xg-video-container"],
+    "playerControls": ["xg-controls", "xgplayer-controls", "xg-start", "xgplayer-start", "xg-progress", "xgplayer-progress", "xg-volume", "xgplayer-volume", "xg-fullscreen", "xgplayer-fullscreen", "xg-playbackrate", "xgplayer-playbackrate"],
+    "playerPosters": ["xg-poster", "xgplayer-poster"],
     "videoIndex": "note.noteDetailMap",
     "streamPath": "media.stream",
     "variantUrlKeys": ["masterUrl", "master_url", "url"],

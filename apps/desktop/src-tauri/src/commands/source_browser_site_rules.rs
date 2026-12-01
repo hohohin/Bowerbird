@@ -37,6 +37,9 @@ struct PinterestRules {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct XiaohongshuRules {
     note_card_class: String,
+    player_containers: Vec<String>,
+    player_controls: Vec<String>,
+    player_posters: Vec<String>,
     video_index: String,
     stream_path: String,
     variant_url_keys: Vec<String>,
@@ -92,6 +95,9 @@ fn parse(payload: &[u8]) -> Option<SiteRules> {
         && bounded_list(&pin.hidden_toolbar_items, identifier)
         && bounded_list(&pin.video_indexes, field_path)
         && field_path(&pin.relay_video_path)
+        && bounded_list(&note.player_containers, field_key)
+        && bounded_list(&note.player_controls, field_key)
+        && bounded_list(&note.player_posters, field_key)
         && field_path(&note.video_index)
         && field_path(&note.stream_path)
         && bounded_list(&note.variant_url_keys, field_key)
@@ -140,6 +146,7 @@ mod tests {
         let pinned_key = signer.public_key().as_ref().try_into().unwrap();
         let mut modified: serde_json::Value = serde_json::from_slice(BUNDLED).unwrap();
         modified["pinterest"]["lensButtonLabels"][0] = "Search with Lens".into();
+        modified["xiaohongshu"]["playerPosters"][0] = "updated-poster".into();
         let valid = serde_json::to_vec(&modified).unwrap();
         let signature = signer.sign(&valid);
         let load = |payload: &[u8], signature: &[u8]| {
@@ -159,6 +166,10 @@ mod tests {
             load(&valid, &[0; 64]).pinterest.lens_button_labels[0],
             "Lens"
         );
+        assert_eq!(
+            load(&valid, signature.as_ref()).xiaohongshu.player_posters[0],
+            "updated-poster"
+        );
         modified["version"] = 2.into();
         let wrong_version = serde_json::to_vec(&modified).unwrap();
         assert_eq!(
@@ -177,5 +188,31 @@ mod tests {
             "Lens"
         );
         assert!(render("const rules = __BOWERBIRD_SITE_RULES__;").contains("note.noteDetailMap"));
+    }
+
+    #[test]
+    fn source_browser_site_rules_validate_player_identifiers_and_list_bounds() {
+        let bundled: serde_json::Value = serde_json::from_slice(BUNDLED).unwrap();
+        let rules = parse(BUNDLED).unwrap().xiaohongshu;
+        assert!(rules
+            .player_containers
+            .iter()
+            .any(|id| id == "xg-video-container"));
+        assert!(rules.player_controls.iter().any(|id| id == "xg-progress"));
+        assert!(rules.player_posters.iter().any(|id| id == "xg-poster"));
+
+        for key in ["playerContainers", "playerControls", "playerPosters"] {
+            for invalid in [
+                serde_json::json!(["div, body"]),
+                serde_json::json!(["__proto__"]),
+                serde_json::json!({"__proto__": "xgplayer"}),
+                serde_json::json!([]),
+                serde_json::json!(vec!["xgplayer"; 13]),
+            ] {
+                let mut modified = bundled.clone();
+                modified["xiaohongshu"][key] = invalid;
+                assert!(parse(&serde_json::to_vec(&modified).unwrap()).is_none());
+            }
+        }
     }
 }

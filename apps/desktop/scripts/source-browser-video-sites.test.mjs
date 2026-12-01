@@ -63,8 +63,10 @@ try{
         record.storyPinData.pages[0].blocks.push(other);window.__PWS_DATA__={pins:{[record.entityId]:record}};
       },pinGraphRecord);
       await assert.rejects(resolve(page),/多个视频/);
+      assert.equal(await page.evaluate(()=>window.__bbSourceVideo.resolveImmediate(target,location.href)),null);
       await page.evaluate(()=>{target.poster='https://cdn.example/other.jpg';});
       assert.equal(await resolve(page),'https://cdn.example/other.m3u8');
+      assert.equal(await page.evaluate(()=>window.__bbSourceVideo.resolveImmediate(target,location.href)),'https://cdn.example/other.m3u8');
       await page.evaluate(()=>{window.__PWS_DATA__.pins['123456789'].entityId='987654321';});
       await assert.rejects(resolve(page),/site-video-rules-miss/,'the index cannot override an explicit different GraphQL entity');
     }finally{await page.close();}
@@ -85,6 +87,7 @@ try{
           for(let i=0;i<16;i++)await (await fetch('/analytics')).json();
         },end);
         assert.equal(await resolve(page),'https://cdn.example/right.mp4');
+        assert.equal(await page.evaluate(()=>window.__bbSourceVideo.resolveImmediate(target,location.href)),'https://cdn.example/right.mp4');
         await page.evaluate(()=>history.pushState({},'','/other'));
         assert.match(await page.evaluate(async end=>{try{return await window.__bbSourceVideo.resolve(target.src,location.origin+end);}catch(e){return e.message;}},end),/切换/);
       }finally{await page.close();}
@@ -172,6 +175,53 @@ try{
       await page.route('**/api/feed',route=>route.fulfill({contentType:'application/json',body:JSON.stringify(payload)}));
       await page.evaluate(async()=>{await new Promise(resolve=>{const xhr=new XMLHttpRequest();xhr.open('GET','/api/feed');xhr.responseType='json';xhr.onload=resolve;xhr.send();});});
       assert.equal(await resolve(page),'https://cdn.example/right.mp4','the decoded JSON size limit is inclusive');
+    }finally{await page.close();}
+  });
+  await check('resolveImmediate requires the current note and rejects conflicting or protected metadata',async()=>{
+    const page=await fixture('https://www.xiaohongshu.com/explore/note-a');
+    try {
+      const result=await page.evaluate(record=>{
+        const video=document.querySelector('video');
+        video.removeAttribute('src');
+        const source=window.__bbSourceVideo;
+        const note=record.note_card;
+        window.__INITIAL_STATE__={note:{noteDetailMap:{'note-a':{note}}}};
+        const current=source.resolveImmediate(video,location.href);
+        const mismatch=source.resolveImmediate(video,location.origin+'/explore/note-b');
+        const crossOrigin=source.resolveImmediate(video,'https://xiaohongshu.com/explore/note-a');
+        window.__PWS_DATA__={noteId:'note-a',video:{url:'https://cdn.example/other.mp4'}};
+        const ambiguous=source.resolveImmediate(video,location.href);
+        delete window.__PWS_DATA__;
+        note.video.is_drm=true;
+        const protectedVideo=source.resolveImmediate(video,location.href);
+        delete note.video.is_drm;
+        video.remove();
+        const disconnected=source.resolveImmediate(video,location.href);
+        document.body.append(video);
+        history.pushState({},'','/explore');
+        const unbound=source.resolveImmediate(video,location.origin+'/explore/note-a');
+        return {current,mismatch,crossOrigin,ambiguous,protectedVideo,unbound,disconnected};
+      },xhsRecord);
+      assert.deepEqual(result,{current:'https://cdn.example/right.mp4',mismatch:null,crossOrigin:null,ambiguous:null,protectedVideo:null,unbound:null,disconnected:null});
+    }finally{await page.close();}
+  });
+  await check('SVG and invalid anchors leave a valid note permalink available',async()=>{
+    const page=await fixture('https://www.xiaohongshu.com/explore');
+    try {
+      const result=await page.evaluate(record=>{
+        const video=document.querySelector('video');
+        video.removeAttribute('src');
+        const card=document.createElement('div');
+        card.className='note-item';
+        card.innerHTML='<svg><a href="/explore/wrong"><rect width="10" height="10"/></a></svg><a href="http://[">Bad</a><a href="/explore/note-a">Note</a>';
+        video.replaceWith(card);
+        card.append(video);
+        window.__INITIAL_STATE__={note:{noteDetailMap:{'note-a':{note:record.note_card}}}};
+        const source=window.__bbSourceVideo;
+        const url=source.pageUrl(video,location.href);
+        return {svgHref:typeof card.querySelector('svg a').href,url,immediate:source.resolveImmediate(video,url)};
+      },xhsRecord);
+      assert.deepEqual(result,{svgHref:'object',url:'https://www.xiaohongshu.com/explore/note-a',immediate:'https://cdn.example/right.mp4'});
     }finally{await page.close();}
   });
 }finally{await browser.close();}
