@@ -4,6 +4,8 @@ Apple Silicon 与 Intel 按各自架构开发运行和构建 DMG。公开通道�
 
 此前 Mac 分支接收记录见 [11 月 19 日](DEV-SYNC-2026-11-19.md)、[11 月 6 日](DEV-SYNC-2026-11-06.md) 和本目录下按日期保存的同步记录。
 
+共用 dev 的后续播放线、声音改动和平台验收范围见 [12 月 1 日跨端交接](DEV-HANDOFF-2026-12-01.md)。
+
 ## 环境要求
 
 1. 安装 Xcode Command Line Tools：

@@ -40,6 +40,7 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 | 对话 | 桌面对话与 Agent 卡片共用本机 Codex、本机 DSH 0.2 和 DSH · Cloud v2。Cloud 仅对标记账号开放 0 Bcoin 试用。0094／0095 已上线，0096 与配套 Edge、VPS Worker 已按关闭态部署，付费入口待启用。[桌面契约](dev-doc/CHAT-PROVIDERS.md) · [云端契约](apps/cloud/CHAT.md) |
 | 云端异步 Agent Run | 统一 Harness 与独立 HTML renderer 已部署，保持 **test-only**。[Harness](dev-doc/UNIFIED-AGENT-HARNESS-PLAN.md) |
 | 素材视频转录 | 0099、逐字时间 Worker 已部署。指定账号可按每条 1 Bcoin 重复试跑，公开入口关闭。[转录与试跑](dev-doc/VIDEO-MEDIA.md#2026-11-21-转录入口直接报价与逐字定位) · [部署](apps/cloud/DEPLOY.md#2026-11-21-指定账号可重复转录与字级时间已部署) |
+| 画板播放线 | dev 源码已加入剪辑、配乐、旁白与成片导出，SQLite 连续至 0067，待桌面发包。Cloud 播放线工具 0105 和 VoxCPM2 提示词续聊的生产回执已归档。[视频专项](dev-doc/VIDEO-MEDIA.md#画板播放线磁吸播放条与成片导出) · [Cloud 对话](apps/cloud/CHAT.md#2026-11-30-播放线工具上线) · [VoxCPM2](project_logs/2026-12-01-voxcpm-voice-prompt-deployment.md) |
 
 ### 未闭环事项
 
@@ -56,11 +57,11 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 
 ### 近期里程碑
 
+- **2026-12-01｜画板播放线与角色声音源码存档。** 画板支持镜头剪辑、审片、配乐与旁白及混音导出。Agent 可按本轮授权检索与编辑播放线。角色声音新增 VoxCPM2 提示词原会话续聊。[存档与验证](project_logs/2026-12-01-playline-voice-archive.md)
+
 - **2026-11-30｜画板、Agent 对话详情与 MCP 源码存档。** 画板收拢为单一视图，调整工具栏、撤销重做与中键滚轮缩放。对话详情按会话来源展示控件，本机 Codex 使用专属样式。MCP 支持导出已检出的关联工作树。[存档与验证](project_logs/2026-11-30-canvas-agent-mcp-archive.md)
 
 - **2026-11-30｜Windows 26.11.3001 已公开发布。** 草稿编辑器阶段一、画板触发调度和本机 H3 路径修复。Windows 安装包内置 VC++ x64 运行库。[发布记录](dev-doc/DESKTOP-UPDATES.md#windows-26113001-已公开发布2026-11-30)
-
-- **2026-11-30｜Windows NSIS 内置 VC++ x64 运行库。** 本地候选包在干净 Windows 11 Sandbox 自动安装运行库、完成应用安装并通过首次启动。[构建与验收](project_logs/2026-11-30-windows-nsis-vcredist.md)
 
 
 ## 关键约定

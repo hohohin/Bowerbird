@@ -4,6 +4,9 @@
 
 ## 查阅
 
+- [2026-12-01 画板播放线与角色声音存档](2026-12-01-playline-voice-archive.md) 记录剪辑、音轨混音、Agent 授权及本轮验证。
+- [2026-12-01 VoxCPM2 提示词生产部署](2026-12-01-voxcpm-voice-prompt-deployment.md) 记录首轮优化、原会话续聊及卡片回填。
+
 - [2026-11-30 画板、Agent 对话详情与 MCP 存档](2026-11-30-canvas-agent-mcp-archive.md) 记录发布后的源码变化、定向回归及已有测试缺口。
 
 - [2026-11-30 Windows NSIS 运行库](2026-11-30-windows-nsis-vcredist.md) 记录打包入口、干净 Windows 11 Sandbox 安装和首次启动回执。

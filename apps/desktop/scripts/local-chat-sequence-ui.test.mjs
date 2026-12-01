@@ -100,6 +100,7 @@ try {
   assert.equal((await page.evaluate(()=>window.undoneSequenceCall)).actionId,"fixture-action");
   assert.equal(await panel.getByRole("button",{name:"预览成片"}).count(),0);
   await panel.getByRole("button",{name:"关闭对话详情",exact:true}).click();
+  await page.getByRole("button",{name:"收起播放条",exact:true}).click();
   await card.getByRole("button",{name:"新建对话",exact:true}).click();
   const prompt=card.getByRole("textbox",{name:"Agent 要求"});
   await prompt.fill("空白卡首轮检索");
