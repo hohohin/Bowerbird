@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { changeFileTask, FILE_TASKS_UPDATED, listFileTasks, type FileTaskStatus } from "../lib/fileTasks";
 import { notify, notifyError } from "../lib/notify";
@@ -6,6 +6,7 @@ import { userErrorMessage } from "../lib/userError";
 import { ModalShell } from "./ModalShell";
 
 const active = (task: FileTaskStatus) => task.phase === "running" || task.phase === "stopping";
+const thumbnailSliders = ".thumbnail-size-slider.is-floating, .project-manager-size";
 
 function summary(task: FileTaskStatus) {
   if (task.phase === "stopping") return "正在停止，当前项结束后停止";
@@ -24,6 +25,8 @@ function summary(task: FileTaskStatus) {
 export function FileTaskStatusPanel() {
   const [tasks, setTasks] = useState<FileTaskStatus[]>([]);
   const [expanded, setExpanded] = useState(false);
+  const trigger = useRef<HTMLDivElement>(null);
+  const hasTasks = tasks.length > 0;
   useEffect(() => {
     let alive = true, fetching = false, again = false;
     let timer: number | undefined;
@@ -65,6 +68,52 @@ export function FileTaskStatusPanel() {
     };
   }, []);
 
+  useLayoutEffect(() => {
+    const control = trigger.current;
+    if (!control) return;
+    let sliders: HTMLElement[] = [];
+    const position = () => {
+      const { left, right } = control.getBoundingClientRect();
+      let bottom = 12;
+      for (const slider of sliders) {
+        if (slider.closest('[hidden], [inert], [aria-hidden="true"]') || getComputedStyle(slider).visibility !== "visible") continue;
+        const rect = slider.getBoundingClientRect();
+        if (rect.width && rect.height && rect.right > left && rect.left < right && rect.bottom > 0 && rect.top < window.innerHeight) {
+          bottom = Math.max(bottom, window.innerHeight - rect.top + 12);
+        }
+      }
+      control.style.bottom = bottom === 12 ? "" : `${bottom}px`;
+    };
+    const sizes = new ResizeObserver(position);
+    const updateSliders = () => {
+      sliders = [...document.querySelectorAll<HTMLElement>(thumbnailSliders)];
+      sizes.disconnect();
+      sizes.observe(control);
+      for (const slider of sliders) {
+        sizes.observe(slider);
+        if (slider.parentElement) sizes.observe(slider.parentElement);
+      }
+      position();
+    };
+    // Catalog virtualization changes the DOM often. Only remeasure when a slider or its container changes.
+    const changes = new MutationObserver(records => {
+      if (sliders.some(slider => !slider.isConnected) || records.some(record => record.type === "childList"
+        ? Array.from(record.addedNodes).some(node => node instanceof Element && (node.matches(thumbnailSliders) || node.querySelector(thumbnailSliders)))
+        : (record.target as Element).matches(thumbnailSliders) || sliders.some(slider => record.target === slider))) {
+        updateSliders();
+      } else if (records.some(record => record.type === "attributes" && sliders.some(slider => record.target.contains(slider)))) {
+        position();
+      }
+    });
+    changes.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "hidden", "inert", "aria-hidden"] });
+    window.addEventListener("resize", position);
+    updateSliders();
+    return () => {
+      sizes.disconnect();
+      changes.disconnect();
+      window.removeEventListener("resize", position);
+    };
+  }, [hasTasks]);
   useEffect(() => { if (!tasks.length) setExpanded(false); }, [tasks.length]);
   if (!tasks.length) return null;
   const current = tasks.find(active);
@@ -72,7 +121,7 @@ export function FileTaskStatusPanel() {
     void changeFileTask(action, id).catch(error => notifyError(error, "文件任务状态未更新，请查看进度后重试。"));
   };
   return <>
-    <div className="fixed bottom-3 right-3 z-40">
+    <div ref={trigger} className="fixed bottom-3 right-3 z-40">
       <button type="button" className="app-modal-button border border-edge bg-panel"
         aria-label="查看文件任务" onClick={() => setExpanded(true)}>
         文件任务 · {current ? `${current.completed}/${current.total}` : `${tasks.length} 条结果`}

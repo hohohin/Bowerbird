@@ -6,7 +6,8 @@
 .connected-collections .catalog-sections > .is-empty { min-height: 0; }
 .connected-collections .is-empty .catalog-section-heading { display: flex; align-items: center; }
 .connected-empty-section { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--bb-muted); }
-.connected-status { position: absolute; right: 12px; bottom: 58px; z-index: 5; padding: 8px 12px; display: flex; gap: 10px; align-items: center; max-width: calc(100% - 24px); background: var(--bb-surface); font-size: 11px; }
+.connected-status { position: absolute; right: 12px; bottom: calc(max(16px, var(--gen-dock-h, 0px), var(--board-dock-h, 0px)) + 12px); z-index: 5; padding: 8px 12px; display: flex; gap: 10px; align-items: center; max-width: calc(100% - 24px); background: var(--bb-surface); font-size: 11px; }
+.catalog-gallery:has(> .thumbnail-size-slider.is-floating):not(.library-home *) > .connected-status { bottom: calc(max(16px, var(--gen-dock-h, 0px), var(--board-dock-h, 0px)) + 34px); }
 .connected-status span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .connected-status button { color: var(--bb-blue); white-space: nowrap; }
 .connected-destinations { display: flex; flex-direction: column; gap: 8px; max-height: 300px; overflow: auto; }

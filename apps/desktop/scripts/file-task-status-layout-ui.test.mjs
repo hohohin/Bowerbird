@@ -36,12 +36,46 @@ try {
   }
   await page.setViewportSize({ width: 1280, height: 900 });
   assert.equal((await page.locator('.library-home').boundingBox()).y, before.y, 'task must not shift workspace');
+  const triggerSelector = 'button[aria-label="查看文件任务"]';
+  async function checkClearance(selector) {
+    await page.locator(selector).waitFor();
+    await page.waitForFunction(({ triggerSelector, selector }) => {
+      const task = document.querySelector(triggerSelector).getBoundingClientRect();
+      const slider = document.querySelector(selector).getBoundingClientRect();
+      return task.bottom + 8 <= slider.top;
+    }, { triggerSelector, selector });
+    const [task, slider] = await Promise.all([trigger.boundingBox(), page.locator(selector).boundingBox()]);
+    assert.ok(task.x < slider.x + slider.width && slider.x < task.x + task.width, 'test covers controls sharing the same corner');
+    assert.ok(task.y + task.height + 8 <= slider.y, 'task and slider rectangles do not intersect');
+    assert.ok(Math.abs(task.x + task.width - 1268) < 2, 'clearance keeps the right anchor');
+  }
+  await page.locator('.library-home').evaluate(el => {
+    Object.assign(el.style, { position: 'relative', flex: '1', minHeight: '0', height: '100%' });
+    el.classList.remove('library-home');
+  });
+  const floating = '.connected-collections .thumbnail-size-slider.is-floating';
+  await checkClearance(floating);
+  await page.evaluate(() => { document.documentElement.style.setProperty('--board-dock-h', '96px'); });
+  await checkClearance(floating);
+  await page.locator('.library-browser').evaluate(el => {
+    el.classList.add('library-home');
+    el.removeAttribute('style');
+  });
+  await page.evaluate(() => {
+    const slider = document.createElement('div');
+    slider.className = 'project-manager-size';
+    Object.assign(slider.style, { position: 'fixed', right: '24px', bottom: '20px', width: '142px', height: '20px' });
+    document.body.append(slider);
+  });
+  await checkClearance('.project-manager-size');
+  await page.locator('.project-manager-size').evaluate(el => el.remove());
+  await page.waitForFunction(selector => Math.abs(document.querySelector(selector).getBoundingClientRect().bottom - 888) < 2, triggerSelector);
   await page.evaluate(() => {
     window.layoutTasks = [];
     window.dispatchEvent(new Event('file-tasks://changed'));
   });
   await trigger.waitFor({ state: 'detached' });
-  console.log('PASS file task bottom-right position, dark/light, narrow window, panel access and workspace layout');
+  console.log('PASS file task bottom-right position, dark/light, narrow window, panel access and both slider clearances');
 } finally {
   await browser.close();
   await server.close();

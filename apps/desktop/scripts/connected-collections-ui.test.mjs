@@ -160,15 +160,47 @@ try {
   await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
   await page.waitForTimeout(250);
   await page.screenshot({ path: '.tmp/connected-collections/production-light.png' });
+  await navigate('offline');
+  const status = page.locator('.connected-status');
+  const zoom = page.locator('.connected-collections .thumbnail-size-slider.is-floating');
+  await status.getByText(/已离线/).waitFor();
+  assert.equal(await zoom.isVisible(), false, 'home hides the thumbnail slider');
+  await page.locator('.library-home').evaluate(el => {
+    Object.assign(el.style, { position: 'relative', flex: '1', minHeight: '0', height: '100%' });
+    el.classList.remove('library-home'); // Use the visible-slider layout of a docked gallery.
+  });
+  await zoom.waitFor();
+  for (const [board, generation] of [[0, 0], [40, 0], [180, 0], [40, 96]]) {
+    await page.evaluate(([board, generation]) => {
+      document.documentElement.style.setProperty('--board-dock-h', `${board}px`);
+      document.documentElement.style.setProperty('--gen-dock-h', `${generation}px`);
+    }, [board, generation]);
+    const [notice, slider] = await Promise.all([status.boundingBox(), zoom.boundingBox()]);
+    assert.ok(notice.x < slider.x + slider.width && slider.x < notice.x + notice.width);
+    assert.ok(notice.y + notice.height + 8 <= slider.y, `status clears the slider at board ${board}px and generation ${generation}px`);
+  }
+  await page.evaluate(() => {
+    document.documentElement.style.removeProperty('--board-dock-h');
+    document.documentElement.style.removeProperty('--gen-dock-h');
+    const home = document.querySelector('.library-browser');
+    home.classList.add('library-home');
+    home.removeAttribute('style');
+  });
   await row('offline').click({ button: 'right' });
-  assert.equal(await menu('删除文件夹').isEnabled(), true);
+  assert.equal(await menu('断开连接').isEnabled(), true);
+  assert.equal(await menu('删除文件夹').count(), 0);
   assert.equal(await menu('移到回收站').count(), 0);
-  await menu('删除文件夹').click();
+  await menu('断开连接').click();
+  const disconnect = page.getByRole('dialog', { name: '断开连接', exact: true });
+  await disconnect.getByText('仅移除应用内的文件夹连接，磁盘原文件和创作资料均保留。').waitFor();
   await dialog().getByRole('button', { name: '取消', exact: true }).click();
   assert.equal(await row('offline').count(), 1);
-  await row('offline').click({ button: 'right' }); await menu('删除文件夹').click();
-  await dialog().getByRole('button', { name: '删除文件夹', exact: true }).click();
+  await row('offline').getByRole('button', { name: '「离线目录」的更多操作' }).click();
+  await menu('断开连接').click();
+  await disconnect.getByRole('button', { name: '断开连接', exact: true }).click();
   await row('offline').waitFor({ state: 'detached' });
+  assert.equal(await allFolders().getAttribute('aria-current'), 'true');
+  assert.equal(await page.getByText('此文件夹当前不可用。', { exact: true }).count(), 0);
   assert.ok(await page.evaluate(() => window.requests.some(r => r.command === 'disconnect_folder' && r.args.id === 'offline')));
   const batching = await page.evaluate(async () => {
     const sample = window.entries[0], start = window.requests.length;
@@ -238,8 +270,78 @@ try {
   await page.evaluate(() => { window.entries = window.entries.filter(e => e.id !== 'root-0'); window.changed(); });
   await page.locator('.catalog-selection').waitFor({ state: 'detached' });
   assert.equal(await originalResolves(), beforeCleanup, 'external index changes prune checked entries without verifying the originals');
+
+  await page.evaluate(() => {
+    const root = window.folders.find(folder => folder.id === 'root');
+    function addFolder(id, parent_id, name, available = true) {
+      const root_id = window.folders.find(folder => folder.id === parent_id)?.root_id ?? id;
+      window.folders.push({ ...root, id, parent_id, root_id, name, available, path: `/fixture/${id}` });
+    }
+    addFolder('missing-child', 'root', '失联子目录', false);
+    addFolder('fold-root', null, 'Bowerbird');
+    addFolder('fold-parent', 'fold-root', 'A文件夹');
+    addFolder('fold-leaf', 'fold-parent', 'A.1文件夹');
+    addFolder('fold-empty', 'fold-root', '空目录');
+    window.entries.push(...window.entries.filter(entry => entry.folder_id === 'root').slice(0, 12)
+      .map(entry => ({ ...entry, id: `fold-${entry.id}`, folder_id: 'fold-leaf' })));
+
+    const original = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if ((command === 'disconnect_folder' && args.id === 'missing-child')
+        || (command === 'trash_connected_collection' && args.id === 'fold-parent')) {
+        const removed = new Set([args.id]);
+        for (const folder of window.folders) if (removed.has(folder.parent_id)) removed.add(folder.id);
+        window.folders = window.folders.filter(folder => !removed.has(folder.id));
+        if (command === 'trash_connected_collection') window.entries = window.entries.filter(entry => !removed.has(entry.folder_id));
+        window.requests.push({ command, args });
+        return;
+      }
+      return original(command, args);
+    };
+    window.changed();
+  });
+  await navigate('missing-child');
+  await row('missing-child').click({ button: 'right' });
+  assert.equal(await menu('删除文件夹').count(), 0);
+  assert.equal(await menu('断开连接').count(), 0);
+  await menu('移除失效记录').click();
+  const remove = page.getByRole('dialog', { name: '移除失效记录', exact: true });
+  await remove.getByText('仅移除应用内的失效记录，磁盘原文件和创作资料均保留。目录恢复可访问后，刷新会重新显示。').waitFor();
+  await remove.getByRole('button', { name: '移除失效记录', exact: true }).click();
+  await active('root');
+  await row('missing-child').waitFor({ state: 'detached' });
+
+  await navigate('fold-root');
+  const folded = section('fold-leaf');
+  const foldedTitle = folded.locator('.catalog-section-title');
+  await foldedTitle.waitFor();
+  assert.deepEqual(await page.locator('[data-catalog-section]').evaluateAll(items => items.map(item => item.dataset.catalogSection)), ['fold-leaf', 'fold-empty']);
+  assert.deepEqual(await foldedTitle.locator('.catalog-section-crumb').allTextContents(), ['Bowerbird', 'A文件夹', 'A.1文件夹']);
+  assert.equal(await foldedTitle.getAttribute('title'), 'Bowerbird > A文件夹 > A.1文件夹');
+  assert.equal(await foldedTitle.getAttribute('data-library-count'), '12 项');
+  assert.equal(await folded.getAttribute('data-file-import-collection-id'), 'fold-leaf');
+  assert.equal(await folded.getAttribute('data-file-import-collection-name'), 'A.1文件夹');
+  assert.deepEqual(await foldedTitle.getByRole('button', { name: 'Bowerbird', exact: true }).evaluate(async crumb => {
+    const { captureDropMessage, resolveCaptureDropTarget } = await import('/src/lib/captureDropTarget.ts');
+    const target = resolveCaptureDropTarget(crumb, { activeProjectId: null, projects: [] });
+    return { id: target.id, message: captureDropMessage(target) };
+  }), { id: 'fold-leaf', message: '素材即将采集到文件夹【A.1文件夹】中' });
+  assert.equal(await section('fold-empty').locator('.catalog-section-title').getAttribute('title'), 'Bowerbird > 空目录');
+  await page.locator('.catalog-scroller').evaluate(el => { el.scrollTop += 40; });
+  await folded.locator('.is-pinned').waitFor();
+  await foldedTitle.getByRole('button', { name: 'A文件夹', exact: true }).click();
+  await active('fold-parent');
+  assert.equal(await foldedTitle.getAttribute('title'), 'A文件夹 > A.1文件夹');
+  await foldedTitle.getByRole('button', { name: 'A.1文件夹', exact: true }).press('Enter');
+  await active('fold-leaf');
+  await row('fold-parent').click({ button: 'right' });
+  await menu('移到回收站').click();
+  await dialog().getByRole('button', { name: '移到回收站', exact: true }).click();
+  await active('fold-root');
+  await row('fold-leaf').waitFor({ state: 'detached' });
+  assert.equal(await page.getByText('此文件夹当前不可用。', { exact: true }).count(), 0);
   assert.deepEqual(errors, []);
-  console.log('PASS production connected collections: DFS, paging, sticky title, entry selection, references, rename/trash, create, collapse/scroll, disconnect, picker cancel/connect, view routing');
+  console.log('PASS production connected collections: paging, selection, file operations, folded navigation, removal fallback and dock clearance');
 } catch (error) {
   await page.screenshot({ path: '.tmp/connected-collections/failure.png' });
   console.error(await page.evaluate(() => ({ text: document.body.innerText, scroll: document.querySelector('.catalog-scroller')?.scrollTop, headings: [...document.querySelectorAll('.catalog-section-heading')].map(el => ({ text: el.textContent, className: el.className })), requests: window.requests.slice(-8) })), errors);

@@ -70,6 +70,23 @@ export function connectedSubtreeRows(folders: FolderConnection[], folderId: stri
   return root ? folderRows(folders, root) : [];
 }
 
+export function foldConnectedFolderSections(rows: readonly { item: FolderConnection }[], searching: boolean) {
+  const parents = new Set(rows.map(({ item }) => item.parent_id));
+  const folded = new Map(rows.filter(({ item }) => item.count === 0 && parents.has(item.id))
+    .map(({ item }) => [item.id, item]));
+  return rows.flatMap(({ item }) => {
+    if (folded.has(item.id) || (searching && item.count <= 0)) return [];
+    const pathSegments = [{ id: item.id, name: item.name }];
+    let parent = item.parent_id ? folded.get(item.parent_id) : undefined;
+    while (parent) {
+      pathSegments.push({ id: parent.id, name: parent.name });
+      parent = parent.parent_id ? folded.get(parent.parent_id) : undefined;
+    }
+    pathSegments.reverse();
+    return [{ item, pathSegments }];
+  });
+}
+
 function folderRows(folders: FolderConnection[], root: FolderConnection | null) {
   const result: { item: FolderConnection; depth: number }[] = [], seen = new Set<string>();
   const children = new Map<string | null, FolderConnection[]>();

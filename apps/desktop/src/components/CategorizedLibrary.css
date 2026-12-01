@@ -28,6 +28,14 @@
 .catalog-section-title { display:inline-block; height:28px; max-width:var(--catalog-title-max-width, 100%); padding:0 10px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; line-height:26px; font-weight:600; pointer-events:auto; }
 .catalog-section-title:not(.library-floating-surface) { border:1px solid transparent; }
 .catalog-section-heading.is-pinned .catalog-section-title { font-size:11px; border-radius:0 8px 8px 0; border-left-color:transparent; }
+.catalog-section-title:has(> .catalog-section-path) { display:inline-flex; min-width:0; align-items:center; vertical-align:top; }
+.catalog-section-title:has(> .catalog-section-path)::before,
+.catalog-section-title:has(> .catalog-section-path)::after { flex-shrink:0; }
+.catalog-section-path { display:flex; min-width:0; align-items:center; gap:4px; overflow:hidden; }
+.catalog-section-crumb { min-width:1ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; line-height:22px; padding:0 2px; pointer-events:auto; cursor:pointer; }
+.catalog-section-crumb:is(:hover, :focus-visible) { color:var(--bb-blue); }
+.catalog-section-crumb:focus-visible { outline:2px solid var(--bb-blue); outline-offset:-2px; }
+.catalog-section-sep { flex-shrink:0; color:var(--bb-muted); }
 .catalog-sections > section:last-child { min-height:var(--catalog-viewport-height, 200px); }
 .catalog-sections .folder-media-card[data-positioned] { transition:none; }
 .catalog-sidebar-heading { display:flex; align-items:center; justify-content:space-between; padding:10px 16px; font-size:13px; }

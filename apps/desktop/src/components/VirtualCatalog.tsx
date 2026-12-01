@@ -1,5 +1,5 @@
 import { userErrorMessage } from "../lib/userError";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type ReactNode, type CSSProperties } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type ReactNode, type CSSProperties } from "react";
 import { materialCatalog, type CatalogFilter } from "../lib/materialCatalog";
 import { catalogLayout, catalogScrollScale, masonryGeometry, masonryRatios, visibleCatalogBlocks, CATALOG_CACHE_PAGES, CATALOG_GAP, CATALOG_PAGE_SIZE, type CatalogSectionInfo, type CatalogPlacementCache } from "../lib/catalogVirtualLayout";
 import type { Asset } from "../lib/types";
@@ -11,7 +11,10 @@ import { originalDeletionEpoch, originalDeletionFor, usePendingOriginalDeletion 
 
 export interface CatalogLocation { section: string; index: number; assetId?: string }
 export interface CatalogJump { id: string }
-type PageSection = CatalogSectionInfo & { collection?: CatalogFolderScope & { available: boolean } };
+type PageSection = CatalogSectionInfo & {
+  collection?: CatalogFolderScope & { available: boolean; name?: string };
+  pathSegments?: { id: string; name: string }[];
+};
 type Page = { assets: Asset[]; groups: Record<string, Asset[]>; revision: number; deletionEpoch: number };
 type EntryAsset = Asset & { connectionGroup?: EntryAsset[] };
 function visiblePage(page: Page, hasPending: boolean): Page & { sourceIndices?: number[] } {
@@ -39,10 +42,10 @@ function visiblePage(page: Page, hasPending: boolean): Page & { sourceIndices?: 
 // total height alone cannot continue uneven columns or adapt to a new width.
 const layoutHistory = new Map<string, Map<string, readonly number[]>>();
 const assetKey = (asset: Asset) => asset.id;
-export function VirtualCatalog({ filter, sections, headings, width: thumbnailWidth, compact = false, responsive = false, revision, scroll, selected, jump, onJumped, initialTop, onActive, onAssetsChange, onBrowseGroup, onSelect, onActivate, onOpen, onContextMenu, readPage, pageScope, browseScope, itemKey = assetKey, renderItem, emptySection }: {
+export function VirtualCatalog({ filter, sections, headings, width: thumbnailWidth, compact = false, responsive = false, revision, scroll, selected, jump, onJumped, initialTop, onActive, onNavigateSection, onAssetsChange, onBrowseGroup, onSelect, onActivate, onOpen, onContextMenu, readPage, pageScope, browseScope, itemKey = assetKey, renderItem, emptySection }: {
   filter: CatalogFilter; sections: PageSection[]; headings: boolean; width: number; compact?: boolean; responsive?: boolean; revision: number;
   scroll: RefObject<HTMLDivElement>; selected: Set<string>; jump: CatalogJump | null; onJumped?: (jump: CatalogJump) => void; initialTop?: number;
-  onActive: (id: string | null) => void; onAssetsChange?: (assets: Asset[]) => void;
+  onActive: (id: string | null) => void; onNavigateSection?: (id: string) => void; onAssetsChange?: (assets: Asset[]) => void;
   onBrowseGroup?: (head: string, shown: string | null) => void;
   onSelect: (asset: Asset, additive: boolean, range: boolean, location: CatalogLocation) => void;
   onActivate?: (asset: Asset, location: CatalogLocation) => void; onOpen: (asset: Asset, location: CatalogLocation) => void;
@@ -303,10 +306,19 @@ export function VirtualCatalog({ filter, sections, headings, width: thumbnailWid
   return <div ref={root} className={`catalog-sections catalog-virtual${filter.kind === "tags" ? " catalog-tag-sections" : ""}`} aria-label="分类素材" style={{ height: Math.min(layout.height + 100, 8_000_000), position: "relative", overflow: "clip", overflowAnchor: "none" }} data-cached-pages={cache.current.size}>
     {sections.map((section, index) => <section key={section.id} data-catalog-section={section.id}
       data-tag-section={section.tagId ?? undefined} data-tag-name={section.tagId ? section.name : undefined}
-      data-file-import-collection-id={section.collection?.id} data-file-import-collection-name={section.collection ? section.name : undefined}
+      data-file-import-collection-id={section.collection?.id} data-file-import-collection-name={section.collection ? section.collection.name ?? section.name : undefined}
       data-file-import-collection-available={section.collection?.available} className={showEmpty && !section.count ? "is-empty" : undefined}
       aria-label={headings ? `${section.name}${section.tagId && filter.media === "images" ? "图片" : "素材"}` : undefined} style={{ position: "absolute", top: layout.groups[index].top * scale, height: layout.groups[index].height * scale, width: "100%" }}>
-      {headings && (current === section.id || visible.some(block => block.section === index) || (showEmpty && !section.count && layout.groups[index].top + layout.groups[index].height >= logicalTop - 500 && layout.groups[index].top <= logicalTop + viewport.height + 500)) && <h3 style={{ position: "absolute", width: "100%", top: Math.min(Math.max(layout.groups[index].top, logicalTop), layout.groups[index].top + layout.groups[index].height - 40) - logicalTop + top - layout.groups[index].top * scale }} className={`catalog-section-heading${current === section.id && top > 0 ? " is-pinned" : ""}`}><span title={section.name} data-library-count={`${String(section.count).padStart(2, "0")} 项`} className={`catalog-section-title${current === section.id && top > 0 ? " library-floating-surface" : ""}`}>{section.name}</span>{!section.count && emptySection && <span className="connected-empty-section">{emptySection(section.id)}</span>}</h3>}
+      {headings && (current === section.id || visible.some(block => block.section === index) || (showEmpty && !section.count && layout.groups[index].top + layout.groups[index].height >= logicalTop - 500 && layout.groups[index].top <= logicalTop + viewport.height + 500)) && <h3 style={{ position: "absolute", width: "100%", top: Math.min(Math.max(layout.groups[index].top, logicalTop), layout.groups[index].top + layout.groups[index].height - 40) - logicalTop + top - layout.groups[index].top * scale }} className={`catalog-section-heading${current === section.id && top > 0 ? " is-pinned" : ""}`}>
+        <span title={section.name} data-library-count={`${String(section.count).padStart(2, "0")} 项`} className={`catalog-section-title${current === section.id && top > 0 ? " library-floating-surface" : ""}`}>
+          {onNavigateSection && section.pathSegments && section.pathSegments.length > 1
+            ? <span className="catalog-section-path">{section.pathSegments.map((segment, index) => <Fragment key={segment.id}>
+            {index > 0 && <span className="catalog-section-sep" aria-hidden="true">&gt;</span>}
+            <button type="button" className="catalog-section-crumb" title={segment.name} onClick={() => onNavigateSection(segment.id)}>{segment.name}</button>
+          </Fragment>)}</span> : section.name}
+        </span>
+        {!section.count && emptySection && <span className="connected-empty-section">{emptySection(section.id)}</span>}
+      </h3>}
       {visible.filter(block => block.section === index).map(block => {
         const local = cache.current.get(block.key);
         // Paint warm session pages immediately after local eviction. The pump

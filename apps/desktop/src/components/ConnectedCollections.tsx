@@ -6,7 +6,7 @@ import { originalDeletionFor, usePendingOriginalDeletion } from "../lib/pendingO
 import { invalidateCatalog, observeCatalogChanges, useCatalogRevision, subscribeConnectionProgress, waitingForConnectionScan } from "../lib/useCatalogRevision";
 import { ChevronDown, ChevronRight, Folder, MoreHorizontal, Plus, RefreshCw, Unlink } from "lucide-react";
 import { api } from "../lib/api";
-import { connectedRows, connectedSubtreeRows, folderConnections, useConnectedNavigation, type ConnectionEntry, type FolderConnection } from "../lib/folderConnections";
+import { connectedRows, connectedSubtreeRows, foldConnectedFolderSections, folderConnections, useConnectedNavigation, type ConnectionEntry, type FolderConnection } from "../lib/folderConnections";
 import { useLibraryThumbnail, useLibraryPane, useLibraryModeStore, libraryHasOverlay, type LibraryBrowsePosition } from "../lib/libraryPane";
 import { useThumbnailPinch } from "../lib/useThumbnailPinch";
 import { setDragAssets, getDragAssets, isNativeAssetDrag } from "../lib/dragPayload";
@@ -51,6 +51,7 @@ const entryAsset = (entry: ConnectionEntry): EntryAsset => ({ ...entry.asset, co
 type Menu = { x: number; y: number; folder: FolderConnection };
 type Operation = { kind: "disconnect" | "trash-folder" | "move-folder"; folder: FolderConnection }
   | { kind: "rename-entry" | "remove-references"; entries: ConnectionEntry[] };
+const disconnectLabel = (folder: FolderConnection) => !folder.available && folder.parent_id ? "移除失效记录" : "断开连接";
 const entryOf = (asset: Asset) => (asset as EntryAsset).connectionEntry;
 const entryKey = (asset: Asset) => entryOf(asset).id;
 const assetsOf = (entries: ConnectionEntry[]) => [...new Map(entries.map(entry => [entry.asset_id, entry.asset])).values()];
@@ -122,9 +123,9 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
   const receipt = selectedFolder ? captureForScope(catalogPreview?.captureReceipts, "folder", selectedFolder.id) : undefined;
   const captureRevision = receipt?.revision;
   const searchCount = searching ? galleryRows.reduce((total, { item }) => total + item.count, 0) : 0;
-  const sections = useMemo(() => galleryRows.filter(({ item }) => !searching || item.count > 0).map(({ item }) => ({
-    id: item.id, name: item.name, count: item.count, tagId: null,
-    collection: { id: item.id, rootId: item.root_id, available: canDropInFolder(item) },
+  const sections = useMemo(() => foldConnectedFolderSections(galleryRows, searching).map(({ item, pathSegments }) => ({
+    id: item.id, name: pathSegments.map(segment => segment.name).join(" > "), count: item.count, tagId: null, pathSegments,
+    collection: { id: item.id, name: item.name, rootId: item.root_id, available: canDropInFolder(item) },
   })), [galleryRows, canDropInFolder, searching]);
   const current = folders.find(folder => folder.id === active);
   const connectionRoot = current && foldersById.get(current.root_id);
@@ -137,7 +138,6 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
   const folderQueryKey = `folders:${JSON.stringify(filter)}`;
   const filterKey = JSON.stringify([pageFilter, selectedFolderId]);
   const filterRef = useRef(filterKey); filterRef.current = filterKey;
-  const selectedFolderRef = useRef(selectedFolderId); selectedFolderRef.current = selectedFolderId;
   const assetsChanged = useCallback((assets: Asset[]) => {
     const entries = assets.flatMap(asset => [asset as EntryAsset, ...((asset as EntryAsset).connectionGroup ?? [])]);
     loadedMenuEntries.current = { key: filterKey, entries: new Map(entries.map(asset => [entryKey(asset), entryOf(asset)])) };
@@ -173,9 +173,6 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
     const apply = (value: FolderConnection[]) => {
       loadedFolderQuery.current = folderQueryKey;
       setFolders(value); setError(""); setLoading(false);
-      const id = selectedFolderRef.current;
-      const visible = id ? connectedSubtreeRows(value, id) : connectedRows(value);
-      setActive(visible.some(({ item }) => item.id === activeRef.current) ? activeRef.current : visible[0]?.item.id ?? null);
       // Native watches own background reconciliation; browsing only reads its index.
     };
     const cached = catalogCache.peek<FolderConnection[]>(folderQueryKey);
@@ -245,11 +242,38 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
     while (parent && !ancestors.has(parent)) { ancestors.add(parent); parent = foldersById.get(parent)?.parent_id; }
     setCollapsed(previous => { if (![...ancestors].some(id => previous.has(id))) return previous; return new Set([...previous].filter(id => !ancestors.has(id))); });
   }, [foldersById]);
-  const navigate = useCallback((id: string) => {
-    reveal(id); setActive(id);
+  const navigate = useCallback((id: string | null) => {
+    if (id) reveal(id);
+    setActive(id);
     if (id === selectedFolderId) scroll.current?.scrollTo({ top: 0 });
     mode.getState().selectHierarchy({ kind: "folders", folderId: id });
   }, [reveal, mode, selectedFolderId]);
+  function operationSaved() {
+    if (!alive.current) return;
+    if (operation?.kind === "disconnect" || operation?.kind === "trash-folder") {
+      const { sidebarMode, hierarchyTarget } = mode.getState();
+      if (sidebarMode === "hierarchy" && hierarchyTarget.kind === "folders") {
+        let id = hierarchyTarget.folderId;
+        const seen = new Set<string>();
+        while (id && !seen.has(id)) {
+          seen.add(id);
+          if (id === operation.folder.id) {
+            let parent = foldersById.get(id)?.parent_id ?? operation.folder.parent_id;
+            while (parent && !seen.has(parent)) {
+              const folder = foldersById.get(parent);
+              if (folder && canDropInFolder(folder)) break;
+              seen.add(parent);
+              parent = folder?.parent_id ?? null;
+            }
+            navigate(parent && !seen.has(parent) ? parent : null);
+            break;
+          }
+          id = foldersById.get(id)?.parent_id ?? null;
+        }
+      }
+    }
+    finishSelection(); invalidateCatalog();
+  }
   useEffect(() => { if (selectedFolderId) reveal(selectedFolderId); }, [selectedFolderId, reveal]);
   const onActive = useCallback((id: string | null) => { if (editor || operation || assign || preview || menu || references) return; setActive(id); }, [editor, operation, assign, preview, menu, references]);
   useEffect(() => {
@@ -416,6 +440,9 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
   const previewTop = captureRevision !== undefined && captureRevision !== previewPosition?.captureRevision ? 0 : initialTop;
   const galleryReady = !loading && loadedFolderQuery.current === folderQueryKey;
   useLayoutEffect(() => {
+    if (galleryReady && !sections.some(section => section.id === activeRef.current)) setActive(sections[0]?.id ?? null);
+  }, [galleryReady, sections]);
+  useLayoutEffect(() => {
     if (!searching && galleryReady) searchReturn.current = undefined;
   });
   return <section ref={root} data-catalog-searching={searching || undefined} className="categorized-library library-tactical connected-collections" aria-label="按文件夹浏览素材" data-creation-pick-disabled={!!onPickImages || multiple || busy} data-file-import-project-id={scope ?? ""}
@@ -463,7 +490,7 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
         <OverlayScrollArea scrollRef={scroll} className="catalog-scroll" viewportClassName="catalog-scroller library-scroller" viewportStyle={{ paddingBottom: 0, overflowAnchor: "none", scrollPaddingTop: 48 }}>
           {searching && !loading && !error && !searchCount && <p className="catalog-hint catalog-empty">没有匹配的素材。</p>}
           {!searching && !loading && !sections.length && !error && <p className="catalog-hint catalog-empty">{selectedFolderId ? "此文件夹当前不可用。" : "点击「建立连接」选择素材文件夹。"}</p>}
-          {galleryReady && <VirtualCatalog key={compact ? `${folderQueryKey}:${selectedFolderId}:${captureRevision}` : folderQueryKey} browseScope={selectedFolderId} filter={pageFilter} sections={sections} headings={!compact || !selectedFolderId} compact={compact} responsive={thumbnailScope === "canvas"} width={width} revision={revision} scroll={scroll} selected={selected} jump={null} initialTop={previewTop} onActive={onActive}
+          {galleryReady && <VirtualCatalog key={compact ? `${folderQueryKey}:${selectedFolderId}:${captureRevision}` : folderQueryKey} browseScope={selectedFolderId} filter={pageFilter} sections={sections} headings={!compact || !selectedFolderId} compact={compact} responsive={thumbnailScope === "canvas"} width={width} revision={revision} scroll={scroll} selected={selected} jump={null} initialTop={previewTop} onActive={onActive} onNavigateSection={navigate}
             readPage={readPage} pageScope="folders" itemKey={entryKey} emptySection={id => {
               const folder = foldersById.get(id);
               return folder && foldersById.get(folder.root_id)?.available === false ? "文件夹已离线" : folder?.scanning ? "正在读取文件夹…" : null;
@@ -518,7 +545,7 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
         </div>
       </div>, sidebarBody)}
     {menu && <ContextMenu x={menu.x} y={menu.y} label="文件夹操作" onClose={() => setMenu(null)}>
-      <>{menuButton("重命名文件夹", () => setEditor({ item: menu.folder, parentId: menu.folder.parent_id }), !menu.folder.available)}{menuButton("移动文件夹", () => setOperation({ kind: "move-folder", folder: menu.folder }), !menu.folder.available)}{menu.folder.available ? menuButton("移到回收站", () => setOperation({ kind: "trash-folder", folder: menu.folder })) : menuButton("删除文件夹", () => setOperation({ kind: "disconnect", folder: menu.folder }))}{!menu.folder.available && menuButton("重新定位", () => void run(() => relocate(menu.folder), true))}{!menu.folder.parent_id && menu.folder.available && menuButton("断开连接", () => setOperation({ kind: "disconnect", folder: menu.folder }))}</>
+      <>{menuButton("重命名文件夹", () => setEditor({ item: menu.folder, parentId: menu.folder.parent_id }), !menu.folder.available)}{menuButton("移动文件夹", () => setOperation({ kind: "move-folder", folder: menu.folder }), !menu.folder.available)}{menu.folder.available && menuButton("移到回收站", () => setOperation({ kind: "trash-folder", folder: menu.folder }))}{(!menu.folder.available || !menu.folder.parent_id) && menuButton(disconnectLabel(menu.folder), () => setOperation({ kind: "disconnect", folder: menu.folder }))}{!menu.folder.available && menuButton("重新定位", () => void run(() => relocate(menu.folder), true))}</>
     </ContextMenu>}
     {references && <ModalShell title="外部引用" width="lg" onClose={() => setReferences(false)}><LocalFileBrowser initialTab="references" onClose={() => setReferences(false)} onCreateProject={() => void onCreateProject?.()}/></ModalShell>}
     {editor && <CollectionEditorDialog collections={folders} {...editor} projectId={scope} onClose={() => setEditor(null)} onSaved={id => { pendingJump.current = id; invalidateCatalog(); }}/ >}
@@ -528,7 +555,7 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
       requestAnimationFrame(() => tagSelection.trigger.focus({ preventScroll: true }));
     }}/>}
     {moveEntries && <CollectionMoveDialog selection={moveEntries} onClose={() => setMoveEntries(null)} onSaved={finishSelection}/>}
-    {operation && <ConnectionOperation key={operation.kind} operation={operation} folders={folders} onClose={() => setOperation(null)} onSaved={() => { finishSelection(); invalidateCatalog(); }}/ >}
+    {operation && <ConnectionOperation key={operation.kind} operation={operation} folders={folders} onClose={() => setOperation(null)} onSaved={operationSaved}/ >}
     {preview && <LibraryVideoPreview {...preview} projectId={projectId} onClose={() => setPreview(null)}/>}
   </section>;
 }
@@ -548,7 +575,7 @@ function ConnectionOperation({ operation, folders, onClose, onSaved }: { operati
     return true;
   }
   const references = "entries" in operation && operation.entries.every(entry => entry.is_reference);
-  const title = operation.kind === "rename-entry" ? references ? "重命名分身" : "重命名原文件" : operation.kind === "disconnect" ? operation.folder.available ? "断开连接" : "删除文件夹" : moving ? "移动到文件夹" : operation.kind === "remove-references" ? (operation.entries.length > 1 ? "删除所选分身" : "删除此分身") : "移到回收站";
+  const title = operation.kind === "rename-entry" ? references ? "重命名分身" : "重命名原文件" : operation.kind === "disconnect" ? disconnectLabel(operation.folder) : moving ? "移动到文件夹" : operation.kind === "remove-references" ? (operation.entries.length > 1 ? "删除所选分身" : "删除此分身") : "移到回收站";
   async function save() {
     if (lock.current) return; lock.current = true; setBusy(true); setError("");
     try {
@@ -567,7 +594,10 @@ function ConnectionOperation({ operation, folders, onClose, onSaved }: { operati
   }
   return <ModalShell title={title} onClose={onClose} preventClose={busy}><form className="catalog-form" onSubmit={event => { event.preventDefault(); void save(); }}>
     {operation.kind === "rename-entry" ? <label>名称<input data-modal-autofocus value={name} onChange={event => setName(event.target.value)} disabled={busy}/></label> : moving ? <fieldset className="connected-destinations" disabled={busy}><legend>目标文件夹</legend>{connectedRows(folders).filter(row => allowed(row.item)).map(({ item, depth }) => <label key={item.id} style={{ paddingLeft: depth * 16 }}><input type="radio" name="connection-destination" checked={target === item.id} onChange={() => setTarget(item.id)}/><Folder size={14}/>{item.name}</label>)}</fieldset>
-      : <><p>{"folder" in operation ? operation.folder.name : `${operation.entries.length} 项`}</p><p>{operation.kind === "disconnect" ? !operation.folder.available ? `移除该文件夹及其下级文件夹，原文件和创作资料保留。${operation.folder.parent_id ? "目录恢复可访问后，刷新会重新显示。" : ""}` : "原文件和创作资料保留。" : operation.kind === "remove-references" ? "只删除选中的分身文件。原文件、其他分身和创作资料均保留。" : "将文件移到回收站；原文件的其他分身将显示失联，创作资料保留。"}</p></>}
+      : <><p>{"folder" in operation ? operation.folder.name : `${operation.entries.length} 项`}</p><p>{operation.kind === "disconnect" ? !operation.folder.available ? operation.folder.parent_id
+        ? "仅移除应用内的失效记录，磁盘原文件和创作资料均保留。目录恢复可访问后，刷新会重新显示。"
+        : "仅移除应用内的文件夹连接，磁盘原文件和创作资料均保留。"
+        : "原文件和创作资料保留。" : operation.kind === "remove-references" ? "只删除选中的分身文件。原文件、其他分身和创作资料均保留。" : "将文件移到回收站；原文件的其他分身将显示失联，创作资料保留。"}</p></>}
     {moving && <p>移动文件，保留素材身份和创作资料。</p>}{error && <p role="alert">{error}</p>}
     <div className="connected-dialog-actions"><button type="button" disabled={busy} onClick={onClose}>取消</button><button className="app-button-accent" type="submit" disabled={busy || (moving && !target) || (operation.kind === "rename-entry" && !name.trim())}>{busy ? "处理中…" : title}</button></div>
   </form></ModalShell>;
