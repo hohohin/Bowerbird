@@ -33,14 +33,14 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 
 | 范围 | 当前状态与证据 |
 |---|---|
-| Windows | 公开版 **26.11.3001**，产品源码 `b830ed0a9`，SQLite **0065**。11 月 30 日公网验证通过，Tauri 更新签名有效，按授权跳过 Authenticode。[发布与回滚](dev-doc/DESKTOP-UPDATES.md#windows-26113001-已公开发布2026-11-30) |
+| Windows | 公开版 **26.12.201**，产品源码 `5884ccdb6`，SQLite **0067**。官网与自动更新已验签，隔离 Windows 已完成旧版安装、更新及新版启动。[发布与回滚](dev-doc/DESKTOP-UPDATES.md#windows-2612201-已公开发布2026-12-02) |
 | macOS | 公开通道为 Apple Silicon **26.10.801**、Intel **26.10.1501**。Apple Silicon 26.11.2403 本地签名测试包已交付 R2 独立目录。Mac 源码统一至 `dev` 26.11.2403／SQLite 0062。ARM 构建、Rust 全量和隔离 WKWebView 烟测通过，负责人已确认真实登录及线上 DSH · Cloud v2 验收通过。[桌面自动更新](dev-doc/DESKTOP-UPDATES.md) · [Mac 正式验收](macOS/RELEASE-READINESS.md) · [源码收口验证](macOS/DEV-CONVERGENCE-2026-11-24.md) |
 | 浏览器扩展 | Windows 公开桌面包内为 **0.5.3**。新版本合并多标签页心跳和批量连接，桌面能提示扩展更新。更新文件后在浏览器重新加载并刷新采集网页。[版本与验收](apps/extension/README.md) |
 | Cloud 与官网 | Cloud 网关、原请求恢复和 VPS 定时巡检已上线。微信 Native v3 已开放公开购买，注册及 Pro 月度赠币已启用。Seedance 2.5 已开三档，分层已部署。GPT／Flash 未启价，Studio 未新增销售。[部署](apps/cloud/DEPLOY.md) · [微信支付](apps/cloud/WECHATPAY.md) · [现行定价](dev-doc/Bowerbird定价方案v2-订阅积分制.md) |
 | 对话 | 桌面对话与 Agent 卡片共用本机 Codex、本机 DSH 0.2 和 DSH · Cloud v2。Cloud 仅对标记账号开放 0 Bcoin 试用。0094／0095 已上线，0096 与配套 Edge、VPS Worker 已按关闭态部署，付费入口待启用。[桌面契约](dev-doc/CHAT-PROVIDERS.md) · [云端契约](apps/cloud/CHAT.md) |
 | 云端异步 Agent Run | 统一 Harness 与独立 HTML renderer 已部署，保持 **test-only**。[Harness](dev-doc/UNIFIED-AGENT-HARNESS-PLAN.md) |
 | 素材视频转录 | 0099、逐字时间 Worker 已部署。指定账号可按每条 1 Bcoin 重复试跑，公开入口关闭。[转录与试跑](dev-doc/VIDEO-MEDIA.md#2026-11-21-转录入口直接报价与逐字定位) · [部署](apps/cloud/DEPLOY.md#2026-11-21-指定账号可重复转录与字级时间已部署) |
-| 画板播放线 | dev 源码已加入剪辑、配乐、旁白与成片导出，SQLite 连续至 0067，待桌面发包。Cloud 播放线工具 0105 和 VoxCPM2 提示词续聊的生产回执已归档。[视频专项](dev-doc/VIDEO-MEDIA.md#画板播放线磁吸播放条与成片导出) · [Cloud 对话](apps/cloud/CHAT.md#2026-11-30-播放线工具上线) · [VoxCPM2](project_logs/2026-12-01-voxcpm-voice-prompt-deployment.md) |
+| 画板播放线 | dev 源码已加入剪辑、配乐、旁白与成片导出，SQLite 连续至 0067，已随 Windows 26.12.201 公开发布。Cloud 播放线工具 0105 和 VoxCPM2 提示词续聊的生产回执已归档。[视频专项](dev-doc/VIDEO-MEDIA.md#画板播放线磁吸播放条与成片导出) · [Cloud 对话](apps/cloud/CHAT.md#2026-11-30-播放线工具上线) · [VoxCPM2](project_logs/2026-12-01-voxcpm-voice-prompt-deployment.md) |
 
 ### 未闭环事项
 
@@ -57,11 +57,11 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 
 ### 近期里程碑
 
+- **2026-12-02｜Windows 26.12.201 已公开发布。** 画板剪辑、配乐、旁白与成片导出进入 Windows 公开通道。桌面订阅与充值跳转官网办理。[发布与回滚](dev-doc/DESKTOP-UPDATES.md#windows-2612201-已公开发布2026-12-02)
+
 - **2026-12-01｜画板播放线与角色声音源码存档。** 画板支持镜头剪辑、审片、配乐与旁白及混音导出。Agent 可按本轮授权检索与编辑播放线。角色声音新增 VoxCPM2 提示词原会话续聊。[存档与验证](project_logs/2026-12-01-playline-voice-archive.md)
 
 - **2026-11-30｜画板、Agent 对话详情与 MCP 源码存档。** 画板收拢为单一视图，调整工具栏、撤销重做与中键滚轮缩放。对话详情按会话来源展示控件，本机 Codex 使用专属样式。MCP 支持导出已检出的关联工作树。[存档与验证](project_logs/2026-11-30-canvas-agent-mcp-archive.md)
-
-- **2026-11-30｜Windows 26.11.3001 已公开发布。** 草稿编辑器阶段一、画板触发调度和本机 H3 路径修复。Windows 安装包内置 VC++ x64 运行库。[发布记录](dev-doc/DESKTOP-UPDATES.md#windows-26113001-已公开发布2026-11-30)
 
 
 ## 关键约定

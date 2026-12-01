@@ -73,6 +73,18 @@ macOS 的双架构回执单独维护。[macOS 全量发布验收](../macOS/RELEA
 
 发布模式本地候选在断网的干净 Windows 11 Sandbox 通过安装及首次启动验证。沙盒先就绪微软独立版 WebView2，Bowerbird 安装器随后自行安装 VC++ x64 14.44.35211，并成功启动加载系统运行库的桌面窗口。[验收回执](../project_logs/2026-11-30-windows-nsis-vcredist.md) · [打包说明](../Windows/README.md#构建安装包)
 
+## Windows 26.12.201 已公开发布（2026-12-02）
+
+冻结源码 `5884ccdb6`，带注释标签 `v26.12.201`，SQLite 0067。画板播放线支持剪辑、配乐、旁白和成片导出。桌面订阅与充值进入官网办理。修复了画板 Agent 卡片在模型列表读取失败时，过长的模型名遮住重试按钮的问题。
+
+冻结提交通过 TypeScript、Vite、Cloud 路由契约、8 项播放线与声音逻辑测试、6 组 Chromium 界面回归。Rust 原生测试 1622 项通过，77 项按配置忽略。即梦 CLI 的合成用例在禁网 Windows Sandbox 复验。隔离机从公开 26.11.3001 安装并启动，经 NSIS `/UPDATE` 升至 26.12.201，再次启动并核对合成 CLI 配置保留。该用例覆盖原生安装器更新路径，真实账号及从旧客户端点击下载更新尚待实机验收。
+
+首次隔离安装在旧版准备阶段达到四分钟等待上限，延长等待后完整复验。原生素材移出用例在标准 Windows `Temp` 目录通过。若把临时根目录改名为 `tmp-final`，当前实现会报告该文件移出失败，保留库内素材。
+
+安装器与内置主程序的版本、x64 架构和微软 VC++ 运行库签名核对通过。沿用 Windows 官网授权跳过应用 Authenticode。CDN 完整回读为 133,663,281 字节，SHA-256 为 `30ad08b087c540637f85264539e863ac3c8dd54202303d244011a1cb97aa7cbf`。Tauri 公钥验签通过，修改单字节后签名校验失败。[Windows 安装包](https://cdn.bowerbird.cn/windows_package/Bowerbird_26.12.201_x64-setup.exe)
+
+现役目录 `/opt/bowerbird/website-releases/20261202-windows-26.12.201`，回滚目标 `/opt/bowerbird/website-releases/20261202-web-pricing-billing`。候选、现役和公网回读通过。仅替换 5 个 Windows 下载与清单文件，保留两条 macOS 通道、官网收费页和网关。发布及回滚回执在 `.tmp/release-windows-26.12.201/`。
+
 ## Windows 26.11.3001 已公开发布（2026-11-30）
 
 冻结源码 `b830ed0a9`，标签 `v26.11.3001`，SQLite 0065。草稿编辑器加入图层变换、混合模式、蒙版、魔棒、选区羽化和笔尖倾斜。修复单图层魔棒取样、画板触发卡与定时调度，以及本机 H3 的 Windows 路径。安装器内置微软 VC++ x64 运行库。
