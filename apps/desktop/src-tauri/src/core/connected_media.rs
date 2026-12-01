@@ -162,7 +162,7 @@ impl Database {
                 }
             }
             tx.execute(
-                "UPDATE assets SET size=?2,file_mtime=?3,ext=?4,library_hidden=0,connected_scan_key=?5,width=CASE WHEN ?8>0 THEN ?6 ELSE width END,height=CASE WHEN ?8>0 THEN ?7 ELSE height END,duration=CASE WHEN ?8>0 THEN ?8 ELSE duration END WHERE id=?1",
+                "UPDATE assets SET size=?2,file_mtime=?3,ext=?4,library_hidden=0,connected_scan_key=?5,width=CASE WHEN ?6>0 AND ?7>0 THEN ?6 ELSE width END,height=CASE WHEN ?6>0 AND ?7>0 THEN ?7 ELSE height END,duration=CASE WHEN ?8>0 THEN ?8 ELSE duration END WHERE id=?1",
                 params![id, metadata.len() as i64, mtime, ext, version, width, height, duration],
             )?;
             if external && !retain_hash {
@@ -323,10 +323,11 @@ impl Database {
         }
         let metadata = fs::metadata(&path)?;
         let version = preview_key(&path, &metadata)?;
+        let cache_key = preview_cache_key(&path, &metadata)?;
         let current_preview = paths
             .root
             .join("external-previews")
-            .join(format!("{version}.jpg"));
+            .join(format!("{cache_key}.jpg"));
         if Path::new(preview) != current_preview
             || !current_preview.is_file()
             || size.is_some_and(|size| size != metadata.len() as i64)
@@ -346,7 +347,7 @@ impl Database {
         } else {
             let input = compatible_image(paths, &path)?;
             let meta = crate::media::probe::probe(&input)?;
-            let (phash, colors) = match image::open(&input) {
+            let (phash, colors) = match crate::media::orientation::decode_oriented(&input) {
                 Ok(image) => (Some(crate::media::phash::compute_from_image(&image)),
                     serde_json::to_string(&crate::media::color::extract_from_image(&image, 5)).ok()),
                 Err(_) if !auxiliary => (None, None),

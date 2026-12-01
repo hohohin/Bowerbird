@@ -52,6 +52,46 @@ fn connected_index_reads_headers_without_creating_media_caches() {
     assert_eq!(fs::read_dir(&f.paths.images).unwrap().count(), 0);
 }
 
+#[test]
+fn connected_exif_preview_and_reindex_repair_legacy_geometry() {
+    use crate::media::orientation::tests::{assert_oriented, write_oriented_fixture};
+
+    let f = Fixture::new();
+    write_oriented_fixture(&f.path, 8);
+    let original_bytes = fs::read(&f.path).unwrap();
+    let asset = f.index();
+    assert_eq!((asset.width, asset.height), (Some(64), Some(96)));
+    let preview_folder = f.paths.root.join("external-previews");
+    fs::create_dir_all(&preview_folder).unwrap();
+    let legacy_key = preview_key(&f.path, &fs::metadata(&f.path).unwrap()).unwrap();
+    let legacy_thumb = preview_folder.join(format!("{legacy_key}.jpg"));
+    crate::media::thumb::generate_from_image(&image::open(&f.path).unwrap(), &legacy_thumb, 480).unwrap();
+    let set_legacy_geometry = || {
+        f.db.conn.lock().unwrap().execute(
+            "UPDATE assets SET width=96,height=64,thumb_path=?2 WHERE id=?1",
+            params![asset.id, legacy_thumb.to_string_lossy()],
+        ).unwrap();
+    };
+    set_legacy_geometry();
+    let completed = f.db.ensure_connected_preview(&f.paths, &asset.id).unwrap().unwrap();
+    assert_eq!((completed.width, completed.height), (Some(64), Some(96)));
+    assert_ne!(completed.thumb_path.as_deref(), legacy_thumb.to_str());
+    assert_oriented(&image::open(completed.thumb_path.unwrap()).unwrap(), 8);
+    let oriented = crate::media::orientation::decode_oriented(&f.path).unwrap();
+    assert_eq!(completed.phash, Some(crate::media::phash::compute_from_image(&oriented)));
+    assert!(completed.colors.is_some());
+    set_legacy_geometry();
+    let reindexed = f.index();
+    assert_eq!(reindexed.id, asset.id);
+    assert_eq!((reindexed.width, reindexed.height), (Some(64), Some(96)));
+    set_legacy_geometry();
+    assert_eq!(crate::core::ingest::repair_legacy_image_orientation(&f.paths, &f.db).unwrap(), 1);
+    let repaired = f.db.get_asset(&asset.id).unwrap().unwrap();
+    assert_eq!((repaired.width, repaired.height), (Some(64), Some(96)));
+    assert_oriented(&image::open(repaired.thumb_path.unwrap()).unwrap(), 8);
+    assert_eq!(fs::read(&f.path).unwrap(), original_bytes);
+}
+
 fn padded_video(path: &Path, fixture: &str, size: u32) {
     use std::io::{Seek, Write};
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/media").join(fixture);

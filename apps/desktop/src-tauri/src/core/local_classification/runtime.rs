@@ -831,17 +831,12 @@ pub fn image_data(path: &Path, library: &Path) -> Result<String, String> {
     if !path.starts_with(&root) {
         return Err("分类图片不在当前素材库内".into());
     }
-    let mut reader = image::ImageReader::open(path)
-        .map_err(|e| e.to_string())?
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?;
+    let reader = image::ImageReader::open(path).map_err(|e| e.to_string())?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(128 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader
-        .decode()
+    let image = crate::media::orientation::decode_reader_oriented(reader, limits)
         .map_err(|e| e.to_string())?
         .thumbnail(512, 512)
         .to_rgb8();

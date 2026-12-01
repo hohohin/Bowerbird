@@ -19,15 +19,12 @@ pub fn load(path: &Path, scale: f64, light: bool) -> Option<DragImage> {
     if bytes.len() > 8 * 1024 * 1024 {
         return None;
     }
-    let mut reader = image::ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
+    let reader = image::ImageReader::new(Cursor::new(bytes));
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(4096);
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader.decode().ok()?;
+    let image = crate::media::orientation::decode_reader_oriented(reader, limits).ok()?;
     let scale = if scale.is_finite() {
         scale.clamp(1.0, 3.0)
     } else {
@@ -76,6 +73,19 @@ fn mark_edges(pixels: &mut image::RgbaImage, scale: f64, light: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_exif_image_keeps_its_oriented_pixels_and_dimensions() {
+        use crate::media::orientation::tests::{assert_oriented, write_oriented_fixture};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cached.webp");
+        write_oriented_fixture(&path, 8);
+        let image = load(&path, 1.0, false).unwrap();
+        let pixels = image::RgbaImage::from_raw(image.width, image.height, image.rgba).unwrap();
+        assert_oriented(&image::DynamicImage::ImageRgba8(pixels), 8);
+    }
+
     #[test]
     fn cached_thumbnail_keeps_ratio_color_and_transparency_without_padding() {
         let temp = tempfile::tempdir().unwrap();

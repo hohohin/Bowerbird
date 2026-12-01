@@ -7,16 +7,13 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use image::imageops::FilterType;
-use image::{ImageFormat, ImageReader};
+use image::ImageFormat;
 
 use crate::error::{AppError, AppResult};
 
 /// 生成缩略图：最长边不超过 `max_size`，JPEG 输出到 `dst`。
 pub fn generate(src: &Path, dst: &Path, max_size: u32) -> AppResult<()> {
-    let img = ImageReader::open(src)?
-        .with_guessed_format()?
-        .decode()
-        .map_err(|e| AppError::Media(format!("decode: {e}")))?;
+    let img = super::orientation::decode_oriented(src)?;
     generate_from_image(&img, dst, max_size)
 }
 

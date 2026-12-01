@@ -44,10 +44,13 @@ pub fn probe(path: &Path) -> AppResult<ProbeMeta> {
     }
 
     // 图片 / SVG / PSD：用 image crate（SVG/PSD 解码失败 → 0×0，前端占位）
-    let (width, height) = match ImageReader::open(path).and_then(|r| r.with_guessed_format()) {
-        Ok(reader) => reader.into_dimensions().unwrap_or((0, 0)),
-        Err(_) => (0, 0),
+    let dimensions = if matches!(ext.as_str(), "svg" | "psd") {
+        ImageReader::open(path).and_then(|r| r.with_guessed_format())
+            .ok().and_then(|reader| reader.into_dimensions().ok())
+    } else {
+        super::orientation::image_dimensions_oriented(path)
     };
+    let (width, height) = dimensions.unwrap_or((0, 0));
     Ok(ProbeMeta {
         ext,
         width,

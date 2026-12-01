@@ -12,7 +12,7 @@ use crate::error::AppResult;
 
 /// 计算 64-bit dHash（hex 字符串）。解码失败返回 None（非图片等）。
 pub fn compute(path: &Path) -> AppResult<Option<String>> {
-    let img = match image::open(path) {
+    let img = match super::orientation::decode_oriented(path) {
         Ok(i) => i,
         Err(_) => return Ok(None),
     };

@@ -3,7 +3,7 @@ use std::path::Path;
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{ExtendedColorType, ImageBuffer, ImageReader, Rgb};
+use image::{ExtendedColorType, ImageBuffer, Rgb};
 
 use crate::error::AppError;
 
@@ -38,10 +38,7 @@ pub(crate) async fn read_agent_reference_jpeg(path: &Path) -> Result<Vec<u8>, Ap
 }
 
 fn prepare_cloud_jpeg(path: &Path, generation_reference: bool) -> Result<Vec<u8>, AppError> {
-    let decoded = ImageReader::open(path)
-        .and_then(|reader| reader.with_guessed_format())
-        .map_err(|error| AppError::Cloud(format!("读取图片 {} 失败: {error}", path.display())))?
-        .decode()
+    let decoded = crate::media::orientation::decode_oriented(path)
         .map_err(|error| AppError::Cloud(format!("解析图片 {} 失败: {error}", path.display())))?;
 
     if generation_reference {
@@ -101,6 +98,22 @@ mod tests {
     use image::{DynamicImage, GenericImageView, ImageBuffer, ImageFormat, Rgba};
 
     use super::{read_cloud_jpeg, CLOUD_IMAGE_MAX_EDGE};
+
+    #[tokio::test]
+    async fn cloud_jpeg_bakes_exif_orientation_into_pixels() {
+        use crate::media::orientation::tests::{assert_oriented, write_oriented_fixture};
+
+        let directory = tempfile::tempdir().unwrap();
+        for (extension, orientation) in [("jpg", 6), ("png", 8), ("webp", 3)] {
+            let path = directory.path().join(format!("phone.{extension}"));
+            write_oriented_fixture(&path, orientation);
+            let payload = read_cloud_jpeg(&path, true).await.unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(payload["base64"].as_str().unwrap()).unwrap();
+            assert_eq!(payload["mime"], "image/jpeg");
+            assert_oriented(&image::load_from_memory_with_format(&bytes, ImageFormat::Jpeg).unwrap(), orientation);
+        }
+    }
 
     #[tokio::test]
     async fn webp_is_resized_flattened_and_encoded_as_real_jpeg() {

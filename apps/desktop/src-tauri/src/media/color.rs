@@ -10,7 +10,7 @@ use palette::{IntoColor, Lab, Srgb};
 use crate::error::AppResult;
 
 pub fn extract(path: &Path, k: usize) -> AppResult<Vec<String>> {
-    let img = image::open(path)?;
+    let img = super::orientation::decode_oriented(path)?;
     Ok(extract_from_image(&img, k))
 }
 

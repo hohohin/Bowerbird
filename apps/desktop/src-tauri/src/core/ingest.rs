@@ -119,7 +119,7 @@ fn ingest_file_with_dedup(paths: &LibraryPaths, db: &Database, source: &Path, de
     let decoded = if media::probe::is_video(&meta.ext) || media::audio::is_audio(&meta.ext) || matches!(meta.ext.as_str(), "svg" | "psd") {
         None
     } else {
-        Some(image::ImageReader::open(input)?.with_guessed_format()?.decode()
+        Some(media::orientation::decode_oriented(input)
             .map_err(|error| AppError::Media(format!("无法解码图片 {}: {error}", source.display())))?)
     };
     let initial_revision = *INGEST_REVISION.lock().unwrap();
@@ -349,7 +349,7 @@ fn persist_generated(
     }).transpose()?;
     if clip.is_none() { fs::copy(source, &store_path)?; }
 
-    let mut decoded = if clip.is_some() { None } else { image::open(&store_path).ok() };
+    let mut decoded = if clip.is_some() { None } else { media::orientation::decode_oriented(&store_path).ok() };
 
     let thumb_path = if media::probe::is_video(&meta.ext) {
         let p = publication.as_ref().map(|p|p.thumb_stage()).unwrap_or_else(||paths.thumb_path(&id));
@@ -457,6 +457,102 @@ fn link_colors(db: &Database, id: &str, colors: Option<&str>) {
 }
 
 /// 递归遍历目录，仅返回图片；生成 provider 的产物扫描保留图片边界。
+/// Repair thumbnails from older versions without holding the database lock during reads or decoding.
+pub(crate) fn repair_legacy_image_orientation(paths: &LibraryPaths, db: &Database) -> AppResult<usize> {
+    const REPAIRED_SUFFIX: &str = ".exif-v1.jpg";
+    let marker = paths.thumbnails.join(".image-orientation-v1");
+    if marker.is_file() {
+        return Ok(0);
+    }
+    let mut after = String::new();
+    let mut repaired = 0;
+    let mut retry = false;
+    loop {
+        let batch = {
+            let conn = db.conn.lock().unwrap();
+            let mut query = conn.prepare(
+                "SELECT a.id,a.store_path,a.thumb_path,e.asset_id IS NOT NULL
+                 FROM assets a LEFT JOIN external_assets e ON e.asset_id=a.id
+                 WHERE a.id>?1 AND a.store_path IS NOT NULL AND lower(a.ext) IN ('jpg','jpeg','png','webp')
+                 AND (a.thumb_path NOT LIKE '%' || ?2 OR (a.thumb_path IS NULL AND e.asset_id IS NULL))
+                 AND NOT EXISTS(SELECT 1 FROM removed_missing_asset_originals WHERE asset_id=a.id)
+                 AND NOT EXISTS(SELECT 1 FROM trashed_asset_originals WHERE asset_id=a.id)
+                 ORDER BY a.id LIMIT 128",
+            )?;
+            let rows = query.query_map(rusqlite::params![after, REPAIRED_SUFFIX], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, bool>(3)?))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let Some((last_id, _, _, _)) = batch.last() else { break };
+        after = last_id.clone();
+        for (id, stored, thumb, external) in batch {
+            let result = (|| -> AppResult<bool> {
+                let original = Path::new(&stored);
+                let before = fs::metadata(original)?;
+                if !before.is_file() || !media::orientation::has_non_identity_orientation(original) {
+                    return Ok(false);
+                }
+                if external {
+                    // Connected cards with a persisted thumbnail do not request a new one.
+                    let updated = db.ensure_connected_preview(paths, &id)?;
+                    return Ok(updated.is_some_and(|asset| asset.thumb_path != thumb));
+                }
+                let modified = before.modified()?;
+                let image = media::orientation::decode_oriented(original)?;
+                let staged = tempfile::Builder::new()
+                    .prefix("oriented-")
+                    .suffix(REPAIRED_SUFFIX)
+                    .tempfile_in(&paths.thumbnails)?;
+                media::thumb::generate_from_image(&image, staged.path(), 480)?;
+
+                let conn = db.conn.lock().unwrap();
+                let tx = conn.unchecked_transaction()?;
+                let current = fs::metadata(original)?;
+                if current.modified()? != modified || current.len() != before.len() {
+                    return Err(AppError::Media("原件已变化，稍后重试缩略图修复".into()));
+                }
+                // A new path also refreshes previews already loaded by the WebView.
+                let changed = tx.execute(
+                    "UPDATE assets SET width=?4,height=?5,thumb_path=?6
+                     WHERE id=?1 AND store_path=?2 AND thumb_path IS ?3
+                     AND NOT EXISTS(SELECT 1 FROM external_assets WHERE asset_id=?1)
+                     AND NOT EXISTS(SELECT 1 FROM removed_missing_asset_originals WHERE asset_id=?1)
+                     AND NOT EXISTS(SELECT 1 FROM trashed_asset_originals WHERE asset_id=?1)",
+                    rusqlite::params![id, stored, thumb, image.width(), image.height(), staged.path().to_string_lossy()],
+                )?;
+                if changed == 0 {
+                    retry = true;
+                    return Ok(false);
+                }
+                let (file, published) = staged.keep().map_err(|error| error.error)?;
+                drop(file);
+                if let Err(error) = tx.commit() {
+                    let _ = fs::remove_file(published);
+                    return Err(error.into());
+                }
+                Ok(true)
+            })();
+            match result {
+                Ok(true) => repaired += 1,
+                Ok(false) => {},
+                Err(error) => {
+                    retry = true;
+                    tracing::debug!(asset_id = %id, "image orientation repair will retry: {error}");
+                }
+            }
+        }
+    }
+    if !retry {
+        if let Err(error) = fs::OpenOptions::new().write(true).create_new(true).open(marker) {
+            if error.kind() != std::io::ErrorKind::AlreadyExists {
+                tracing::debug!("could not record image orientation repair: {error}");
+            }
+        }
+    }
+    Ok(repaired)
+}
+
 pub fn walk_images(dir: &Path) -> Vec<PathBuf> {
     walk_supported(dir, false)
 }
@@ -838,6 +934,58 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         db.migrate().unwrap();
         (Tmp { dir }, paths, db)
+    }
+
+    #[test]
+    fn managed_ingest_preserves_exif_bytes_and_derives_oriented_media() {
+        use crate::media::orientation::tests::{assert_oriented, write_oriented_fixture};
+
+        let (temp, paths, db) = setup();
+        let source = temp.dir.join("phone.jpg");
+        write_oriented_fixture(&source, 6);
+        let original = fs::read(&source).unwrap();
+        let asset = ingest_file_with_dedup(&paths, &db, &source, Deduplication::Exact, false).unwrap();
+        let asset = db.get_asset(&asset.id).unwrap().unwrap();
+        assert_eq!((asset.width, asset.height), (Some(64), Some(96)));
+        let thumb = image::open(asset.thumb_path.unwrap()).unwrap();
+        assert_oriented(&thumb, 6);
+        assert_eq!(fs::read(asset.store_path.unwrap()).unwrap(), original);
+        assert_eq!(fs::read(&source).unwrap(), original);
+        assert_eq!(ingest_new_file(&paths, &db, &source).unwrap().id, asset.id);
+    }
+
+    #[test]
+    fn managed_orientation_repair_rebuilds_old_pixels_and_retries_unavailable_originals() {
+        use crate::media::orientation::tests::{assert_oriented, write_oriented_fixture};
+
+        let (temp, paths, db) = setup();
+        let mut legacy = Vec::new();
+        for (extension, orientation) in [("png", 8), ("webp", 3), ("jpg", 1)] {
+            let source = temp.dir.join(format!("phone.{extension}"));
+            write_oriented_fixture(&source, orientation);
+            let asset = ingest_new_file(&paths, &db, &source).unwrap();
+            let thumb = asset.thumb_path.as_ref().unwrap();
+            let stored = asset.store_path.as_ref().unwrap();
+            media::thumb::generate_from_image(&image::open(stored).unwrap(), Path::new(thumb), 480).unwrap();
+            db.conn.lock().unwrap().execute(
+                "UPDATE assets SET width=96,height=64 WHERE id=?1", [&asset.id],
+            ).unwrap();
+            legacy.push((asset, fs::read(&source).unwrap(), orientation));
+        }
+        let offline = legacy[1].0.store_path.as_deref().unwrap();
+        fs::remove_file(offline).unwrap();
+        assert_eq!(repair_legacy_image_orientation(&paths, &db).unwrap(), 1);
+        fs::write(offline, &legacy[1].1).unwrap();
+        assert_eq!(repair_legacy_image_orientation(&paths, &db).unwrap(), 1);
+        assert_eq!(repair_legacy_image_orientation(&paths, &db).unwrap(), 0);
+        for (asset, original, orientation) in legacy {
+            let repaired = db.get_asset(&asset.id).unwrap().unwrap();
+            assert_eq!(repaired.thumb_path == asset.thumb_path, orientation == 1);
+            let expected = if orientation == 8 { (64, 96) } else { (96, 64) };
+            assert_eq!((repaired.width, repaired.height), (Some(expected.0), Some(expected.1)));
+            assert_oriented(&image::open(repaired.thumb_path.unwrap()).unwrap(), orientation);
+            assert_eq!(fs::read(repaired.store_path.unwrap()).unwrap(), original);
+        }
     }
 
     fn make_png(path: &Path, w: u32, h: u32, rgb: [u8; 3]) {

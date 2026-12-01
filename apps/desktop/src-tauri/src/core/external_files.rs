@@ -91,7 +91,7 @@ pub fn browse_page(path: Option<&str>, offset: usize, all: bool) -> AppResult<Di
                 path: entry.path().to_string_lossy().into_owned(),
                 name,
                 directory: metadata.is_dir(),
-                version: preview_key(&entry.path(), &metadata).ok(),
+                version: preview_cache_key(&entry.path(), &metadata).ok(),
                 preview: None,
             });
         }
@@ -114,10 +114,20 @@ pub fn browse_page(path: Option<&str>, offset: usize, all: bool) -> AppResult<Di
 pub(crate) fn preview_key(path: &Path, metadata: &fs::Metadata) -> AppResult<String> {
     #[cfg(windows)]
     let change_time = if video_path(path) { windows_video_change_time(path) } else { None };
-    preview_key_with_metadata(path, metadata, #[cfg(windows)] change_time)
+    preview_key_with_metadata(path, metadata, false, #[cfg(windows)] change_time)
 }
 
-fn preview_key_with_metadata(path: &Path, metadata: &fs::Metadata, #[cfg(windows)] change_time: Option<i64>) -> AppResult<String> {
+// A renderer upgrade invalidates JPEGs without changing the indexed original's version.
+fn preview_cache_key(path: &Path, metadata: &fs::Metadata) -> AppResult<String> {
+    let raster = path.extension().and_then(|ext| ext.to_str()).is_some_and(crate::media::is_image_ext);
+    if raster && !crate::media::heic::is_path(path) {
+        preview_key_with_metadata(path, metadata, true, #[cfg(windows)] None)
+    } else {
+        preview_key(path, metadata)
+    }
+}
+
+fn preview_key_with_metadata(path: &Path, metadata: &fs::Metadata, oriented_cache: bool, #[cfg(windows)] change_time: Option<i64>) -> AppResult<String> {
     let mut key = format!(
         "{}:{}:{:?}",
         path.display(),
@@ -126,6 +136,7 @@ fn preview_key_with_metadata(path: &Path, metadata: &fs::Metadata, #[cfg(windows
     );
     #[cfg(target_os = "macos")]
     if crate::media::heic::is_path(path) { key.push_str(":heic-color-v2"); }
+    if oriented_cache { key.push_str(":exif-v1"); }
     if video_path(path) {
         use std::fmt::Write;
         #[cfg(unix)]
@@ -176,7 +187,7 @@ impl ScanVideoVersions {
             .and_then(|listing| listing.get(path.file_name()?))
             .and_then(|entry| entry.matching_change_time(metadata))
         {
-            return preview_key_with_metadata(path, metadata, Some(change_time));
+            return preview_key_with_metadata(path, metadata, false, Some(change_time));
         }
         preview_key(path, metadata)
     }
@@ -297,7 +308,7 @@ pub fn attach_previews(paths: &LibraryPaths, entries: &mut [FileEntry]) {
     for entry in entries.iter_mut().filter(|entry| !entry.directory) {
         if entry.version.is_none() {
             entry.version = fs::metadata(&entry.path).ok()
-                .and_then(|metadata| preview_key(Path::new(&entry.path), &metadata).ok());
+                .and_then(|metadata| preview_cache_key(Path::new(&entry.path), &metadata).ok());
         }
         if let Some(key) = &entry.version {
             let cached = folder.join(format!("{key}.jpg"));
@@ -308,7 +319,7 @@ pub fn attach_previews(paths: &LibraryPaths, entries: &mut [FileEntry]) {
 
 pub fn cached_preview(paths: &LibraryPaths, path: &Path) -> AppResult<Option<String>> {
     let path = original(path)?;
-    let key = preview_key(&path, &fs::metadata(&path)?)?;
+    let key = preview_cache_key(&path, &fs::metadata(&path)?)?;
     let cached = paths.root.join("external-previews").join(format!("{key}.jpg"));
     Ok(cached.is_file().then(|| cached.to_string_lossy().into_owned()))
 }
@@ -321,7 +332,8 @@ pub fn preview_with_index(paths: &LibraryPaths, db: Option<&Database>, path: &Pa
     let path = original(path)?;
     if crate::core::text_documents::text_path(&path) { return Err(invalid("文本请使用文档编辑器打开")); }
     if audio_path(&path) { return Err(invalid("音频请使用波形预览")); }
-    let hash = preview_key(&path, &fs::metadata(&path)?)?;
+    let metadata = fs::metadata(&path)?;
+    let hash = preview_cache_key(&path, &metadata)?;
     let folder = paths.root.join("external-previews");
     fs::create_dir_all(&folder)?;
     let destination = folder.join(format!("{hash}.jpg"));
@@ -338,8 +350,13 @@ pub fn preview_with_index(paths: &LibraryPaths, db: Option<&Database>, path: &Pa
                 [path.to_string_lossy().as_ref()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).optional()?
         } else { None };
         let reused = if let Some((thumb, expected, indexed_key)) = indexed {
-            if Path::new(&thumb).is_file() && (indexed_key.as_deref() == Some(hash.as_str())
-                || (!is_video && !color_managed_heic && indexed_key.is_none() && fingerprint(&path)? == expected)) {
+            // A matching original version does not prove that its stored thumbnail was oriented.
+            if Path::new(&thumb).is_file()
+                && (is_video || color_managed_heic || !crate::media::orientation::has_non_identity_orientation(&path))
+                && match indexed_key {
+                    Some(key) => preview_key(&path, &metadata)? == key,
+                    None => !is_video && !color_managed_heic && fingerprint(&path)? == expected,
+                } {
                 fs::copy(thumb, &temporary)?; true
             } else { false }
         } else { false };
@@ -359,7 +376,7 @@ pub fn preview_with_index(paths: &LibraryPaths, db: Option<&Database>, path: &Pa
             serde_json::to_writer(metadata.as_file_mut(), &meta)?;
             let _ = metadata.persist_noclobber(destination.with_extension("json"));
         }
-        if preview_key(&path, &fs::metadata(&path)?)? != hash {
+        if preview_cache_key(&path, &fs::metadata(&path)?)? != hash {
             return Err(invalid("文件正在变化，请刷新后重试缩略图"));
         }
         // Concurrent callers can complete the same thumbnail; keep the first.
@@ -921,6 +938,35 @@ mod tests {
         let changed = preview_with_index(&f.paths, Some(&f.db), source).unwrap();
         assert_ne!(output, changed);
         assert_ne!(fs::read(changed).unwrap(), thumb);
+    }
+
+    #[test]
+    fn oriented_preview_rejects_unversioned_and_legacy_indexed_thumbnails() {
+        use crate::media::orientation::tests::{assert_oriented, write_oriented_fixture};
+
+        let f = Fixture::new();
+        let source = f.original.with_file_name("phone.jpg");
+        write_oriented_fixture(&source, 6);
+        let source = original(&source).unwrap();
+        let original_bytes = fs::read(&source).unwrap();
+        let asset = f.db.index_external(&f.paths, &source).unwrap();
+        let destination = PathBuf::from(asset.thumb_path.unwrap());
+        let revision = preview_key(&source, &fs::metadata(&source).unwrap()).unwrap();
+        let legacy_path = destination.with_file_name(format!("{revision}.jpg"));
+        crate::media::thumb::generate_from_image(&image::open(&source).unwrap(), &legacy_path, 480).unwrap();
+        assert_ne!(destination, legacy_path);
+        for indexed_key in [None, Some(revision.as_str())] {
+            fs::remove_file(&destination).unwrap();
+            f.db.conn.lock().unwrap().execute(
+                "UPDATE assets SET thumb_path=?2,connected_scan_key=?3 WHERE id=?1",
+                params![asset.id, legacy_path.to_string_lossy(), indexed_key],
+            ).unwrap();
+            assert!(cached_preview(&f.paths, &source).unwrap().is_none());
+            let rendered = preview_with_index(&f.paths, Some(&f.db), &source).unwrap();
+            assert_eq!(Path::new(&rendered), destination);
+            assert_oriented(&image::open(rendered).unwrap(), 6);
+        }
+        assert_eq!(fs::read(&source).unwrap(), original_bytes);
     }
     #[test]
     fn directory_browser_lists_media_and_folders_without_indexing() {

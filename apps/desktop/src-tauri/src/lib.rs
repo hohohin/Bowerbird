@@ -446,6 +446,18 @@ pub fn run() {
             app.manage(cloud_client);
             app.manage(auth_client);
             app.manage(entitlement_service);
+            let orientation_app = app.handle().clone();
+            let orientation_paths = paths.clone();
+            let orientation_db = db.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                match core::ingest::repair_legacy_image_orientation(&orientation_paths, &orientation_db) {
+                    Ok(count) if count > 0 => {
+                        let _ = orientation_app.emit("library://assets-changed", ());
+                    }
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!("legacy image orientation repair failed: {error}"),
+                }
+            });
             app.manage(paths);
             app.manage(db);
 
