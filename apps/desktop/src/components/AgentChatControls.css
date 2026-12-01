@@ -36,6 +36,12 @@
   max-width: 85px;
 }
 .workflow-agent-provider-row .tactical-select-icon { display: inline-flex; flex: none; }
+.workflow-agent-provider-row .tactical-select-value {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .workflow-agent-provider-row .tactical-select-chevron { display: none; }
 .workflow-card .workflow-agent-provider-row > .workflow-new-chat-action,
 .workflow-card .workflow-agent-provider-row .chat-codex-retry {

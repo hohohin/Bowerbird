@@ -114,6 +114,10 @@ try {
     "a non-modal popover does not block shortcuts outside its own focus");
   assert.equal(await address.getAttribute("aria-expanded"), "false", "the address shortcut only focuses the field");
   await page.keyboard.press("Alt+ArrowRight");
+  assert.equal(await page.evaluate(() => window.calls.some(call => call.command === "source_browser_forward")), false,
+    "editing the address keeps navigation shortcuts in the input");
+  await page.getByRole("button", { name: "前往下一页", exact: true }).focus();
+  await page.keyboard.press("Alt+ArrowRight");
   await page.waitForFunction(() => window.calls.some(call => call.command === "source_browser_forward"));
   await page.keyboard.press("Escape");
   await popover.waitFor({ state: "hidden" });
