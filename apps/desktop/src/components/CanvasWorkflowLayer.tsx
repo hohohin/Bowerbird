@@ -12,6 +12,7 @@ import { useShallow } from "zustand/react/shallow";
 import { shallow } from "zustand/shallow";
 import { api } from "../lib/api";
 import { comfyVideoMode } from "../lib/comfyVideo";
+import { effectiveDefaultGenerationProvider } from "../lib/entitlement";
 import { startComposerLocalVideo } from "../lib/composerLocalVideo";
 import { activeCanvasNameCounts, assignCanvasCardNames, canvasCardNameError } from "../lib/canvasCardNames";
 import { CanvasCardName } from "./CanvasCardName";
@@ -139,7 +140,7 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
   const hoveredHotspot = useRef<Element | null>(null);
   const hoveredMaterial = hoveredMaterialRef.current;
   const state = useStore(state => ({ visualProfiles: state.visualProfiles, activeGenProvider: state.activeGenProvider,
-    defaultProvider: state.defaultProvider, codexHealth: state.codexHealth, dreaminaHealth: state.dreaminaHealth,
+    defaultProvider: state.defaultProvider, setDefaultProvider: state.setDefaultProvider, codexHealth: state.codexHealth, dreaminaHealth: state.dreaminaHealth,
     cloudAuth: state.cloudAuth, cloudEntitlement: state.cloudEntitlement, openVisualProfile: state.openVisualProfile }), shallow);
   const document = controller.document;
   const chatSummaries = useProjectChatSummaries(projectId, true);
@@ -1157,7 +1158,9 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
     else setDisconnectMenu(choices.length ? { ...target, ...point } : null);
   }
   function connectionCard(option: ConnectionCardOption, point: { x: number; y: number }) {
-    const node = newWorkflowNode(option.kind, point.x, point.y, state.activeGenProvider || state.defaultProvider);
+    const current = useStore.getState();
+    const provider = effectiveDefaultGenerationProvider(current.cloudEntitlement, current.defaultProvider, current.activeGenProvider);
+    const node = newWorkflowNode(option.kind, point.x, point.y, provider);
     if (option.media) node.generation = { ...node.generation, media: option.media };
     if (option.action) node.action = option.action;
     return node;
@@ -1456,7 +1459,9 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
       return true;
     },
     add(kind, x, y) {
-      addCard(newWorkflowNode(kind, x, y, state.activeGenProvider || state.defaultProvider));
+      const current = useStore.getState();
+      const provider = effectiveDefaultGenerationProvider(current.cloudEntitlement, current.defaultProvider, current.activeGenProvider);
+      addCard(newWorkflowNode(kind, x, y, provider));
     },
     openCardMenu(x, y, point) {
       if (!armed && !automaticRef.current && !connectionRef.current) setBlankCardMenu({ x, y, point });

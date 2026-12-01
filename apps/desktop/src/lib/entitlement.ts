@@ -65,6 +65,15 @@ export function canUseGenerationProvider(
   return isCloudProvider(provider) ? policy.can_use_cloud : policy.can_use_byo;
 }
 
+export function effectiveDefaultGenerationProvider(
+  entitlement: EntitlementSnapshot | null,
+  defaultProvider: string,
+  activeGenProvider: string,
+): string {
+  if (defaultProvider && canUseGenerationProvider(entitlement, defaultProvider)) return defaultProvider;
+  return activeGenProvider || defaultProvider;
+}
+
 /** 理解类默认路由：Pro/Studio 走本机 CLI，免费档只能走 Cloud。 */
 export function understandProvider(
   entitlement: EntitlementSnapshot | null,

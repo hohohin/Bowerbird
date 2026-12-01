@@ -1,7 +1,7 @@
 import { generationProviderIssue } from "../../lib/generationAvailability";
 import type { AuthSnapshot, CodexHealth, EntitlementSnapshot } from "../../lib/types";
 import { ComfyEnvironmentControl } from "../ComfyVideoCard";
-import { H3_IMAGE, canonicalProviderKey, dreaminaWebModel, genProviders, imageProviderLabel, isCloudProvider } from "../../lib/genProviders";
+import { H3_IMAGE, canonicalProviderKey, dreaminaWebModel, genProviders, imageProviderLabel, isCloudProvider, restoredImageProvider } from "../../lib/genProviders";
 import { useStore } from "../../store";
 import { ModelSelect, type ModelOption } from "./ModelSelect";
 import { providerQuota, QUOTA_SOURCES } from "./ProviderQuota";
@@ -25,11 +25,11 @@ export function ProviderSelect({ value, onChange, codexHealth, dreaminaHealth,
   });
   // Legacy CLI jobs retain their original execution route until a new model is chosen.
   const quota = providerQuota(value);
-  const select = <ModelSelect value={canonicalProviderKey(value)} label={imageProviderLabel(value, cloudEntitlement, dreaminaVersion)} menuClassName={menuClassName}
+  const select = <ModelSelect value={canonicalProviderKey(restoredImageProvider(value, dreaminaVersion))} label={imageProviderLabel(value, cloudEntitlement, dreaminaVersion)} menuClassName={menuClassName}
     source={value === H3_IMAGE ? "local" : isCloudProvider(value) ? "cloud" : quota === "unknown" ? undefined : "personal"}
     quotaDetail={QUOTA_SOURCES[quota].detail} options={options} onChange={onChange}
     cloudBalance={cloudEntitlement ? balance : null} cloudLoggedIn={cloudAuth?.logged_in}
-    defaultKey={canonicalProviderKey(defaultProvider)} onSetDefault={onSetDefaultProvider} />;
+    defaultKey={defaultProvider ? canonicalProviderKey(restoredImageProvider(defaultProvider, dreaminaVersion)) : ""} onSetDefault={onSetDefaultProvider} />;
   if (value !== H3_IMAGE || environmentInHeader) return select;
   return <div className="h3-image-model-controls">{select}
     <ComfyEnvironmentControl key={cloudAuth?.user_id} node={{}} imageMode={hasReferences ? "edit" : "image"} disabled={false} onChange={() => {}} /></div>;

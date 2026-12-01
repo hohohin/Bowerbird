@@ -6,6 +6,7 @@ import type { Asset, CanvasNode } from "../lib/types";
 import { userErrorMessage } from "../lib/userError";
 import { workflowDiagnosticReport } from "../lib/workflowDiagnostics";
 import { copyComfyDiagnostic } from "../lib/comfyVideo";
+import { effectiveDefaultGenerationProvider } from "../lib/entitlement";
 import { retryWorkflowSave } from "../lib/workflowRemoval";
 import { CloudAgentSession } from "./CloudAgentPanel";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -123,7 +124,8 @@ export function WorkflowOverlays({
     {retryReview?.projectId === projectId && <ConfirmDialog open title="重做失败步骤？" confirmLabel="保留卡片并重做"
       message={`这一步已创建：${retryReview.cardNames.join("、")}。重做会保留这些卡片，也可能再次创建相同的内容。`}
       onCancel={() => setRetryReview(null)} onConfirm={() => { setRetryReview(null); handle(retryReview.confirm()); }} />}
-    {templateLibrary && <WorkflowTemplateLibrary controller={controller} selectedIds={selectedIds} graphNodes={graphNodes} provider={state.activeGenProvider || state.defaultProvider}
+    {templateLibrary && <WorkflowTemplateLibrary controller={controller} selectedIds={selectedIds} graphNodes={graphNodes}
+      provider={effectiveDefaultGenerationProvider(state.cloudEntitlement, state.defaultProvider, state.activeGenProvider)}
       instanceRoot={templateLibrary.instanceRoot} importPackage={templateLibrary.importPackage} ensureMaterialized={ensureMaterialized} onClose={() => setTemplateLibrary(null)} onLocate={locateIssue} />}
     {templateSelection?.projectId === projectId && <SaveWorkflowTemplateDialog nodes={templateSelection.nodes} selectedIds={templateSelection.ids} graphNodes={templateSelection.canvas} bounds={templateSelection.bounds} mode={templateSelection.mode}
       onEncapsulate={async (name, members, template) => { await ensureMaterialized(); const result = await controller.encapsulate(name, members, templateSelection.bounds, template); onPlaced(result.bounds); return result; }}

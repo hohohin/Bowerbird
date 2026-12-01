@@ -83,4 +83,4 @@ export type AutomaticGesture = { id: string; side: "input" | "output"; outputs: 
 export type VideoReferenceTarget = { output: AutomaticOutput; target: AutomaticTarget; created?: WorkflowNode };
 export type ConnectionMenuState = { gesture: AutomaticGesture; x: number; y: number; video?: VideoReferenceTarget };
 export type H3RunChoice = "optimize" | "original" | "previous";
-export type WorkflowLayerStore = Pick<ReturnType<typeof useStore.getState>, "visualProfiles" | "activeGenProvider" | "defaultProvider" | "codexHealth" | "dreaminaHealth" | "cloudAuth" | "cloudEntitlement" | "openVisualProfile">;
+export type WorkflowLayerStore = Pick<ReturnType<typeof useStore.getState>, "visualProfiles" | "activeGenProvider" | "defaultProvider" | "setDefaultProvider" | "codexHealth" | "dreaminaHealth" | "cloudAuth" | "cloudEntitlement" | "openVisualProfile">;

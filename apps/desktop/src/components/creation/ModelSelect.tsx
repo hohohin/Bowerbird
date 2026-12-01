@@ -1,9 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { create } from "zustand";
-import { persist } from "zustand/middleware";
 import { createPortal } from "react-dom";
 import { userErrorMessage } from "../../lib/userError";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Coins, Monitor, Pin, Star, UserRound } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Coins, Monitor, Star, UserRound } from "lucide-react";
 import { OverlayScrollArea } from "../CollectionScrollArea";
 import "./ModelSelect.css";
 
@@ -19,11 +17,6 @@ export interface ModelOption {
   selectableWithIssue?: boolean;
 }
 
-const useFavorites = create<{ keys: string[]; toggle: (key: string) => void }>()(persist(set => ({
-  keys: [],
-  toggle: key => set(state => ({ keys: state.keys.includes(key) ? state.keys.filter(item => item !== key) : [...state.keys, key] })),
-}), { name: "bowerbird.model-favorites.v1" }));
-
 function family(label: string): string {
   return label.toLowerCase().startsWith("gpt-image") ? "gpt" : label.toLowerCase().split(" ")[0];
 }
@@ -34,15 +27,13 @@ export function ModelSelect({ value, label, source, options, onChange, defaultKe
   kind?: string; quotaDetail?: string; cloudBalance?: number | null; cloudLoggedIn?: boolean; footer?: ReactNode | ((close: () => void) => ReactNode); menuClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const favoriteKeys = useFavorites(state => open ? state.keys : null);
-  const favoriteId = (option: ModelOption) => JSON.stringify([kind, option.source, option.key]);
-  const favorites = favoriteKeys ? options.filter(option => favoriteKeys.includes(favoriteId(option))) : [];
-  function favoriteButton(option: ModelOption) {
-    const key = favoriteId(option);
-    const saved = favoriteKeys?.includes(key) ?? false;
-    const action = `${saved ? "取消收藏" : "收藏"}：${option.label}`;
-    return <button type="button" className="model-select-favorite" aria-label={action} title={action} aria-pressed={saved}
-      onClick={() => useFavorites.getState().toggle(key)}><Star size={13} fill={saved ? "currentColor" : "none"} aria-hidden /></button>;
+  function defaultButton(option: ModelOption) {
+    if (!onSetDefault) return null;
+    const isDefault = defaultKey === option.key;
+    const action = `${isDefault ? "已设为默认" : "设为默认"}：${option.label}`;
+    return <button type="button" className={`model-select-default${isDefault ? " is-default" : ""}`}
+      disabled={!!option.reason} aria-label={action} title={action} aria-pressed={isDefault}
+      onClick={() => onSetDefault(option.key)}><Star size={12} fill={isDefault ? "currentColor" : "none"} aria-hidden="true" /></button>;
   }
   const portalTarget = usePortalTarget();
   const [openGroup, setOpenGroup] = useState<string | null>(null);
@@ -161,13 +152,6 @@ export function ModelSelect({ value, label, source, options, onChange, defaultKe
         if (next) { event.preventDefault(); event.stopPropagation(); next.focus(); next.scrollIntoView({ block: "nearest" }); }
       }}>
       <OverlayScrollArea label="模型列表滚动条" viewportStyle={{ maxHeight: position?.height }}>
-        {favorites.length > 0 && <section className="model-select-favorites" aria-label="收藏的模型">
-          <strong>收藏</strong>{favorites.map(option => <button type="button" key={option.key} disabled={!!option.reason && !option.selectableWithIssue}
-            title={option.reason ? userErrorMessage(option.reason, "此模型暂不可用") : option.label}
-            onClick={() => { onChange(option.key); close(true); }}>
-            {option.source === "cloud" ? <Coins size={12} /> : option.source === "personal" ? <UserRound size={12} /> : <Monitor size={12} />}{option.label}
-          </button>)}
-        </section>}
         <div className="model-select-columns">{(["personal", "cloud"] as const).map(column => {
           const columnOptions = options.filter(option => option.source === column);
           const groups = [...new Set(columnOptions.flatMap(option => option.group ? [option.group] : []))];
@@ -192,10 +176,7 @@ export function ModelSelect({ value, label, source, options, onChange, defaultKe
                 onClick={() => { onChange(option.key); close(true); }}>
                 <span>{option.label}</span>{value === option.key && <Check size={13} aria-hidden="true" />}
               </button>
-              {favoriteButton(option)}
-              {onSetDefault && <button type="button" className={`model-select-default${defaultKey === option.key ? " is-default" : ""}`}
-                disabled={!!option.reason} aria-label={`${defaultKey === option.key ? "取消默认" : "设为默认"}：${option.label}`}
-                onClick={() => onSetDefault(option.key)}><Pin size={12} fill={defaultKey === option.key ? "currentColor" : "none"} aria-hidden="true" /></button>}
+              {defaultButton(option)}
             </div>)}
               {!activeGroup && groups.map(group => <button key={group} type="button" className="model-select-option model-select-group" data-model-option data-model-group={group}
                 aria-pressed={columnOptions.some(option => option.group === group && option.key === value)} onClick={() => switchGroup(group, column)}><span>{group}</span><ChevronRight size={13} /></button>)}
@@ -205,9 +186,7 @@ export function ModelSelect({ value, label, source, options, onChange, defaultKe
         {localOption && <div className="model-select-local-row" data-source="local"><button type="button" className="model-select-local" data-model-option data-model-key={localOption.key} aria-pressed={value === localOption.key}
           disabled={!!localOption.reason && !localOption.selectableWithIssue} title={localOption.reason ? userErrorMessage(localOption.reason, "本地模型暂不可用，请检查账号和本机环境。") : "本地部署，不消耗积分"} onClick={() => { onChange(localOption.key); close(true); }}>
           <span className="model-source-badge"><Monitor size={12} strokeWidth={2.8} aria-hidden="true" /></span><span>本地部署</span><small>{localOption.label.replace("本地部署 · ", "")}</small>{value === localOption.key && <Check size={13} aria-hidden="true" />}
-        </button>{favoriteButton(localOption)}{onSetDefault && <button type="button" className={`model-select-default${defaultKey === localOption.key ? " is-default" : ""}`}
-          disabled={!!localOption.reason} aria-label={`${defaultKey === localOption.key ? "取消默认" : "设为默认"}：${localOption.label}`}
-          onClick={() => onSetDefault(localOption.key)}><Pin size={12} fill={defaultKey === localOption.key ? "currentColor" : "none"} aria-hidden="true" /></button>}</div>}
+        </button>{defaultButton(localOption)}</div>}
         {kind === "图像" && <div className="model-select-footer">Cloud 按张计费；第 2 张起每增加一张参考图，每张输出加 1 Bcoin。</div>}
         {footer && <div className="model-select-footer">{typeof footer === "function" ? footer(() => close(true)) : footer}</div>}
       </OverlayScrollArea>

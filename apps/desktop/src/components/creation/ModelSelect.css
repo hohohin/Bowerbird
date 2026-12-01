@@ -41,8 +41,9 @@ html[data-theme="dark"] .model-select-trigger[data-source="local"], html[data-th
 .model-select-option > svg { color: var(--model-source-color); flex-shrink: 0; }
 .model-select-row:hover { background: var(--bb-surface-2); }
 .model-select-row:has([data-model-key][aria-pressed="true"]):hover { background: var(--model-selected); }
-.model-select-default { display: grid; place-items: center; width: 24px; align-self: stretch; flex-shrink: 0; border: 0; border-radius: 7px; background: transparent; color: var(--bb-muted); opacity: 0; }
-.model-select-row:hover .model-select-default, .model-select-row:focus-within .model-select-default, .model-select-default.is-default { opacity: 1; }
+.model-select-default { display: grid; place-items: center; width: 24px; align-self: stretch; flex-shrink: 0; border: 0; border-radius: 7px; background: transparent; color: var(--bb-muted); opacity: .65; }
+:is(.model-select-row, .model-select-local-row):is(:hover, :focus-within) .model-select-default:not(:disabled),
+.model-select-default.is-default:not(:disabled) { opacity: 1; }
 .model-select-default.is-default { color: var(--model-source-color); }
 .model-select-option:disabled, .model-select-default:disabled { opacity: .45; cursor: not-allowed; }
 .model-select-trigger:focus-visible, .model-select-menu button:focus-visible { outline: 2px solid var(--bb-blue); outline-offset: -2px; }
@@ -55,11 +56,3 @@ html[data-theme="dark"] .model-select-trigger[data-source="local"], html[data-th
 .model-select-group { width: 100%; justify-content: flex-start; }
 .model-select-group > svg:last-child { margin-left: auto; }
 .model-select-group:hover { background: var(--bb-surface-2); }
-
-.model-select-favorite { display:grid; place-items:center; flex:none; width:24px; align-self:stretch; color:var(--bb-muted); }
-.model-select-favorite[aria-pressed=true] { color:var(--bb-blue); }
-.model-select-favorites { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:8px 12px; border-bottom:1px solid var(--bb-line); }
-.model-select-favorites strong { font-size:12px; }
-.model-select-favorites button { display:inline-flex; align-items:center; gap:4px; padding:3px 6px; background:var(--bb-surface-2); border-radius:4px; font-size:12px; }
-.model-select-favorites button:disabled { opacity:.45; }
-.model-select-local-row:is(:hover,:focus-within) .model-select-default { opacity:1; }

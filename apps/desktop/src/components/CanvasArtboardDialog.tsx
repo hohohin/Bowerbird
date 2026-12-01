@@ -22,6 +22,7 @@ export function CanvasArtboardDialog({ composition, onClose, onSubmit }: {
   const submitting = useRef(false);
   const prepared = useRef<Asset[] | null>(null);
   const [provider, setProvider] = useState(useStore.getState().activeGenProvider);
+  const defaultProvider = useStore(s => s.defaultProvider), setDefaultProvider = useStore(s => s.setDefaultProvider);
   const codexHealth = useStore(s => s.codexHealth), dreaminaHealth = useStore(s => s.dreaminaHealth);
   const cloudAuth = useStore(s => s.cloudAuth), cloudEntitlement = useStore(s => s.cloudEntitlement);
   const issue = generationProviderIssue(provider, { codexHealth, dreaminaHealth, cloudAuth, cloudEntitlement });
@@ -48,7 +49,7 @@ export function CanvasArtboardDialog({ composition, onClose, onSubmit }: {
   return <ModalShell title="合成画板中的内容" width="lg" onClose={onClose} preventClose={busy}
     description={`${composition.width} × ${composition.height} · ${composition.images.length} 个素材实例 · 按当前画板位置合成`}
     footer={<><ProviderSelect hasReferences value={provider} onChange={setProvider} codexHealth={codexHealth} dreaminaHealth={dreaminaHealth}
-      cloudAuth={cloudAuth} cloudEntitlement={cloudEntitlement} />
+      cloudAuth={cloudAuth} cloudEntitlement={cloudEntitlement} defaultProvider={defaultProvider} onSetDefaultProvider={setDefaultProvider} />
       <button type="button" className="app-modal-button is-primary" disabled={busy || !!issue || !raster || !instruction.trim()} onClick={() => void submit()}>{busy ? "正在提交…" : "开始合成"}</button></>}>
     <div className="canvas-artboard-previews">
       {raster ? <><figure><img src={raster.preview} alt="画板拼放预览" /><figcaption>拼放效果</figcaption></figure>

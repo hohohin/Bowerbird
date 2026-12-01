@@ -27,6 +27,7 @@ import { api } from "../lib/api";
 import { isAudioPath } from "../lib/audioMedia";
 import { cloneCanvasClipboard } from "../lib/canvasClipboard";
 import { exceedsCanvasDragThreshold } from "../lib/canvasLogic";
+import { effectiveDefaultGenerationProvider } from "../lib/entitlement";
 import { canvasInputValue, completedCanvasSessions, type WorkflowGenerationActivity } from "../lib/canvasSessionOutputs";
 import {
   H3_R2V_INPUT_LIMITS, H3_R2V_INPUT_PORTS, H3_VIDEO_AUDIO_PORT, WORKFLOW_CARD_DRAG_TYPE, WORKFLOW_SKILLS, compileGenerationPrompt,
@@ -78,7 +79,7 @@ export interface WorkflowCardContext {
   placedAudioAssets: Set<string>;
   profiles: VisualProfileSummary[];
   projectId: string;
-  state: Pick<ReturnType<typeof useStore.getState>, "activeGenProvider" | "defaultProvider" | "codexHealth" | "dreaminaHealth" | "cloudAuth" | "cloudEntitlement" | "openVisualProfile">;
+  state: Pick<ReturnType<typeof useStore.getState>, "activeGenProvider" | "defaultProvider" | "setDefaultProvider" | "codexHealth" | "dreaminaHealth" | "cloudAuth" | "cloudEntitlement" | "openVisualProfile">;
   agentDetailPress: React.MutableRefObject<{ nodeId: string; x: number; y: number; } | null>;
   automaticRef: React.MutableRefObject<AutomaticGesture | null>;
   connectionRef: React.MutableRefObject<Connection | null>;
@@ -609,7 +610,8 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
           if (videoCard === (media === "video")) return;
           if (localVideo && media === "image") {
             const next = selectWorkflowVideoProvider(node, node.generation?.videoChannel ?? "jimeng");
-            patch(node.id, { ...next, provider: state.activeGenProvider || state.defaultProvider, generation: { ...next.generation, media } }, false);
+            const provider = effectiveDefaultGenerationProvider(state.cloudEntitlement, state.defaultProvider, state.activeGenProvider);
+            patch(node.id, { ...next, provider, generation: { ...next.generation, media } }, false);
           } else patch(node.id, { generation: { ...node.generation, media } });
         }}>{media === "image" ? <Images size={13} aria-hidden="true" /> : <Clapperboard size={13} aria-hidden="true" />}{selected && <span>{media === "image" ? "图片" : "视频"}</span>}</button>)}
     </div>}
@@ -677,7 +679,8 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
         {!videoCard && <div className="workflow-generation-parameters" role="toolbar" aria-label="生成参数" onPointerDown={event => event.stopPropagation()}>
           <fieldset disabled={busy}><RatioSelect value={node.ratio} onChange={ratio => patch(node.id, { ratio })} />
             <ProviderSelect environmentInHeader value={node.provider} onChange={provider => patch(node.id, { provider })} codexHealth={state.codexHealth} dreaminaHealth={state.dreaminaHealth}
-              cloudAuth={state.cloudAuth} cloudEntitlement={state.cloudEntitlement} menuClassName="canvas-tactical-model-menu" /></fieldset>
+              cloudAuth={state.cloudAuth} cloudEntitlement={state.cloudEntitlement} defaultProvider={state.defaultProvider}
+              onSetDefaultProvider={state.setDefaultProvider} menuClassName="canvas-tactical-model-menu" /></fieldset>
         </div>}
         {videoCard && <fieldset className="workflow-video-parameters workflow-video-controls" aria-label="视频参数" disabled={busy} onPointerDown={event => event.stopPropagation()}>
           {videoControls}

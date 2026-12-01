@@ -155,8 +155,7 @@ try {
   await editor.fill('保留创作草稿');
   await dock.locator('.model-select-trigger').click();
   assert.equal(await imageMenu.getByRole('button', { name: '设为默认：gpt-image-2' }).isDisabled(), true);
-  await imageMenu.getByRole('button', { name: '收藏：gpt-image-2', exact: true }).click();
-  await imageMenu.getByRole('region', { name: '收藏的模型' }).getByRole('button', { name: 'gpt-image-2', exact: true }).press('Enter');
+  await codexOption.press('Enter');
   const composerNotice = dock.getByRole('status').filter({ hasText: /ChatGPT自有订阅未登录/ });
   await composerNotice.waitFor();
   assert.equal(await send.isDisabled(), true);

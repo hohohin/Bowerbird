@@ -35,7 +35,7 @@ import { CANVAS_ARTBOARD_FROM_IMAGE, artboardComposition, containArtboardImage, 
 import { CanvasToolbox } from "./CanvasToolbox";
 import { CanvasToolGroup, CanvasToolGroups, useCanvasToolMemory, type CanvasToolActivation, type CanvasToolGroupId } from "./CanvasToolGroup";
 import { ModalShell } from "./ModalShell";
-import { accountEntitlement } from "../lib/entitlement";
+import { accountEntitlement, effectiveDefaultGenerationProvider } from "../lib/entitlement";
 import { useWebBillingLink } from "../lib/webBillingReturn";
 import { WORKFLOW_CARD_PRESENTATION } from "./WorkflowLayerPresentation";
 import { canUseComfyVideo } from "../lib/comfyVideo";
@@ -1569,7 +1569,7 @@ export function CanvasWorkspace({
   function chatCardDefaults(): ChatCardDefaults {
     const state = useStore.getState();
     const video = parseCreativeComposerState(activeCanvasRef.current.draftJson).drafts.video?.generation;
-    return { provider: state.activeGenProvider || state.defaultProvider,
+    return { provider: effectiveDefaultGenerationProvider(state.cloudEntitlement, state.defaultProvider, state.activeGenProvider),
       videoChannel: video?.videoChannel ?? "jimeng", videoOptions: { ...(video?.videoOptions ?? DEFAULT_VIDEO_OPTIONS) } };
   }
 

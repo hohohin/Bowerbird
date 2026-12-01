@@ -133,7 +133,7 @@ function enqueueProjectReload<T>(operation: () => Promise<T>): Promise<T> {
 function loadDefaultProvider(): string {
   try {
     const v = localStorage.getItem(DEFAULT_PROVIDER_KEY);
-    return v && isKnownGenProvider(v) ? canonicalProviderKey(v) : "codex";
+    return v && (v === "dreamina" || isKnownGenProvider(v)) ? canonicalProviderKey(v) : "codex";
   } catch {
     return "codex";
   }
@@ -1657,9 +1657,10 @@ export const useStore = create<State>((set, get) => {
   defaultProvider: loadDefaultProvider(),
   setDefaultProvider: (defaultProvider) => {
     if (!canUseGenerationProvider(get().cloudEntitlement, defaultProvider)) return;
-    saveDefaultProvider(defaultProvider);
+    const normalized = canonicalProviderKey(defaultProvider);
+    saveDefaultProvider(normalized);
     // 改默认同步切当前选择（用户期望「默认」生效立即）。
-    set({ defaultProvider, activeGenProvider: defaultProvider });
+    set({ defaultProvider: normalized, activeGenProvider: normalized });
   },
   defaultUnderstandProvider: legacyUnderstandProvider ?? "auto",
   activeGenProvider: loadDefaultProvider(),
