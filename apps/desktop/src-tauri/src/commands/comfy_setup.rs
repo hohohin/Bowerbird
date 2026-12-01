@@ -522,12 +522,15 @@ where F: FnMut() -> Fut, Fut: std::future::Future<Output = AppResult<String>> {
     remember_verified(&target, verification_stamp(&target, item.sha));
     Ok(())
 }
-async fn download_resource<F, Fut>(http: &reqwest::Client, mirror: Option<(&reqwest::Client, &str)>, item: &Download, root: &Path, cancel: &AtomicBool, done: u64, grant: F) -> AppResult<()>
+async fn download_resource<F, Fut>(http: &reqwest::Client, mirror: (&reqwest::Client, impl FnOnce(String) -> String), item: &Download, root: &Path, cancel: &AtomicBool, done: u64, grant: F) -> AppResult<()>
 where F: FnMut() -> Fut, Fut: std::future::Future<Output = AppResult<String>> {
     // Reuse verified files without contacting either source. Both sources share the same hash and .part.
     if !root.join(item.file).is_file() {
-        if let Some((mirror_http, url)) = mirror {
-            let error = match download(mirror_http, item, root, cancel, done, || std::future::ready(Ok(url.to_owned()))).await {
+        if let Some(url) = modelscope_url(item) {
+            let (mirror_http, map_url) = mirror;
+            // Tests map the selected pinned URL to a loopback fixture.
+            let url = map_url(url);
+            let error = match download(mirror_http, item, root, cancel, done, || std::future::ready(Ok(url.clone()))).await {
                 Ok(()) => return Ok(()),
                 Err(error) => error,
             };
@@ -606,24 +609,16 @@ async fn install(app: &AppHandle, root: &Path, cancel: &AtomicBool, owner: &str,
             let already = downloaded_bytes(root, item);
             let resumed = if target.is_file() { 0 } else { already };
             if let Some(job) = JOB.lock().unwrap().as_mut() { job.resumed_bytes = resumed; }
-            let mirror_url = modelscope_url(item);
+            let mirror = (&mirror_http, std::convert::identity);
             if let Some(public) = &public {
                 let url = match item.file.strip_prefix("models/") {
                     Some(path) => format!("https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/0bb149f51e3156ed4b90dd45d5620346bfe1df8f/{path}"),
                     None => "https://github.com/Comfy-Org/ComfyUI/releases/download/v0.45.0/ComfyUI_windows_portable_nvidia.7z".into(),
                 };
-                download_resource(public, mirror_url.as_deref().map(|url| (&mirror_http,url)), item, root, cancel, done, || std::future::ready(Ok(url.clone()))).await?;
-            } else if item.file.contains("ref2va") {
-                if let Err(primary) = download(&http, item, root, cancel, done, || download_grant(app, &http, item, owner)).await {
-                    if target.exists() { return Err(primary); }
-                    cancelled(cancel)?;
-                    let url = mirror_url.ok_or_else(|| err("缺少备用下载源"))?;
-                    tracing::warn!(file = item.file, source = "tos", error = %primary, "switching ComfyUI download source");
-                    download(&mirror_http, item, root, cancel, done, || std::future::ready(Ok(url.clone()))).await?;
-                }
+                download_resource(public, mirror, item, root, cancel, done, || std::future::ready(Ok(url.clone()))).await?;
             } else {
                 debug_assert!(tos_available(item));
-                download_resource(&http, mirror_url.as_deref().map(|url| (&mirror_http, url)), item, root, cancel, done, || download_grant(app, &http, item, owner)).await?;
+                download_resource(&http, mirror, item, root, cancel, done, || download_grant(app, &http, item, owner)).await?;
             }
             done += item.size - already;
         }
@@ -1861,53 +1856,121 @@ mod tests {
     }
     #[tokio::test]
     async fn h3_setup_modelscope_preferred_fallback_resume_hash_and_cancel() {
+        let mirror_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
         let server = Router::new()
-            .route("/mirror", get(|headers: HeaderMap| async move {
-                assert!(headers.get("authorization").is_none()); "abcdef"
+            .route("/mirror/:scenario", get({
+                let mirror_requests = mirror_requests.clone();
+                let cancel = cancel.clone();
+                move |axum::extract::Path(scenario): axum::extract::Path<String>, headers: HeaderMap| async move {
+                    mirror_requests.fetch_add(1, Ordering::Relaxed);
+                    assert!(headers.get("authorization").is_none());
+                    let range = headers.get("range").map(|value| value.to_str().unwrap());
+                    match (scenario.as_str(), range) {
+                        ("ok", None) => "abcdef".into_response(),
+                        ("missing", Some("bytes=3-")) => StatusCode::NOT_FOUND.into_response(),
+                        ("interrupted" | "cancelled", None) => ([("retry-after", "0")], "abc").into_response(),
+                        ("interrupted", Some("bytes=3-")) => (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "0")], "").into_response(),
+                        ("cancelled", Some("bytes=3-")) => {
+                            cancel.store(true, Ordering::Relaxed);
+                            StatusCode::NOT_FOUND.into_response()
+                        }
+                        ("corrupt", Some("bytes=3-")) => {
+                            (StatusCode::PARTIAL_CONTENT, [("content-range", "bytes 3-5/6")], "xyz").into_response()
+                        }
+                        _ => panic!("unexpected mirror request for {scenario} with range {range:?}"),
+                    }
+                }
             }))
-            .route("/corrupt", get(|| async { "broken" }))
-            .route("/partial", get(|headers: HeaderMap| async move {
-                if headers.get("range").is_some() { StatusCode::NOT_FOUND.into_response() }
-                else { "abc".into_response() }
-            }))
-            .route("/tos", get(|headers: HeaderMap| async move {
+            .route("/tos/:resume", get(|axum::extract::Path(resume): axum::extract::Path<bool>, headers: HeaderMap| async move {
                 assert!(headers.get("authorization").is_none());
-                if let Some(range) = headers.get("range") {
-                    assert_eq!(range, "bytes=3-");
+                let range = headers.get("range").map(|value| value.to_str().unwrap());
+                assert_eq!(range, resume.then_some("bytes=3-"));
+                if resume {
                     (StatusCode::PARTIAL_CONTENT, [("content-range", "bytes 3-5/6")], "def").into_response()
                 } else { "abcdef".into_response() }
             }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let task = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
-        let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        let item = Download { file:"model.bin", size:6, sha:"bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721" };
-        for route in ["mirror", "missing", "partial", "corrupt"] {
-            let root = scratch(); let cancel = AtomicBool::new(false); let mut grants = 0;
-            let mirror = format!("http://{address}/{route}");
-            download_resource(&http, Some((&http, &mirror)), &item, &root, &cancel, 0, || {
-                grants += 1; std::future::ready(Ok(format!("http://{address}/tos")))
+        let http = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+        let item = Download {
+            file: DOWNLOADS.last().unwrap().file,
+            size: 6,
+            sha: "bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721",
+        };
+        let mirror = |scenario| move |url: String| {
+            assert_eq!(url, "https://modelscope.cn/models/Comfy-Org/MiniMax-H3/resolve/d51b9ec4bf7d7af1ce11bcbbd1a809aadb38011e/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors");
+            format!("http://{address}/mirror/{scenario}")
+        };
+        let no_mirror = |_: String| -> String { panic!("download must not resolve a mirror") };
+        let no_grant = || std::future::ready(Err(err("unexpected TOS authorization")));
+        for (scenario, seed_partial, resume_tos) in [
+            ("ok", false, false),
+            ("missing", true, true),
+            ("interrupted", false, true),
+            ("corrupt", true, false),
+        ] {
+            let fixture = tempfile::tempdir().unwrap();
+            let root = fixture.path();
+            let target = root.join(item.file);
+            let part = target.with_extension("part");
+            if seed_partial {
+                std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+                std::fs::write(&part, b"abc").unwrap();
+            }
+            mirror_requests.store(0, Ordering::Relaxed);
+            let mut grants = 0;
+            download_resource(&http, (&http, mirror(scenario)), &item, root, &cancel, 0, || {
+                grants += 1;
+                assert!(mirror_requests.load(Ordering::Relaxed) > 0, "TOS grant preceded {scenario} mirror request");
+                if resume_tos {
+                    assert_eq!(std::fs::read(&part).unwrap(), b"abc");
+                } else {
+                    assert!(!part.exists(), "{scenario} must clear the invalid partial before requesting a grant");
+                }
+                std::future::ready(Ok(format!("http://{address}/tos/{resume_tos}")))
             }).await.unwrap();
-            assert_eq!(grants, if route == "mirror" { 0 } else { 1 });
-            assert_eq!(std::fs::read(root.join(item.file)).unwrap(), b"abcdef");
-            download_resource(&http, Some((&http, &mirror)), &item, &root, &cancel, 0, || {
-                panic!("verified file must not request TOS authorization");
-                #[allow(unreachable_code)] std::future::ready(Err(err("unexpected grant")))
-            }).await.unwrap();
+            assert_eq!(grants, usize::from(scenario != "ok"), "{scenario}");
+            assert_eq!(mirror_requests.load(Ordering::Relaxed), if scenario == "interrupted" { 5 } else { 1 });
+            assert_eq!(std::fs::read(&target).unwrap(), b"abcdef");
+            assert!(!part.exists());
+            assert!(verified(&target, item.size, item.sha));
+
+            // Reuse with a cached receipt or after rehashing an existing file.
+            download_resource(&http, (&http, no_mirror), &item, root, &cancel, 0, no_grant).await.unwrap();
+            std::fs::remove_file(target.with_extension("verified")).unwrap();
+            download_resource(&http, (&http, no_mirror), &item, root, &cancel, 0, no_grant).await.unwrap();
+            assert!(verified(&target, item.size, item.sha));
+
+            std::fs::remove_file(target.with_extension("verified")).unwrap();
+            std::fs::write(&target, b"broken").unwrap();
+            let error = download_resource(&http, (&http, no_mirror), &item, root, &cancel, 0, no_grant).await.unwrap_err();
+            assert!(error.to_string().contains("已存在的文件校验失败"));
+            assert_eq!(std::fs::read(&target).unwrap(), b"broken");
         }
-        let root = scratch(); let cancel = AtomicBool::new(true); let mut grants = 0;
-        let mirror = format!("http://{address}/missing");
-        assert!(download_resource(&http, Some((&http, &mirror)), &item, &root, &cancel, 0, || {
-            grants += 1; std::future::ready(Ok(format!("http://{address}/tos")))
-        }).await.is_err());
-        assert_eq!(grants, 0); assert!(!root.join("model.part").exists());
-        // Portable has no mirror, and TOS authorization errors must not be bypassed.
+        let root = tempfile::tempdir().unwrap();
+        mirror_requests.store(0, Ordering::Relaxed);
+        let error = download_resource(&http, (&http, mirror("cancelled")), &item, root.path(), &cancel, 0, no_grant).await.unwrap_err();
+        assert!(error.to_string().contains("已取消"));
+        assert_eq!(mirror_requests.load(Ordering::Relaxed), 2);
+        assert_eq!(std::fs::read(root.path().join(item.file).with_extension("part")).unwrap(), b"abc");
+        task.abort();
+    }
+    #[tokio::test]
+    async fn h3_setup_portable_requires_tos_authorization() {
+        let root = tempfile::tempdir().unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let cancel = AtomicBool::new(false);
-        let error = download_resource(&http, None, &item, &root, &cancel, 0, || {
+        let mut grants = 0;
+        let error = download_resource(&http, (&http, |_| panic!("portable must not resolve a mirror")), &DOWNLOADS[0], root.path(), &cancel, 0, || {
+            grants += 1;
             std::future::ready(Err(err("download denied")))
         }).await.unwrap_err();
         assert!(error.to_string().contains("download denied"));
-        task.abort();
+        assert_eq!(grants, 1);
+        assert!(!root.path().join("portable.7z").exists());
+        assert!(!root.path().join("portable.part").exists());
     }
     #[tokio::test]
     async fn h3_setup_refreshes_expired_grants_and_resumes_partial_streams() {
