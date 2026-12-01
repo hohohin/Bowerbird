@@ -1,132 +1,124 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
 import { createServer } from 'vite';
 import { chromium } from '../../html-renderer/node_modules/playwright/index.mjs';
 
 const server = await createServer({ server: { host: '127.0.0.1', port: 1817, strictPort: true, hmr: false, watch: null } });
 await server.listen();
-const browser = await chromium.launch({ channel: 'chrome', headless: true });
+let browser;
 try {
-  const page = await browser.newPage({ viewport: { width: 1000, height: 1000 } });
+  browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const page = await browser.newPage();
   const errors = [], external = [];
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  page.on('pageerror', e => errors.push(e.message));
+  page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', route => {
     if (new URL(route.request().url()).hostname === '127.0.0.1') return route.continue();
-    external.push(route.request().url()); return route.abort();
+    external.push(route.request().url());
+    return route.abort();
+  });
+  await page.addInitScript(() => {
+    window.billingTime = Date.now();
+    Date.now = () => window.billingTime;
+    window.billingVisibility = 'visible';
+    Object.defineProperty(document, 'visibilityState', { get: () => window.billingVisibility });
   });
   await page.goto('http://127.0.0.1:1817/scripts/fixtures/checkout/preview.html');
-  assert.equal(await page.getByRole('button', { name: '购买暂未开放' }).isDisabled(), true);
-  assert.equal(await page.evaluate(() => window.calls.filter(c => c.command === 'cloud_create_checkout').length), 0);
-  await page.evaluate(() => { window.enabled = true; window.remount(); });
-  const buy = page.getByRole('button', { name: '微信支付 ¥39', exact: true });
-  await buy.waitFor();
-  await page.waitForFunction(() => !document.querySelector('button[aria-describedby$="plan-payment"]')?.disabled);
-  await page.evaluate(() => { window.mode = 'query-error'; window.remount(); });
-  await page.getByRole('button', { name: '重试查询订单' }).waitFor();
-  assert.equal(await buy.isDisabled(), true, 'unknown previous order must block a new key');
-  await buy.evaluate(button => button.click());
-  assert.equal(await page.evaluate(() => window.calls.filter(c => c.command === 'cloud_create_checkout').length), 0);
-  await page.evaluate(() => { window.mode = 'success'; });
-  await page.getByRole('button', { name: '重试查询订单' }).click();
-  await page.waitForFunction(() => !document.querySelector('button[aria-describedby$="plan-payment"]')?.disabled);
-  await page.evaluate(() => { window.mode = 'hold'; });
-  await buy.evaluate(button => { button.click(); button.click(); });
-  await page.waitForFunction(() => !!window.release);
-  assert.equal(await page.evaluate(() => window.calls.filter(c => c.command === 'cloud_create_checkout').length), 1);
-  await page.evaluate(() => { window.mode = 'success'; window.release(); });
-  const dialog = page.getByRole('dialog', { name: '微信支付', exact: true });
-  await dialog.getByRole('img', { name: '微信付款二维码' }).waitFor();
-  assert.match(await dialog.innerText(), /user-a/);
-  assert.match(await dialog.innerText(), /¥39\.00/);
-  await dialog.getByRole('button', { name: '关闭', exact: true }).last().click();
-  await page.evaluate(() => window.remount());
-  await page.getByRole('button', { name: '查看待支付订单' }).click();
-  await dialog.getByRole('img', { name: '微信付款二维码' }).waitFor();
-  assert.equal(await page.evaluate(() => window.calls.filter(c => c.command === 'cloud_create_checkout').length), 1, 'reopening recovers accepted order');
-  await page.evaluate(() => { window.mode = 'query-error'; });
-  await dialog.getByRole('button', { name: '查询支付结果' }).click();
-  await dialog.getByRole('alert').waitFor();
-  assert.doesNotMatch(await dialog.innerText(), /private\.example|query failed/);
-  await page.evaluate(() => { window.mode = 'success'; });
-  await page.evaluate(() => { Object.values(window.orders)[0].expires_at = new Date(Date.now() - 1000).toISOString(); });
-  await dialog.getByRole('button', { name: '查询支付结果' }).click();
-  await dialog.getByText('支付时间已到，正在核对结果', { exact: true }).waitFor();
-  assert.equal(await dialog.getByRole('img', { name: '微信付款二维码' }).count(), 0);
-  assert.equal(await dialog.getByText('订单已关闭', { exact: true }).count(), 0, 'local timer cannot declare closure');
-  await page.evaluate(() => { Object.values(window.orders)[0].status = 'paid'; });
-  await dialog.getByRole('button', { name: '查询支付结果' }).click();
-  await dialog.getByText('支付成功', { exact: true }).waitFor();
-  assert.equal(await page.evaluate(() => window.calls.filter(c => c.command === 'cloud_sync_entitlement').length), 1);
-  await dialog.getByRole('button', { name: '完成' }).click();
+  const plan = page.getByRole('region', { name: '会员方案与对比', exact: true });
+  const plansButton = plan.getByRole('button', { name: /前往官网(?:升级 Pro|续费或管理方案)/ });
+  const rechargeButton = plan.getByRole('button', { name: '前往官网充值 Bcoin ↗', exact: true });
+  const opened = plan.getByRole('status').filter({ hasText: '已在浏览器打开' });
+  const openBilling = async (button = plansButton) => {
+    await button.click();
+    await opened.waitFor();
+  };
+  const syncCount = () => page.evaluate(() => window.calls.filter(call => call.command === 'cloud_sync_entitlement').length);
+  const advance = ms => page.evaluate(ms => { window.billingTime += ms; }, ms);
+  const focus = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  const visibility = state => page.evaluate(state => {
+    window.billingVisibility = state;
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
 
-  // Lost create response: retry keeps the original business idempotency key.
-  await page.evaluate(() => { window.mode = 'lost'; });
-  await buy.click();
-  await dialog.getByRole('button', { name: '重试原请求' }).waitFor();
-  const lostKey = await page.evaluate(() => window.calls.filter(c => c.command === 'cloud_create_checkout').at(-1).args.request.idempotency_key);
-  await page.evaluate(() => { window.mode = 'success'; });
-  await dialog.getByRole('button', { name: '重试原请求' }).click();
-  await dialog.getByRole('img', { name: '微信付款二维码' }).waitFor();
-  assert.equal(await page.evaluate(() => window.calls.filter(c => c.command === 'cloud_create_checkout').at(-1).args.request.idempotency_key), lostKey);
-  await page.evaluate(() => { Object.values(window.orders).filter(o => o.status === 'pending').forEach(o => { o.status = 'closed'; }); });
-  await dialog.getByRole('button', { name: '查询支付结果' }).click();
-  await dialog.getByText('订单已关闭', { exact: true }).waitFor();
-  await dialog.getByRole('button', { name: '关闭', exact: true }).last().click();
+  await plan.getByText('当前方案 · Free', { exact: true }).waitFor();
+  await focus();
+  await visibility('visible');
+  assert.equal(await syncCount(), 0, 'ordinary window switching does not fetch entitlements');
 
-  await page.getByRole('radio', { name: '自定义充值金额', exact: true }).check();
-  await page.getByLabel('自定义充值金额（元）', { exact: true }).fill('1234');
-  await page.evaluate(() => { window.mode = 'lost'; });
-  await page.getByRole('button', { name: /^微信充值 ¥/ }).click();
-  await dialog.getByRole('button', { name: '重试原请求' }).waitFor();
-  const originalTopup = await page.evaluate(() => window.calls.filter(c => c.command === 'cloud_create_checkout').at(-1).args.request);
-  await page.evaluate(() => { window.mode = 'success'; });
-  await dialog.getByRole('button', { name: '重试原请求' }).click();
-  await dialog.getByRole('img', { name: '微信付款二维码' }).waitFor();
-  assert.match(await dialog.innerText(), /¥1234\.00/);
-  assert.match(await dialog.innerText(), /24,680 Bcoin/);
-  const lastRequest = await page.evaluate(() => window.calls.filter(c => c.command === 'cloud_create_checkout').at(-1).args.request);
-  assert.deepEqual(lastRequest, originalTopup);
-  assert.equal(lastRequest.product, 'bcoin_custom');
-  assert.equal(lastRequest.custom_amount_yuan, 1234);
-  assert.equal(lastRequest.amount_minor, undefined);
-  assert.equal(lastRequest.credits, undefined);
-  await mkdir('.tmp/checkout', { recursive: true });
-  for (const theme of ['light', 'dark']) {
-    await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
-    await page.screenshot({ path: `.tmp/checkout/${theme}.png` });
-  }
-  await page.setViewportSize({ width: 375, height: 700 });
-  assert.equal(await dialog.locator('.app-modal').evaluate(el => el.scrollWidth > el.clientWidth + 1), false);
-  await page.screenshot({ path: '.tmp/checkout/narrow.png' });
+  await page.evaluate(() => { window.shellError = 'unavailable: https://private.example/app'; });
+  await plansButton.click();
+  await plan.getByRole('alert').filter({ hasText: '无法打开系统浏览器' }).waitFor();
+  await focus();
+  assert.equal(await syncCount(), 0, 'a failed browser launch does not arm a return');
+  await page.evaluate(() => { window.shellError = null; });
 
-  // Account switch removes the QR immediately, and a late create cannot repopulate it.
-  await page.evaluate(() => window.switchAccount('user-b'));
-  await dialog.waitFor({ state: 'hidden' });
-  await page.waitForFunction(() => !document.querySelector('button[aria-describedby$="plan-payment"]')?.disabled);
-  await page.evaluate(() => { window.mode = 'hold'; });
-  await buy.click();
-  await page.waitForFunction(() => !!window.release);
-  await page.evaluate(() => window.switchAccount('user-c'));
-  await page.evaluate(() => { window.mode = 'success'; window.release(); });
-  await dialog.waitFor({ state: 'hidden' });
-  assert.equal(await page.getByRole('img', { name: '微信付款二维码' }).count(), 0);
-  assert.equal(await page.evaluate(() => window.store.getState().cloudEntitlement.user_id), 'user-c');
+  await openBilling();
+  assert.equal(await syncCount(), 0, 'opening the browser alone does not sync');
+  await visibility('hidden');
+  assert.equal(await syncCount(), 0);
+  await focus();
+  await plan.getByText('当前方案 · Pro', { exact: true }).waitFor();
+  assert.equal(await syncCount(), 1);
+  assert.equal(await page.evaluate(() => window.store.getState().cloudEntitlement.balances.sub), 1000);
+  await visibility('visible');
+  await advance(4999);
+  await focus();
+  assert.equal(await syncCount(), 1, 'focus and visibility changes share a five-second cooldown');
 
-  // Fresh standalone account panel. The synthetic server resets on navigation.
-  await page.evaluate(() => localStorage.removeItem('bowerbird.checkout.user-a'));
-  await page.goto('http://127.0.0.1:1817/scripts/fixtures/checkout/preview.html?standalone');
-  await page.evaluate(() => { window.enabled = true; window.store.setState({ accountOnboardingForceOpen: true }); window.remount(); });
-  const account = page.getByRole('dialog', { name: '设置', exact: true });
-  await account.getByText('查看会员方案与充值', { exact: true }).click();
-  await account.getByRole('button', { name: '微信支付 ¥39', exact: true }).click();
-  await dialog.getByRole('img', { name: '微信付款二维码' }).waitFor();
-  await dialog.getByRole('button', { name: '查询支付结果' }).focus();
-  await page.keyboard.press('Escape');
-  await dialog.waitFor({ state: 'hidden' });
-  assert.equal(await account.isVisible(), true, 'Escape closes only the payment dialog');
-  assert.equal(await account.getByRole('table', { name: 'Free 与 Pro 功能对比' }).count(), 1);
+  await advance(1);
+  await page.evaluate(() => window.store.setState({ cloudBusy: true }));
+  await visibility('visible');
+  assert.equal(await syncCount(), 1, 'an existing account operation takes precedence');
+  await page.evaluate(() => window.store.setState({ cloudBusy: false }));
+  await visibility('visible');
+  assert.equal(await syncCount(), 2, 'a visible document can sync once the previous operation ends');
+  await focus();
+  assert.equal(await syncCount(), 2);
+
+  await openBilling(rechargeButton);
+  await advance(15 * 60 * 1000 - 1);
+  await focus();
+  assert.equal(await syncCount(), 3, 'return is allowed right up to the window boundary');
+  await advance(1);
+  await visibility('visible');
+  assert.equal(await syncCount(), 3, 'the return window expires after 15 minutes');
+  await advance(-10_000);
+  await focus();
+  assert.equal(await syncCount(), 3, 'an expired marker has been cleared');
+
+  await openBilling(rechargeButton);
+  await page.evaluate(() => { window.switchAccount('user-b'); window.switchAccount('user-a'); });
+  await focus();
+  assert.equal(await syncCount(), 3, 'switching away and back clears the original marker');
+  await openBilling();
+  await page.evaluate(() => { window.switchAccount(null); window.switchAccount('user-a'); });
+  await visibility('visible');
+  assert.equal(await syncCount(), 3, 'logging out clears the marker even if the same account signs back in');
+
+  await page.evaluate(() => window.switchAccount(null));
+  await plan.getByText('登录后查看方案').waitFor();
+  await openBilling(rechargeButton);
+  await page.evaluate(() => window.switchAccount('user-a'));
+  await focus();
+  assert.equal(await syncCount(), 3, 'opening as a guest does not arm a later login');
+
+  const { defaultUrl, openedUrls, checkoutCalls, persisted } = await page.evaluate(async () => {
+    const { pricingUrl } = await import('/src/lib/constants.ts');
+    return {
+      defaultUrl: pricingUrl(),
+      openedUrls: window.openedUrls,
+      checkoutCalls: window.calls.filter(call => /^cloud_(create_checkout|checkout_)/.test(call.command)),
+      persisted: [...Object.keys(localStorage), ...Object.keys(sessionStorage)].filter(key => /billing|checkout/i.test(key)),
+    };
+  });
+  const pricing = 'https://bowerbird.cn/pricing/?from=desktop';
+  assert.equal(defaultUrl, pricing);
+  assert.deepEqual(openedUrls, ['plans', 'recharge', 'recharge', 'plans', 'recharge'].map(section => pricing + '#' + section));
+  assert.deepEqual(checkoutCalls, []);
+  assert.deepEqual(persisted, []);
+  assert.equal(await page.getByRole('dialog').count(), 0);
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
-  console.log('PASS checkout capability, double submit, quote, QR, restore, expiry, paid, unknown retry, custom amount, account isolation and responsive layouts');
-} finally { await browser.close(); await server.close(); }
+  console.log('PASS: browser handoff, focus and visibility refresh, 5s cooldown, busy skip, 15min expiry, account isolation, and no desktop checkout IPC.');
+} finally {
+  await browser?.close();
+  await server.close();
+}

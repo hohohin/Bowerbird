@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "vite";
 import { chromium } from "../../html-renderer/node_modules/playwright/index.mjs";
 
-// Mount the real generation panel and expose a checkout hook for direct calls.
+// Mount the real generation panel for the isolated fixture.
 const harness = "/ux-p1-harness.js";
 const server = await createServer({
   plugins: [{
@@ -14,19 +14,12 @@ const server = await createServer({
         import { createElement } from "react";
         import { createRoot } from "react-dom/client";
         import { GenerationPanel } from "/src/components/GenerationPanel.tsx";
-        import { useCheckout } from "/src/components/useCheckout.ts";
-
-        function CheckoutProbe() {
-          window.checkoutProbe = useCheckout("user-a");
-          return null;
-        }
-
-        export function mount(panel) {
+        export function mount() {
           const host = document.createElement("div");
           host.id = "ux-p1-harness";
           host.style.cssText = "position: fixed; inset: 0; z-index: 1000;";
           document.body.append(host);
-          createRoot(host).render(createElement(panel === "generation" ? GenerationPanel : CheckoutProbe));
+          createRoot(host).render(createElement(GenerationPanel));
         }
       `;
     },
@@ -47,70 +40,6 @@ try {
     window.notices = [];
     window.addEventListener("bowerbird://notify", event => window.notices.push(event.detail));
   });
-
-  await page.goto(`${origin}/scripts/fixtures/checkout/preview.html`);
-  await page.waitForFunction(() => typeof window.remount === "function");
-  await page.evaluate(() => { window.enabled = true; window.remount(); });
-  const plan = page.getByRole("region", { name: "Plan", exact: true });
-  const topup = page.getByRole("region", { name: "Bcoin 充值", exact: true });
-  const dialog = page.getByRole("dialog", { name: "微信支付" });
-  const qr = dialog.getByRole("img", { name: "微信付款二维码" });
-  const closeOrder = () => dialog.getByRole("button", { name: "关闭", exact: true }).last().click();
-  const viewPending = page.getByRole("button", { name: "查看待支付订单", exact: true });
-  const createCalls = () => page.evaluate(() => window.calls.filter(call => call.command === "cloud_create_checkout").map(call => call.args.request));
-
-  await plan.getByRole("button", { name: "微信支付 ¥39", exact: true }).click();
-  await qr.waitFor();
-  await closeOrder();
-  assert.equal(await plan.getByRole("button", { name: "继续处理原单" }).isEnabled(), true);
-  await plan.getByRole("radio", { name: "Pro 年付 ¥359" }).check();
-  assert.equal(await plan.getByRole("button", { name: "微信支付 ¥359" }).isDisabled(), true);
-  assert.equal(await topup.getByRole("button", { name: "微信充值 ¥20" }).isDisabled(), true);
-  await viewPending.click();
-  await qr.waitFor();
-  assert.match(await dialog.innerText(), /¥39\.00/);
-  assert.equal((await createCalls()).length, 1);
-  await page.evaluate(() => { Object.values(window.orders)[0].status = "closed"; });
-  await dialog.getByRole("button", { name: "查询支付结果" }).click();
-  await dialog.getByText("订单已关闭", { exact: true }).waitFor();
-  await closeOrder();
-  assert.equal(await plan.getByRole("button", { name: "微信支付 ¥359" }).isEnabled(), true);
-
-  const amount = topup.getByLabel("自定义充值金额（元）", { exact: true });
-  await topup.getByRole("radio", { name: "自定义充值金额", exact: true }).check();
-  await amount.fill("25");
-  await page.evaluate(() => { window.mode = "lost"; });
-  await topup.getByRole("button", { name: "微信充值 ¥25", exact: true }).click();
-  await dialog.getByRole("button", { name: "重试原请求" }).waitFor();
-  await closeOrder();
-  const lostRequest = (await createCalls()).at(-1);
-  await amount.fill("26");
-  assert.equal(await topup.getByRole("button", { name: "微信充值 ¥26", exact: true }).isDisabled(), true);
-  await amount.fill("25");
-  await page.evaluate(() => { window.mode = "success"; });
-  await topup.getByRole("button", { name: "继续处理原单" }).click();
-  await qr.waitFor();
-  assert.deepEqual((await createCalls()).at(-1), lostRequest, "retry the original amount and idempotency key");
-  await closeOrder();
-
-  // Recover a custom order from the server on a device with no saved checkout intent.
-  await page.evaluate(() => { localStorage.removeItem("bowerbird.checkout.user-a"); window.remount(); });
-  await amount.waitFor({ state: "hidden" });
-  await viewPending.waitFor();
-  await topup.getByRole("radio", { name: "自定义充值金额", exact: true }).check();
-  await amount.fill("25");
-  assert.equal(await topup.getByRole("button", { name: "继续处理原单" }).isEnabled(), true);
-  await amount.fill("26");
-  assert.equal(await topup.getByRole("button", { name: "微信充值 ¥26", exact: true }).isDisabled(), true);
-  await page.evaluate(async path => (await import(path)).mount("checkout"), harness);
-  await page.waitForFunction(() => window.checkoutProbe?.matchesPending("bcoin_custom", 25) && !window.checkoutProbe.restoring);
-  const beforeMismatch = await page.evaluate(() => window.calls.length);
-  await page.evaluate(() => window.checkoutProbe.begin("bcoin_custom", 26));
-  await page.waitForFunction(() => window.checkoutProbe?.error.includes("已有待支付订单"));
-  await page.evaluate(() => window.checkoutProbe.begin("pro_yearly"));
-  assert.equal(await page.evaluate(() => window.checkoutProbe.open), false, "the hook must reject a different purchase without reopening the QR");
-  assert.equal(await page.evaluate(() => window.calls.length), beforeMismatch, "mismatched begin must neither create nor query a checkout");
-  console.log("PASS: pending plan and custom top-up lock, original-order recovery and idempotent retry");
 
   await page.goto(`${origin}/scripts/fixtures/creation-image-review/preview.html`);
   const detail = page.getByRole("region", { name: "图片详情", exact: true });
@@ -179,7 +108,7 @@ try {
       startGeneration: withChangedEntitlement(startGeneration),
       sendGenRevise: withChangedEntitlement(sendGenRevise),
     });
-    (await import(path)).mount("generation");
+    (await import(path)).mount();
   }, harness);
 
   const panel = page.locator("#ux-p1-harness");

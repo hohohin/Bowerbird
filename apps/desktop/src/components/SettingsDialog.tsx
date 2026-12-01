@@ -2,7 +2,7 @@ import { projectCanvasCallbacks } from "../lib/projectCanvasCallbacks";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { open } from "@tauri-apps/plugin-shell";
-import { ChevronDown, Moon, RefreshCw, Sun } from "lucide-react";
+import { Moon, RefreshCw, Sun } from "lucide-react";
 import { useStore } from "../store";
 import type { SettingsRequest, SettingsSection, UnderstandProviderPref } from "../lib/types";
 import { api } from "../lib/api";
@@ -22,6 +22,7 @@ import { accountEntitlement, canUseByo, understandEngineUsable } from "../lib/en
 import { displayCreditBalances } from "../lib/creditHistory";
 import { DshSubscriptionCard } from "./DshSubscriptionCard";
 import { userErrorMessage } from "../lib/userError";
+import { useWebBillingLink } from "../lib/webBillingReturn";
 
 import { AccountLogoutConfirmation } from "./AccountLogoutConfirmation";
 import { SettingsToggle as Toggle } from "./SettingsToggle";
@@ -122,6 +123,7 @@ export function SettingsDialog({ onClose, initialSection = "system", initialSubs
   const cloudBusy = useStore((s) => s.cloudBusy);
   const syncCloudEntitlement = useStore((s) => s.syncCloudEntitlement);
   const cloudError = useStore(s => s.cloudError);
+  const { openBilling, feedback: overviewBillingFeedback } = useWebBillingLink();
   const defaultUnderstandProvider = useStore((s) => s.defaultUnderstandProvider);
 
   const [selectedSection, setSection] = useState<SettingsSection>(initialSection);
@@ -477,28 +479,35 @@ export function SettingsDialog({ onClose, initialSection = "system", initialSubs
                   {current?.tier !== "free" && current?.membership_ends_at && <p className="account-billing-note">
                     有效期至 <time dateTime={current.membership_ends_at}>{new Date(current.membership_ends_at).toLocaleString("zh-CN", { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time>
                   </p>}
-                  {current?.policy.can_use_byo && <button type="button" className="app-modal-button" onClick={() => selectSection("models")}>
-                    管理自有订阅
-                  </button>}
+                  <div className="account-billing-actions">
+                    {(current?.tier === "free" || current?.tier === "pro") && <button type="button" className="app-modal-button is-primary" onClick={() => void openBilling("plans")}>
+                      {current.tier === "free" ? "升级 Pro ↗" : "续费 Pro ↗"}
+                    </button>}
+                    {current?.policy.can_use_byo && <button type="button" className="app-modal-button" onClick={() => selectSection("models")}>
+                      管理自有订阅
+                    </button>}
+                  </div>
                 </div>
                 <div>
                   <h3>可用余额</h3>
                   <strong>{displayCreditBalances(current)?.total.toLocaleString("zh-CN") ?? "—"} <small>Bcoin</small></strong>
-                  <button type="button" className="app-modal-button" onClick={() => selectSection("credits")}>查看积分明细</button>
+                  <div className="account-billing-actions">
+                    <button type="button" className="app-modal-button is-primary" onClick={() => void openBilling("recharge")}>充值 Bcoin ↗</button>
+                    <button type="button" className="app-modal-button" onClick={() => selectSection("credits")}>查看积分明细</button>
+                  </div>
                 </div>
+                {overviewBillingFeedback && <p role={overviewBillingFeedback.role} className="account-billing-feedback">{overviewBillingFeedback.message}</p>}
               </section>}
+              <AccountBilling key={`billing-${loggedIn ? cloudAuth?.user_id : "guest"}`} loggedIn={loggedIn}
+                entitlement={loggedIn && cloudEntitlement?.user_id === cloudAuth?.user_id ? cloudEntitlement : null} />
               {loggedIn && cloudAuth?.user_id && <ProTrial key={`trial-${cloudAuth.user_id}`} userId={cloudAuth.user_id} available={current?.tier === "free" && current.trial_available !== false} />}
               {loggedIn && <RedeemCodeCard key={cloudAuth?.user_id} />}
-              <details className="settings-card account-plan-disclosure p-3">
-                <summary className="cursor-pointer text-ink">查看会员方案与充值<ChevronDown size={16} aria-hidden="true" /></summary>
-                <AccountBilling key={cloudAuth?.user_id ?? "guest"} loggedIn={loggedIn} entitlement={current} />
-              </details>
               {cloudError && <p className="text-xs text-red-300" role="alert">{accountErrorMessage(cloudError)}</p>}
               {loggedIn && <button type="button" onClick={() => setLogoutUserId(cloudAuth?.user_id ?? null)} disabled={cloudBusy || !cloudAuth?.user_id} className="app-modal-button is-danger">登出账号</button>}
             </>
           )}
           {section === "credits" && loggedIn && <div className="settings-card p-3">
-            <CreditDetails entitlement={current} />
+            <CreditDetails key={cloudAuth?.user_id} entitlement={current} />
             {!current && <button type="button" className="app-modal-button mt-2" disabled={cloudBusy} onClick={() => void syncCloudEntitlement()}>
               <RefreshCw size={13} aria-hidden="true" className="mr-1 inline-block align-middle" />{cloudBusy ? "同步中…" : "刷新权益"}
             </button>}

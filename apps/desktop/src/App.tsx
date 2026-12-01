@@ -56,6 +56,7 @@ import { importDroppedMedia, prepareMediaImport, readClipboardMediaPaths } from 
 import { clipboardEditing, clipboardMediaFiles, isClipboardImage } from "./lib/clipboardMedia";
 import { notify, notifyError, notifySuccess } from "./lib/notify";
 import { userErrorMessage } from "./lib/userError";
+import { useWebBillingReturnSync } from "./lib/webBillingReturn";
 import {
   creativeLaunchAssetIds,
   creativeLaunchTargetsProject,
@@ -100,6 +101,7 @@ function LibraryLoadingState() {
 }
 
 function App() {
+  useWebBillingReturnSync();
   useEffect(startChatCapabilityChecks, []);
   const [initializing, setInitializing] = useState(true);
   const localFilesOpen = useLocalFileMode(s => s.open);

@@ -14,6 +14,7 @@ const w = window as any;
 w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
 w.store = useStore;
 w.calls = [];
+w.openedUrls = [];
 w.mode = "success";
 const policy = { can_use_byo: false, can_use_cloud: true, max_parallel_jobs: 1, understand_daily_limit: 10,
   can_use_priority_queue: false, can_hd_export: false, can_use_agent_runs: false,
@@ -35,6 +36,11 @@ w.__TAURI_INTERNALS__ = {
     w.calls.push({ command, args });
     if (command === "plugin:event|listen") return args.handler;
     if (command === "plugin:event|unlisten") return;
+    if (command === "plugin:shell|open") {
+      if (w.shellError) throw w.shellError;
+      w.openedUrls.push(args.path);
+      return;
+    }
     if (command === "plugin:app|version") return "26.9.14";
     if (command === "screenshot_shortcut_status") return { error: w.shortcutError ?? null };
     if (command === "screenshot_record_shortcut") return;

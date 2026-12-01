@@ -66,11 +66,17 @@ try {
   await page.getByRole('switch', { name: '截图自动保存到素材库' }).click();
   await page.waitForFunction(() => window.settings.screenshot_auto_save === false);
   await page.getByRole('button', { name: '账号管理', exact: true }).click();
-  await page.getByText('查看会员方案与充值', {exact:true}).click();
-  await page.getByRole('region', { name: 'Plan', exact: true }).waitFor();
-  await page.getByRole('region', { name: 'Bcoin 充值', exact: true }).waitFor();
+  const comparison = page.getByRole('region', { name: '会员方案与对比', exact: true });
+  await comparison.getByRole('button', { name: '前往官网升级 Pro ↗', exact: true }).waitFor();
+  await comparison.getByRole('button', { name: '前往官网充值 Bcoin ↗', exact: true }).waitFor();
   await page.getByRole('button', {name:'查看积分明细'}).click();
   const panel = page.getByRole('region', { name: '积分明细', exact: true });
+  const recharge = panel.getByRole('button', { name: '充值 Bcoin ↗', exact: true });
+  await recharge.focus();
+  await page.keyboard.press('Enter');
+  await panel.getByRole('status').filter({ hasText: '已在浏览器打开' }).waitFor();
+  assert.equal(await focused(recharge), true);
+  assert.deepEqual(await page.evaluate(() => window.openedUrls), ['https://bowerbird.cn/pricing/?from=desktop#recharge']);
   await page.getByText('暂无积分收支', { exact: true }).waitFor();
   await panel.getByText('赠送积分', { exact: true }).waitFor();
   await panel.getByText('充值积分', { exact: true }).waitFor();
@@ -150,7 +156,7 @@ try {
   await dialog.getByRole('button', { name: '管理自有订阅', exact: true }).click();
   await dialog.getByRole('region', { name: 'DeepSeek 账号授权' }).waitFor();
   await dialog.getByRole('button', { name: '积分明细', exact: true }).click();
-  await assertTabWrap(closeSettings, dialog.getByRole('button', { name: '关于我们', exact: true }));
+  await assertTabWrap(closeSettings, dialog.getByRole('region', { name: '积分明细' }).getByRole('button', { name: '充值 Bcoin ↗', exact: true }));
   await dialog.getByRole('button', { name: '账号管理', exact: true }).click();
   await page.evaluate(async () => {
     window.store.setState({ cloudEntitlement: { ...window.pro, offline_state: 'expired' } });
@@ -229,7 +235,8 @@ try {
   await dialog.getByRole('button', { name: '登出账号', exact: true }).click();
   await confirm.getByRole('button', { name: '确认登出' }).click();
   await dialog.getByText('未登录', { exact: true }).first().waitFor();
-  await assertTabWrap(closeSettings, dialog.locator('summary'));
+  await dialog.getByRole('button', { name: '登录 Bowerbird 账号', exact: true }).waitFor();
+  await assertTabWrap(closeSettings, dialog.getByRole('region', { name: '会员方案与对比' }).getByRole('button', { name: '前往官网充值 Bcoin ↗', exact: true }));
   await dialog.getByRole('button', { name: '关闭', exact: true }).click();
 
   await page.getByRole('button', { name: '截图工具' }).click();

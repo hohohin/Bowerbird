@@ -4,3 +4,8 @@ export const DEFAULT_AUTO_ANALYZE_PROMPT =
 
 /** 官网首页（设置「关于我们」入口）。 */
 export const WEBSITE_URL = "https://bowerbird.cn";
+export const PRICING_URL = `${WEBSITE_URL}/pricing/`;
+
+export function pricingUrl(section?: "plans" | "recharge"): string {
+  return `${PRICING_URL}?from=desktop${section ? `#${section}` : ""}`;
+}

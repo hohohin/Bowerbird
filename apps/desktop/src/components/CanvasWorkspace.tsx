@@ -35,6 +35,8 @@ import { CANVAS_ARTBOARD_FROM_IMAGE, artboardComposition, containArtboardImage, 
 import { CanvasToolbox } from "./CanvasToolbox";
 import { CanvasToolGroup, CanvasToolGroups, useCanvasToolMemory, type CanvasToolActivation, type CanvasToolGroupId } from "./CanvasToolGroup";
 import { ModalShell } from "./ModalShell";
+import { accountEntitlement } from "../lib/entitlement";
+import { useWebBillingLink } from "../lib/webBillingReturn";
 import { WORKFLOW_CARD_PRESENTATION } from "./WorkflowLayerPresentation";
 import { canUseComfyVideo } from "../lib/comfyVideo";
 import { VideoReplicationDialog } from "./VideoReplicationDialog";
@@ -285,6 +287,29 @@ type HoverIntent =
   | { kind: "internal"; key: string; movingId: string; targetId: string }
   | { kind: "external"; key: string; targetId: string; assets: CanvasAssetSnapshot[] }
   | { kind: "cell"; key: string; targetId: string; cellId: string; rect: CanvasRect; source: WorkflowInput; movingId?: string };
+
+function CanvasToolUpgradeDialog({ onClose }: { onClose: () => void }) {
+  const trialAvailable = useStore(({ cloudAuth, cloudEntitlement }) => {
+    const entitlement = accountEntitlement(cloudEntitlement, cloudAuth?.logged_in ? cloudAuth.user_id : null);
+    return entitlement?.tier === "free" && entitlement.trial_available !== false;
+  });
+  const { openBilling, feedback } = useWebBillingLink();
+
+  return <ModalShell title="解锁 Pro" onClose={onClose}
+    footer={<div className="flex flex-wrap justify-end gap-2">
+      <button type="button" className="app-modal-button" onClick={onClose}>暂不升级</button>
+      <button type="button" className={trialAvailable ? "app-modal-button is-primary" : "app-modal-button"} data-modal-autofocus={trialAvailable || undefined} onClick={() => {
+        onClose();
+        useStore.setState({ settingsRequest: { section: "account" } });
+      }}>{trialAvailable ? "查看 7 天 Pro 试用" : "查看账号权益"}</button>
+      <button type="button" className={trialAvailable ? "app-modal-button" : "app-modal-button is-primary"} data-modal-autofocus={!trialAvailable || undefined} onClick={async () => {
+        if (await openBilling("plans")) onClose();
+      }}>前往官网升级 Pro ↗</button>
+    </div>}>
+    <p>已有结果仍可查看和导出</p>
+    {feedback?.role === "alert" && <p role="alert" className="account-billing-feedback mt-2">{feedback.message}</p>}
+  </ModalShell>;
+}
 
 export function CanvasWorkspace({
   projectId,
@@ -6556,14 +6581,7 @@ export function CanvasWorkspace({
           </ProjectInspectorShell>
         )}
         {transfer.dialogs}
-        {toolUpgradeOpen && <ModalShell title="解锁 Pro" onClose={() => setToolUpgradeOpen(false)}
-          footer={<>
-            <button type="button" className="app-modal-button" onClick={() => setToolUpgradeOpen(false)}>暂不升级</button>
-            <button type="button" className="app-modal-button is-primary" data-modal-autofocus onClick={() => {
-              setToolUpgradeOpen(false);
-              useStore.setState({ settingsRequest: { section: "account" } });
-            }}>查看 7 天 Pro 试用</button>
-          </>}>已有结果仍可查看和导出</ModalShell>}
+        {toolUpgradeOpen && <CanvasToolUpgradeDialog onClose={() => setToolUpgradeOpen(false)} />}
         {promptMenu && <CanvasContextMenu key={`${promptMenu.x}:${promptMenu.y}`} menu={promptMenu} transfer={transfer}
           onClose={() => setPromptMenu(current => current === promptMenu ? null : current)}
           onSelect={action => selectCanvasMenuAction(action, promptMenu)} onAddImages={addCanvasImagesToBoard}
