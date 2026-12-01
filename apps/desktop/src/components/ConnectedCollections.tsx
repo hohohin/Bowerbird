@@ -35,8 +35,7 @@ import { ThumbnailSizeSlider } from "./ThumbnailSizeSlider";
 import { ContextMenu } from "./ContextMenu";
 import { ModalShell } from "./ModalShell";
 import { LibraryVideoPreview } from "./LibraryVideoPreview";
-import { VideoTranscriptBatchButton } from "./VideoTranscriptBatch";
-import { VideoAnalysisBatchButton } from "./VideoAnalysisBatch";
+import { VideoBatchButtons, useVideoBatchDialogs } from "./VideoAnalysisBatch";
 import { videoSourceKey } from "../lib/videoSourceKey";
 import { isVideoAsset } from "../lib/videoGeneration";
 import { isAudioAsset } from "../lib/audioMedia";
@@ -128,6 +127,11 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
     collection: { id: item.id, name: item.name, rootId: item.root_id, available: canDropInFolder(item) },
   })), [galleryRows, canDropInFolder, searching]);
   const current = folders.find(folder => folder.id === active);
+  const { openVideoBatch, openSelectedVideoBatch, videoBatchDialog } = useVideoBatchDialogs(showGallery);
+  const showVideoBatch = !onPickImages && (media === "all" || media === "videos");
+  const batchFolder = selectedFolderId === null
+    ? current && canDropInFolder(current) ? current : rows.find(({ item }) => canDropInFolder(item))?.item
+    : selectedFolder && canDropInFolder(selectedFolder) ? selectedFolder : undefined;
   const connectionRoot = current && foldersById.get(current.root_id);
   const scanningFolder = current && folders.find(folder => folder.root_id === current.root_id && folder.scanning);
   const reading = !!current && !error && !current.error
@@ -465,16 +469,21 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
           const entries = await resolve([...selected]);
           if (canShowOverlay() && filterRef.current === key) setTagSelection({ ids: assetsOf(entries).map(asset => asset.id), trigger });
         })}
+        onVideoBatch={showVideoBatch ? kind => void run(async () => {
+          const version = selectionVersion.current;
+          const isCurrent = () => canShowOverlay() && filterRef.current === filterKey && selectionVersion.current === version;
+          const entries = await folderConnections.resolveIndexed([...selected], isCurrent);
+          if (isCurrent()) openSelectedVideoBatch(kind, assetsOf(entries), projectId);
+        }) : undefined}
         onAdd={media !== "audios" ? () => void run(async () => { const key = filterRef.current; const entries = await resolve([...selected]); if (!canShowOverlay() || filterRef.current !== key) return; await addMaterialAssets(assetsOf(entries), projectId, onNavigate ?? onClose, onCreateProject); finishSelection(); notifySuccess(projectId ? "已添加到画板" : "已添加到新项目素材库"); }) : undefined}/>
       : catalogPreview ? catalogPreview.heading(selectedFolder?.name ?? "全部文件夹素材", sections.reduce((count, section) => count + section.count, 0))
       : <div className="video-collection-controls"><LibraryCatalogControls fixedMedia={!!onPickImages} filter={filter} onColorChange={setColor} onColorsPrepared={colorsPrepared} onSearchStart={() => {
       if (galleryReady) searchReturn.current = scroll.current?.scrollTop;
     }} onStartSelection={() => { setMultiple(true); requestAnimationFrame(() => root.current?.querySelector<HTMLButtonElement>(".catalog-selection button")?.focus()); }}>
       <button className="library-filter-trigger" aria-label="刷新文件夹" title="刷新同步" onClick={refresh}><RefreshCw size={14} className={folders.some(folder => folder.scanning) ? "connected-refreshing" : undefined}/></button>{toolbarActions}
-      {media === "videos" && current?.available && <>
-        <VideoTranscriptBatchButton scope={{ projectId: scope, folderId: current.id, label: `文件夹内视频 · ${current.name}` }}/>
-        <VideoAnalysisBatchButton scope={{ projectId: scope, folderId: current.id, label: `文件夹内视频 · ${current.name}` }}/>
-      </>}
+      {showVideoBatch && batchFolder && <VideoBatchButtons onSelect={kind => openVideoBatch(kind, {
+        projectId: scope, folderId: batchFolder.id, label: `文件夹内视频 · ${batchFolder.name}`,
+      })}/>}
     </LibraryCatalogControls></div>}</div>
     <div className="catalog-body">
       <div ref={pinch} className="catalog-gallery">
@@ -557,6 +566,7 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
     {moveEntries && <CollectionMoveDialog selection={moveEntries} onClose={() => setMoveEntries(null)} onSaved={finishSelection}/>}
     {operation && <ConnectionOperation key={operation.kind} operation={operation} folders={folders} onClose={() => setOperation(null)} onSaved={operationSaved}/ >}
     {preview && <LibraryVideoPreview {...preview} projectId={projectId} onClose={() => setPreview(null)}/>}
+    {videoBatchDialog}
   </section>;
 }
 

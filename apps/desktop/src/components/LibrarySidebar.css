@@ -56,6 +56,10 @@
 .library-pane-content .library-catalog-content > .categorized-library > .file-view-heading { padding-right:42px; }
 .library-pane-content[data-split] .library-catalog-content > .categorized-library > .file-view-heading { padding-right:50px; }
 .library-catalog-content .file-view-heading > .catalog-selection { position:static; flex-wrap:nowrap; justify-content:safe flex-end; width:max-content; max-width:100%; margin:0; padding:0; overflow:auto; scrollbar-width:thin; border:0; border-radius:0; box-shadow:none; background:transparent; white-space:nowrap; }
+.library-tactical .library-video-batch-button { display:inline-flex; flex:none; align-items:center; gap:5px; min-height:var(--library-floating-height, 28px); padding:0 8px; border-radius:0; color:var(--bb-ink); font-size:12px; white-space:nowrap; }
+.library-tactical .library-video-batch-button > span { padding:0; }
+.library-tactical .library-video-batch-button:not(:disabled):is(:hover, :focus-visible) { color:var(--bb-blue); }
+.library-tactical .library-video-batch-button:focus-visible { outline:1px solid var(--bb-blue); outline-offset:-1px; }
 .library-keyword-search { position:relative; }
 /* Position against the heading so the panel fits even when the trigger moves into a compact row. */
 .file-view-heading:has(.library-keyword-search-panel) { contain:layout; }

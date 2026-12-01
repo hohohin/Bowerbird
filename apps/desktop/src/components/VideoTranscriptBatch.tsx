@@ -122,29 +122,24 @@ async function runBatch(plan: BatchPlan, label: string, price: number) {
   updateBatch({ running: false, message });
 }
 
-export function VideoTranscriptBatchButton({ scope }: { scope: VideoBatchScope }) {
-  const { projectId, label, folderId } = scope;
-  const [open, setOpen] = useState(false);
-  const task = useBatch(state => state.task);
-  const owner = useStore(state => state.cloudAuth?.cloud_available && state.cloudAuth.logged_in ? state.cloudAuth.user_id : null);
-  const canStartNew = useVideoTranscriptPrice(owner).credits !== null;
-  if (!open && !task && !canStartNew) return null;
-  return <>
-    <button type="button" className="library-filter-trigger" title="批量转录视频" aria-label="批量转录视频" onClick={() => setOpen(true)}>
-      <Captions size={14} aria-hidden="true"/>
-    </button>
-    {open && <VideoTranscriptBatch key={`${projectId ?? ""}:${folderId ?? ""}`} scope={{ projectId, label, folderId }} task={task} canStartNew={canStartNew} onClose={() => setOpen(false)}/>}
-  </>;
+export function VideoTranscriptBatchButton({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
+  return <button type="button" className="library-video-batch-button" title="批量转录视频" aria-label="批量转录视频"
+    aria-haspopup="dialog" disabled={disabled} onClick={onClick}>
+    <Captions size={14} aria-hidden="true"/><span>批量转录</span>
+  </button>;
 }
 
-function VideoTranscriptBatch({ scope, task, canStartNew, onClose }: { scope: VideoBatchScope; task: Batch | null; canStartNew: boolean; onClose: () => void }) {
-  const { projectId, folderId, label } = scope;
+export function VideoTranscriptBatchDialog({ scope, onClose }: { scope: VideoBatchScope; onClose: () => void }) {
+  const { projectId, folderId, label, assetIds } = scope;
   const [descendants, setDescendants] = useState(false);
   const [plan, setPlan] = useState<BatchPlan | null>(null);
   const [progress, setProgress] = useState<{ checked: number; total: number } | null>(null);
   const [error, setError] = useState("");
   const auth = useStore(state => state.cloudAuth);
   const owner = auth?.logged_in ? auth.user_id ?? null : null;
+  const task = useBatch(state => owner || state.task?.running ? state.task : null);
+  const availability = useVideoTranscriptPrice(task?.running ? null : owner);
+  const canStartNew = !!auth?.cloud_available && availability.credits !== null;
   const currentPlan = owner && plan?.owner === owner ? plan : null;
   const price = useVideoTranscriptPrice(canStartNew && !task && currentPlan?.videos.length ? owner : null);
 
@@ -155,7 +150,7 @@ function VideoTranscriptBatch({ scope, task, canStartNew, onClose }: { scope: Vi
     setProgress(null);
     setError("");
     void (async () => {
-      const ids = await videoBatchScopeIds({ projectId, folderId, label }, descendants, () => current);
+      const ids = await videoBatchScopeIds({ projectId, folderId, label, assetIds }, descendants, () => current);
       if (!current) return;
       setProgress({ checked: 0, total: ids.length });
       const next = await prepareBatch(ids, owner, () => current, checked => setProgress({ checked, total: ids.length }));
@@ -164,18 +159,23 @@ function VideoTranscriptBatch({ scope, task, canStartNew, onClose }: { scope: Vi
       if (current) setError(userErrorMessage(reason, "无法读取当前范围的视频，请关闭后重试。"));
     });
     return () => { current = false; };
-  }, [projectId, folderId, label, descendants, task, owner, canStartNew]);
+  }, [projectId, folderId, label, assetIds, descendants, task, owner, canStartNew]);
 
   const canStart = Boolean(canStartNew && currentPlan?.videos.length && price.credits !== null);
   const start = () => {
     if (!canStart || !currentPlan || price.credits === null) return;
     void runBatch(currentPlan, label, price.credits);
   };
+  const serviceStatus = (status: ReturnType<typeof useVideoTranscriptPrice>) => <>
+    <p role="status">{status.loading ? "正在读取转录价格…" : status.reason === "pilot_exhausted"
+      ? "本次试转录名额已使用。" : status.connectionError ? "暂时无法连接转录服务。" : "视频转录服务暂不可用。"}</p>
+    {!status.loading && <button type="button" className="app-button-secondary" onClick={status.refresh}>刷新服务状态</button>}
+  </>;
 
   return <ModalShell title="批量转录视频" onClose={onClose} footer={task
     ? task.running
       ? <button type="button" className="app-button-secondary" disabled={task.stopping} onClick={() => updateBatch({ stopping: true })}>{task.stopping ? "等待当前视频结束" : "停止剩余视频"}</button>
-      : canStartNew && <button type="button" className="app-button-secondary" onClick={() => { price.refresh(); useBatch.setState({ task: null }); }}>选择新的范围</button>
+      : owner && <button type="button" className="app-button-secondary" onClick={() => { availability.refresh(); useBatch.setState({ task: null }); }}>选择新的范围</button>
     : <button type="button" className="app-button-primary" disabled={!canStart} onClick={start}>开始转录</button>}>
     {task ? <div className="grid gap-3" role="status">
       <p>{task.label} · {task.done} / {task.total}</p>
@@ -185,20 +185,16 @@ function VideoTranscriptBatch({ scope, task, canStartNew, onClose }: { scope: Vi
       {task.message && <p>{task.message}</p>}
     </div> : <div className="grid gap-3">
       <p>{label}</p>
-      {folderId && <label className="flex items-center gap-2"><input type="checkbox" checked={descendants} onChange={event => { setPlan(null); setProgress(null); setDescendants(event.target.checked); }}/> 包含子文件夹</label>}
-      {error && <p role="alert">{error}</p>}
-      {!owner ? <p>请先登录 Bowerbird 账号。</p> : !canStartNew ? <p role="status">视频转录服务暂不可用。</p> : !error && (currentPlan
+      {folderId && assetIds === undefined && <label className="flex items-center gap-2"><input type="checkbox" checked={descendants} onChange={event => { setPlan(null); setProgress(null); setDescendants(event.target.checked); }}/> 包含子文件夹</label>}
+      {!owner ? <p>请先登录 Bowerbird 账号。</p> : !canStartNew ? serviceStatus(availability) : error ? <p role="alert">{error}</p> : currentPlan
         ? <>
           <p>本次可处理 {currentPlan.videos.length} 个视频，跳过 {currentPlan.total - currentPlan.videos.length} 个。</p>
           {Array.from(currentPlan.exclusions, ([reason, count]) => <p key={reason}>{reason}（{count} 个视频）</p>)}
-          {!!currentPlan.videos.length && (price.credits === null ? <>
-              <p role="status">{price.loading ? "正在读取转录价格…" : "视频转录服务暂不可用。"}</p>
-              {!price.loading && <button type="button" className="app-button-secondary" onClick={price.refresh}>刷新服务状态</button>}
-            </> : <>
+          {!!currentPlan.videos.length && (price.credits === null ? serviceStatus(price) : <>
               <p>单条 <BcoinAmount amount={price.credits}/>，本次 {currentPlan.videos.length} 条音轨，合计 <BcoinAmount amount={price.credits * currentPlan.videos.length}/>。</p>
             </>)}
         </>
-        : <p role="status">{progress ? `正在核对音轨和费用（${progress.checked} / ${progress.total}）…` : "正在统计视频…"}</p>)}
+        : <p role="status">{progress ? `正在核对音轨和费用（${progress.checked} / ${progress.total}）…` : "正在统计视频…"}</p>}
     </div>}
   </ModalShell>;
 }

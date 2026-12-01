@@ -1,13 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { ScanLine } from "lucide-react";
 import { create } from "zustand";
 import { getVideoAnalysisCapabilities, getVideoAnalysisProgress, quoteVideoAnalysis, startVideoAnalysis, formatVideoAnalysisDuration, hasVideoAnalysisPrice, type PricedVideoAnalysisQuote } from "../lib/videoAnalysis";
-import { videoBatchScopeIds, type VideoBatchScope } from "../lib/videoBatchScope";
+import { selectedVideoBatchScope, videoBatchScopeIds, type VideoBatchScope } from "../lib/videoBatchScope";
 import { isPendingOriginal } from "../lib/pendingOriginalDeletion";
+import { notify } from "../lib/notify";
+import type { Asset } from "../lib/types";
 import { userErrorMessage } from "../lib/userError";
 import { useStore } from "../store";
 import { BcoinAmount } from "./BcoinAmount";
 import { ModalShell } from "./ModalShell";
+import { VideoTranscriptBatchButton, VideoTranscriptBatchDialog } from "./VideoTranscriptBatch";
+import "./LibrarySidebar.css";
 
 type Plan = {
   owner: string;
@@ -61,28 +65,61 @@ async function runBatch(plan: Plan, label: string) {
   }
 }
 
-export function VideoAnalysisBatchButton({ scope }: { scope: VideoBatchScope }) {
-  const [open, setOpen] = useState(false);
-  const owner = useStore(state => state.cloudAuth?.logged_in && state.cloudAuth.cloud_available ? state.cloudAuth.user_id : null);
-  const task = useBatch(state => state.task?.owner === owner ? state.task : undefined);
-  if (!owner) return null;
+export function VideoAnalysisBatchButton({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
+  return <button type="button" className="library-video-batch-button" title="批量画面分析" aria-label="批量画面分析"
+    aria-haspopup="dialog" disabled={disabled} onClick={onClick}>
+    <ScanLine size={14} aria-hidden="true"/><span>批量分析</span>
+  </button>;
+}
+
+export type VideoBatchKind = "transcript" | "analysis";
+
+export function VideoBatchButtons({ onSelect, disabled }: { onSelect: (kind: VideoBatchKind) => void; disabled?: boolean }) {
   return <>
-    <button type="button" className="library-filter-trigger" title="批量画面分析" aria-label="批量画面分析" onClick={() => setOpen(true)}>
-      <ScanLine size={14} aria-hidden="true"/>
-    </button>
-    {open && <VideoAnalysisBatchDialog key={JSON.stringify([owner, scope.folderId, scope.projectId])} owner={owner} scope={scope}
-      task={task} onClose={() => setOpen(false)}/>}
+    <VideoTranscriptBatchButton onClick={() => onSelect("transcript")} disabled={disabled}/>
+    <VideoAnalysisBatchButton onClick={() => onSelect("analysis")} disabled={disabled}/>
   </>;
 }
 
-function VideoAnalysisBatchDialog({ owner, scope, task, onClose }: { owner: string; scope: VideoBatchScope; task?: Task; onClose: () => void }) {
-  const { projectId, label, folderId } = scope;
+const useBatchDialog = create<{ request: { host: string; kind: VideoBatchKind; scope: VideoBatchScope } | null }>(() => ({ request: null }));
+
+export function useVideoBatchDialogs(enabled = true) {
+  const host = useId();
+  const request = useBatchDialog(state => enabled && state.request?.host === host ? state.request : null);
+  useEffect(() => () => {
+    if (useBatchDialog.getState().request?.host === host) useBatchDialog.setState({ request: null });
+  }, [host, enabled]);
+  const close = () => {
+    if (useBatchDialog.getState().request === request) useBatchDialog.setState({ request: null });
+  };
+  const openVideoBatch = (kind: VideoBatchKind, scope: VideoBatchScope) => {
+    if (enabled && !useBatchDialog.getState().request) useBatchDialog.setState({ request: { host, kind, scope } });
+  };
+  return {
+    openVideoBatch,
+    openSelectedVideoBatch: (kind: VideoBatchKind, assets: readonly (Asset | undefined)[], projectId: string | null) => {
+      const scope = selectedVideoBatchScope(assets, projectId);
+      if (scope) openVideoBatch(kind, scope);
+      else notify("所选素材中没有视频。");
+    },
+    videoBatchDialog: request && (request.kind === "transcript"
+      ? <VideoTranscriptBatchDialog scope={request.scope} onClose={close}/>
+      : <VideoAnalysisBatchDialog scope={request.scope} onClose={close}/>),
+  };
+}
+
+export function VideoAnalysisBatchDialog({ scope, onClose }: { scope: VideoBatchScope; onClose: () => void }) {
+  const { projectId, label, folderId, assetIds } = scope;
+  const auth = useStore(state => state.cloudAuth);
+  const owner = auth?.logged_in && auth.cloud_available ? auth.user_id : null;
+  const task = useBatch(state => state.task?.owner === owner ? state.task : undefined);
   const [descendants, setDescendants] = useState(false);
   const [plan, setPlan] = useState<Plan>();
+  const currentPlan = plan?.owner === owner ? plan : undefined;
   const [error, setError] = useState("");
   const busy = useBatch(state => !!state.task?.running);
   useEffect(() => {
-    if (task) return;
+    if (task || !owner) return;
     let current = true;
     setPlan(undefined);
     setError("");
@@ -90,7 +127,7 @@ function VideoAnalysisBatchDialog({ owner, scope, task, onClose }: { owner: stri
       const capability = await getVideoAnalysisCapabilities();
       if (!current) return;
       if (!capability.available) { setError("画面分析服务暂未开放。"); return; }
-      const ids = await videoBatchScopeIds({ projectId, folderId, label }, descendants, () => current);
+      const ids = await videoBatchScopeIds({ projectId, folderId, label, assetIds }, descendants, () => current);
       const next: Plan = { owner, videos: [], exclusions: new Map() };
       const exclude = (reason: string) => next.exclusions.set(reason, (next.exclusions.get(reason) ?? 0) + 1);
       for (const assetId of ids) {
@@ -108,7 +145,7 @@ function VideoAnalysisBatchDialog({ owner, scope, task, onClose }: { owner: stri
       if (current) setPlan(next);
     })().catch(reason => { if (current) setError(userErrorMessage(reason, "无法读取当前范围的视频。")); });
     return () => { current = false; };
-  }, [projectId, folderId, label, descendants, owner, task]);
+  }, [projectId, folderId, label, assetIds, descendants, owner, task]);
 
   return <ModalShell title="批量画面分析" onClose={onClose} footer={task
     ? task.running
@@ -116,23 +153,23 @@ function VideoAnalysisBatchDialog({ owner, scope, task, onClose }: { owner: stri
         {task.stopping ? "等待当前视频结束" : "停止剩余视频"}
       </button>
       : <button type="button" className="app-button-secondary" onClick={() => useBatch.setState({ task: undefined })}>选择新的范围</button>
-    : <button type="button" className="app-button-primary" disabled={busy || !plan?.videos.length}
-      onClick={() => { if (plan) void runBatch(plan, label); }}>开始分析</button>}>
+    : <button type="button" className="app-button-primary" disabled={busy || !currentPlan?.videos.length}
+      onClick={() => { if (currentPlan) void runBatch(currentPlan, label); }}>开始分析</button>}>
     {task ? <div className="grid gap-3" role="status">
       <p>{task.label} · {task.done} / {task.total}</p>
       <progress className="w-full" max={task.total} value={task.done} aria-label="批量画面分析进度"/>
       {task.message && <p>{task.message}</p>}
     </div> : <div className="grid gap-3">
       <p>{label}</p>
-      {folderId && <label className="flex items-center gap-2"><input type="checkbox" checked={descendants}
+      {folderId && assetIds === undefined && <label className="flex items-center gap-2"><input type="checkbox" checked={descendants}
         onChange={event => { setPlan(undefined); setDescendants(event.target.checked); }}/>包含子文件夹</label>}
-      {error ? <p role="status">{error}</p> : plan ? <>
-        <p>本次可处理 {plan.videos.length} 个视频</p>
-        {Array.from(plan.exclusions, ([reason, count]) => <p key={reason}>{reason}（{count} 个视频）</p>)}
-        {!!plan.videos.length && <>
-          <p>总时长 {formatVideoAnalysisDuration(plan.videos.reduce((sum, { quote }) => sum + quote.durationSeconds, 0))}
-            {" · 共 "}{plan.videos.reduce((sum, { quote }) => sum + quote.segmentCount, 0)} 段</p>
-          <p>预估上限 <BcoinAmount amount={plan.videos.reduce((sum, { quote }) => sum + quote.credits, 0)}/></p>
+      {!auth?.logged_in ? <p>请先登录 Bowerbird 账号。</p> : !owner ? <p role="status">画面分析服务暂不可用。</p> : error ? <p role="status">{error}</p> : currentPlan ? <>
+        <p>本次可处理 {currentPlan.videos.length} 个视频</p>
+        {Array.from(currentPlan.exclusions, ([reason, count]) => <p key={reason}>{reason}（{count} 个视频）</p>)}
+        {!!currentPlan.videos.length && <>
+          <p>总时长 {formatVideoAnalysisDuration(currentPlan.videos.reduce((sum, { quote }) => sum + quote.durationSeconds, 0))}
+            {" · 共 "}{currentPlan.videos.reduce((sum, { quote }) => sum + quote.segmentCount, 0)} 段</p>
+          <p>预估上限 <BcoinAmount amount={currentPlan.videos.reduce((sum, { quote }) => sum + quote.credits, 0)}/></p>
         </>}
       </> : <p role="status">正在核对时长和费用…</p>}
     </div>}

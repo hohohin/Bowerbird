@@ -1,10 +1,21 @@
 import { folderConnections } from "./folderConnections";
 import { materialCatalog } from "./materialCatalog";
 import { isPendingOriginal } from "./pendingOriginalDeletion";
+import { isVideoAsset } from "./videoGeneration";
+import type { Asset } from "./types";
 
-export type VideoBatchScope = { projectId: string | null; label: string; folderId?: string };
+export type VideoBatchScope = { projectId: string | null; label: string; folderId?: string; assetIds?: string[] };
+
+export function selectedVideoBatchScope(assets: readonly (Asset | undefined)[], projectId: string | null): VideoBatchScope | null {
+  const ids = new Set<string>();
+  for (const asset of assets) {
+    if (asset && isVideoAsset(asset) && !isPendingOriginal(asset.id, asset.store_path)) ids.add(asset.id);
+  }
+  return ids.size ? { projectId, label: `已选视频（${ids.size} 个）`, assetIds: [...ids] } : null;
+}
 
 export async function videoBatchScopeIds(scope: VideoBatchScope, descendants: boolean, isCurrent: () => boolean): Promise<string[]> {
+  if (scope.assetIds !== undefined) return [...new Set(scope.assetIds)].filter(id => !isPendingOriginal(id));
   const ids = new Set<string>();
   if (scope.folderId) {
     const folders = [scope.folderId];

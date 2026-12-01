@@ -28,6 +28,7 @@ import { ImageEditIcon } from "./ImageEditIcon";
 import { LibraryVideoPreview } from "./LibraryVideoPreview";
 import { RenameDialog } from "./RenameDialog";
 import { useAssetMenuHost, type AssetMenuContext, type AssetMenuHostSelection } from "./useAssetMenuHost";
+import { useVideoBatchDialogs } from "./VideoAnalysisBatch";
 
 type SelectionOperation = { ids: string[]; onComplete?: () => void };
 
@@ -77,6 +78,7 @@ export function AssetContextMenu({ selection }: { selection?: AssetMenuHostSelec
   const [projectPickIds, setProjectPickIds] = useState<SelectionOperation | null>(null);
   const [pendingCanvasDelete, setPendingCanvasDelete] = useState<{ assetIds: string[]; projectId: string | null; localPaths?: Record<string, string>; onComplete?: () => void } | null>(null);
   const transfer = useAssetTransferDialogs();
+  const { openSelectedVideoBatch, videoBatchDialog } = useVideoBatchDialogs();
 
   useEffect(() => {
     if (!embedded && menu && menu.workspaceProjectId !== undefined && menu.workspaceProjectId !== activeProjectId) close();
@@ -126,6 +128,7 @@ export function AssetContextMenu({ selection }: { selection?: AssetMenuHostSelec
     {assignCollectionIds && <CollectionAssignDialog assetIds={assignCollectionIds.ids} onSaved={assignCollectionIds.onComplete} onClose={() => setAssignCollectionIds(null)} />}
     {tagSelection && <BatchAssetTagDialog assetIds={tagSelection} onClose={() => setTagSelection(null)} />}
     {transfer.dialogs}
+    {videoBatchDialog}
     {pendingCanvasDelete && <CanvasAssetDeleteDialog target={pendingCanvasDelete} onComplete={pendingCanvasDelete.onComplete} onClose={() => setPendingCanvasDelete(null)} />}
     {renameTarget && <RenameDialog open assetId={renameTarget.id} currentName={renameTarget.name} external={renameTarget.external} localPath={renameTarget.localPath} onClose={() => setRenameTarget(null)} />}
     {projectPickIds && <BatchAddToProjectsDialog ids={projectPickIds.ids} onComplete={projectPickIds.onComplete} onClose={() => setProjectPickIds(null)} />}
@@ -237,6 +240,11 @@ export function AssetContextMenu({ selection }: { selection?: AssetMenuHostSelec
         case "add-to-chat": host.navigate(); store.addAssetToBoardFromDetail(assetId); close(); break;
         case "open-detail": if (asset && isAudioAsset(asset)) void openMedia(false); else host.openDetail(menu); break;
         case "open-transcript": void openMedia(true); break;
+        case "batch-video-transcript":
+        case "batch-video-analysis":
+          close();
+          openSelectedVideoBatch(action === "batch-video-transcript" ? "transcript" : "analysis", targets, membershipProjectId);
+          break;
         case "edit": host.navigate(); store.openAnnotator(assetId); close(); break;
         case "pinterest": host.searchPinterest(assetId); break;
         case "select": host.select(menu); break;

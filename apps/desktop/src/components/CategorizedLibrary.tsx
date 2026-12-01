@@ -33,8 +33,7 @@ import { LibraryTacticalBackdrop } from "./LibraryTacticalBackdrop";
 import { OverlayScrollArea } from "./CollectionScrollArea";
 import { ThumbnailSizeSlider } from "./ThumbnailSizeSlider";
 import { LibraryVideoPreview } from "./LibraryVideoPreview";
-import { VideoTranscriptBatchButton } from "./VideoTranscriptBatch";
-import { VideoAnalysisBatchButton } from "./VideoAnalysisBatch";
+import { VideoBatchButtons, useVideoBatchDialogs } from "./VideoAnalysisBatch";
 import { videoSourceKey } from "../lib/videoSourceKey";
 import { isVideoAsset } from "../lib/videoGeneration";
 import { isAudioAsset } from "../lib/audioMedia";
@@ -150,6 +149,9 @@ export function CategorizedLibrary({ kind, media = "images", projectId = null, b
     onAssetsChange?.(assets);
   }, [galleryKey, onAssetsChange]);
   const scopedProjectName = useStore(state => projectScope ? state.projects.find(project => project.id === browseProjectId)?.name : null);
+  const { openVideoBatch, openSelectedVideoBatch, videoBatchDialog } = useVideoBatchDialogs();
+  const showVideoBatch = !onPickImages && (media === "all" || media === "videos");
+  const batchProjectId = projectScope ? browseProjectId : null;
   const previewName = previewTag ? previewTag.name : scopedProjectName ?? (projectOverview ? "全部项目素材" : flow ? "全部素材" : "全局标签");
   const reading = !session && catalogLoading;
   const colorsPrepared = invalidateCatalog;
@@ -450,16 +452,21 @@ export function CategorizedLibrary({ kind, media = "images", projectId = null, b
       }))} count={selected.size} busy={working} projectId={projectId} onFinish={finishSelection}
         onSelectAll={() => void selectAll()} onAssign={() => setAssign([...selected])} onMove={() => setMoveIds([...selected])}
         onTags={() => setTagSelection([...selected])}
+        onVideoBatch={showVideoBatch ? kind => void run(async () => {
+          const version = selectionVersion.current;
+          const isCurrent = () => canShowOverlay() && galleryKeyRef.current === galleryKey && selectionVersion.current === version;
+          const assets = await resolveSelection([...selected], true, isCurrent);
+          if (isCurrent()) openSelectedVideoBatch(kind, assets, batchProjectId);
+        }) : undefined}
         onAdd={media !== "audios" ? () => void run(async () => { const key = galleryKey; const assets = await resolveSelection(); if (!alive.current || galleryKeyRef.current !== key) return; await addMaterialAssets(assets, projectId, onNavigate ?? onClose, onCreateProject); finishSelection(); notifySuccess(projectId ? "已添加到画板" : "已添加到新项目素材库"); }) : undefined}/>
       : catalogPreview ? catalogPreview.heading(previewName, galleryTotal, catalogProjectId ?? undefined) :
       <div className="video-collection-controls">
       <LibraryCatalogControls fixedMedia={!!onPickImages} filter={filter} onColorChange={setColor} onColorsPrepared={colorsPrepared} onSearchStart={() => {
         if (galleryReady) searchReturn.current = { ...position.current, top: scroll.current?.scrollTop ?? 0 };
       }} onStartSelection={() => { setMultiple(true); requestAnimationFrame(() => root.current?.querySelector<HTMLButtonElement>(".catalog-selection button")?.focus()); }}>{toolbarActions}
-        {flow && media === "videos" && (!projectScope || browseProjectId) && <>
-          <VideoTranscriptBatchButton scope={{ projectId: projectScope ? browseProjectId : null, label: projectScope ? `项目内视频${scopedProjectName ? ` · ${scopedProjectName}` : ""}` : "全部视频" }}/>
-          <VideoAnalysisBatchButton scope={{ projectId: projectScope ? browseProjectId : null, label: projectScope ? `项目内视频${scopedProjectName ? ` · ${scopedProjectName}` : ""}` : "全部视频" }}/>
-        </>}
+        {flow && showVideoBatch && (!projectScope || browseProjectId) && <VideoBatchButtons onSelect={kind => openVideoBatch(kind, {
+          projectId: batchProjectId, label: projectScope ? `项目内视频${scopedProjectName ? ` · ${scopedProjectName}` : ""}` : "全部视频",
+        })}/>}
         {semantic.scope && <LibrarySemanticSearch key={semantic.scope} owner={root} search={semantic}
           scopeLabel={projectScope ? `项目素材${scopedProjectName ? ` / ${scopedProjectName}` : ""}` : "全部素材"}/>}
       </LibraryCatalogControls>
@@ -484,6 +491,7 @@ export function CategorizedLibrary({ kind, media = "images", projectId = null, b
       </div>
     </div>
     {preview && <LibraryVideoPreview {...preview} onClose={() => setPreview(null)}/>}
+    {videoBatchDialog}
     {references && <ModalShell title="外部引用" width="lg" onClose={() => setReferences(false)}><LocalFileBrowser initialTab="references" onClose={() => setReferences(false)} onCreateProject={() => void onCreateProject?.()}/></ModalShell>}
     {assign && <CollectionAssignDialog assetIds={assign} onClose={() => setAssign(null)} onSaved={() => { finishSelection(); invalidateCatalog(); }}/>}
     {tagSelection && <BatchAssetTagDialog assetIds={tagSelection} onClose={() => setTagSelection(null)}/>}
