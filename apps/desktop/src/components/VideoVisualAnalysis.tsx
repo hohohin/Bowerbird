@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getVideoAnalysisCapabilities, getVideoAnalysisProgress, hasVideoAnalysisPrice, pauseVideoAnalysis, quoteVideoAnalysis, startVideoAnalysis, formatVideoAnalysisDuration, type PricedVideoAnalysisQuote, type VideoAnalysisProgress, type VideoAnalysisQuote } from "../lib/videoAnalysis";
 import { userErrorMessage } from "../lib/userError";
+import { formatMilliBcoin } from "../lib/videoTranscript";
 import { useStore } from "../store";
 import { BcoinAmount } from "./BcoinAmount";
 import { ModalShell } from "./ModalShell";
@@ -92,6 +93,7 @@ export function VideoVisualAnalysis({ assetId, state }: { assetId: string; state
   if (description) return <section className="flex flex-col gap-2" aria-label="画面描述">
     <h3 className="font-medium">画面描述</h3>
     <p className="whitespace-pre-wrap break-words">{description}</p>
+    {progress?.actualMilli != null && <p className="text-xs text-muted">实际扣除 {formatMilliBcoin(progress.actualMilli)}</p>}
   </section>;
   if (!running && (progress?.status === "completed" || (quote && !quote.chargeRequired && !pending))) return null;
   if (!running && !pending && progress?.status !== "interrupted" && !hasVideoAnalysisPrice(quote) && !error && (!owner || available === false)) {
@@ -141,7 +143,7 @@ export function VideoVisualAnalysis({ assetId, state }: { assetId: string; state
     </> : hasVideoAnalysisPrice(quote) && (quote.chargeRequired || pending) ? <>
       <p className="text-xs text-muted">原片 {formatVideoAnalysisDuration(quote.durationSeconds)} · {quote.segmentCount} 段</p>
       <button type="button" className="app-button-primary" onClick={() => pending ? void start(quote) : setConfirming(quote)}>
-        {pending ? "恢复原画面分析任务" : <>开始画面分析 · <BcoinAmount amount={quote.credits}/></>}
+        {pending ? "恢复原画面分析任务" : <>开始画面分析 · {quote.billingMode === "actual_token_1_6x" && "预留上限 "}<BcoinAmount amount={quote.credits}/></>}
       </button>
     </> : (!quote || quote.chargeRequired) && <p role="status">{error || (!owner ? "请先登录 Bowerbird 账号。" : available === false ? "画面分析服务暂未开放。" : quote ? "画面分析报价暂不可用。" : "正在读取画面分析报价…")}</p>}
     {actionError && <p role="alert">{actionError}</p>}
@@ -151,7 +153,8 @@ export function VideoVisualAnalysis({ assetId, state }: { assetId: string; state
         <button type="button" className="app-modal-button" onClick={() => setConfirming(undefined)}>取消</button>
         <button type="button" className="app-modal-button is-primary" onClick={() => void start(confirming)}>确认</button>
       </>}>
-      <p>原片总时长 {formatVideoAnalysisDuration(confirming.durationSeconds)} · 共 {confirming.segmentCount} 段 · <BcoinAmount amount={confirming.credits}/></p>
+      <p>原片总时长 {formatVideoAnalysisDuration(confirming.durationSeconds)} · 共 {confirming.segmentCount} 段</p>
+      <p>{confirming.billingMode === "actual_token_1_6x" && "按实际 Token 消耗 1.6× 结算 · 预留上限 "}<BcoinAmount amount={confirming.credits}/></p>
     </ModalShell>}
   </section>;
 }

@@ -27,7 +27,7 @@ Deno.test("original queue claims and cleanup work with both optional visual migr
         response = Response.json(legacyJob ? { id: "old", operation: "caption", request_object_key: "old-input" } : null);
       } else if (endpoint === "old-input") {
         response = Response.json({ signedURL: "/object/sign/generation-temp/old-input?token=fixture" });
-      } else if (["control_library_visual_segment", "control_library_shot"].includes(endpoint)) {
+      } else if (["control_library_visual_segment", "control_library_shot", "reconcile_video_text_tag_requests"].includes(endpoint)) {
         response = Response.json({ code: "PGRST202", message: "function absent" }, { status: 404 });
       } else if (["library_shot_jobs", "library_visual_segments"].includes(endpoint)) {
         response = Response.json({ code: "PGRST205", message: "table absent" }, { status: 404 });

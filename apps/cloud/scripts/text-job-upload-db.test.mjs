@@ -662,8 +662,16 @@ try {
   console.log("file speech pilot 0099: private catalog and admission, repeated jobs at 1 Bcoin and ¥2 reserve each, stable original TTL and hold, existing usage guards, and public reservation passed");
 
   if (mode === "--file-speech-flow") {
+    const [legacy] = await q("select * from service_costs where service='library_file_speech'");
+    for (const file of ["0100_library_visual_catalog.sql", "0101_library_visual_jobs.sql", "0103_library_video_shots.sql",
+      "0106_video_services_usage_billing.sql"]) await q(fs.readFileSync(path.join(dir, file), "utf8"));
+    const [metered] = await q("select * from service_costs where service='library_file_speech'");
+    assert.equal(metered.active, false);
+    assert.equal(metered.parameters.pricing_ready, false);
+    await q("update service_costs set unit_cost=$1,pricing_version=$2,active=$3,parameters=$4 where service='library_file_speech'",
+      [legacy.unit_cost, legacy.pricing_version, legacy.active, legacy.parameters]);
     const { verifyFileSpeechFlow } = await import("./file-speech-flow.fixture.mjs");
-    await verifyFileSpeechFlow(q, root);
+    await verifyFileSpeechFlow(q, root, metered);
   }
   if (mode === "--library-shots") {
     const { verifyLibraryShotJobs } = await import("./library-shot-jobs.fixture.mjs");
@@ -672,6 +680,10 @@ try {
   if (mode === "--library-visual") {
     const { verifyLibraryVisualJobs } = await import("./library-visual-jobs.fixture.mjs");
     await verifyLibraryVisualJobs(q, rival, dir);
+  }
+  if (mode === "--video-usage-billing") {
+    const { verifyVideoUsageBilling } = await import("./video-usage-billing-db.test.mjs");
+    await verifyVideoUsageBilling(q, rival, dir);
   }
 } finally {
   try {

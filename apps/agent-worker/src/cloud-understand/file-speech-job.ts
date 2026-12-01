@@ -9,6 +9,7 @@ export interface FileSpeechClaim {
   submittedAt: string | null;
   audioUrl: string | null;
   sourceDurationMs: number;
+  verifiedDurationMs?: number | null;
 }
 
 function signedAudioUrl(jobId: string, raw: string | null): string {
@@ -53,14 +54,14 @@ export async function runFileSpeechJob(
     const actualHash = createHash("sha256").update(bytes).digest("hex");
     const duration = actualHash === audio.sha256 && bytes.length === audio.bytes
       ? await probe(bytes).catch(() => NaN) * 1000 : NaN;
-    if (!Number.isFinite(duration) || Math.abs(duration - audio.duration_ms) > FILE_SPEECH_AUDIO_TOLERANCE_MS ||
+    if (!Number.isFinite(duration) || duration <= 0 || Math.abs(duration - audio.duration_ms) > FILE_SPEECH_AUDIO_TOLERANCE_MS ||
         duration > audio.source_duration_ms + FILE_SPEECH_AUDIO_TOLERANCE_MS) {
       await fail("file_speech_audio_mismatch", "音轨内容、格式或时长与已确认的文件不一致，请重新提取");
       return;
     }
     // The committed UUID is already the Bowerbird job ID. Only a positive
     // acknowledgement of the submit fence permits making the provider POST.
-    await call("submitted");
+    await call("submitted", { verifiedDurationMs: Math.ceil(duration) });
     const submitted = await submitFileSpeech({ requestId: identity.jobId, audioUrl }, config.apiKey, fetch);
     if (submitted.status === "failed") {
       await fail(submitted.code, "豆包录音文件识别未受理，请检查音轨或服务配置");
@@ -75,9 +76,12 @@ export async function runFileSpeechJob(
   );
   switch (result.status) {
     case "completed":
-    case "no_speech":
-      await call("file_speech_finish", { resultText: result.resultText });
+    case "no_speech": {
+      const actualDurationMs = (result.status === "completed" ? result.actualDurationMs : undefined) ?? claim.verifiedDurationMs;
+      await call("file_speech_finish", { resultText: result.resultText,
+        ...(actualDurationMs != null ? { providerReceipt: { actual_duration_ms: actualDurationMs } } : {}) });
       return;
+    }
     case "failed":
       await fail(result.code, "豆包录音文件识别未返回有效文稿，请重新转录");
       return;

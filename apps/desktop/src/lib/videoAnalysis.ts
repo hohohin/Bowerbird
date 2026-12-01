@@ -9,6 +9,7 @@ export type VideoAnalysisQuote = {
   chargeRequired: boolean;
   cloudPending: boolean;
   pricingVersion: number | null;
+  billingMode?: "actual_token_1_6x" | null;
 };
 export type PricedVideoAnalysisQuote = VideoAnalysisQuote & { credits: number; pricingVersion: number };
 
@@ -23,11 +24,12 @@ export type VideoAnalysisProgress = {
   cloudPending?: boolean;
   quoteRequired?: boolean;
   priceChanged?: boolean;
+  actualMilli?: number | null;
   error?: unknown;
 };
 
 export function getVideoAnalysisCapabilities() {
-  return invoke<{ available: boolean }>("video_analysis_capabilities");
+  return invoke<{ available: boolean; billingMode?: "actual_token_1_6x" | null }>("video_analysis_capabilities");
 }
 
 export function quoteVideoAnalysis(assetId: string) {

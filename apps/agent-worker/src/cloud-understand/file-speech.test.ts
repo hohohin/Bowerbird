@@ -100,6 +100,17 @@ test("distinguishes silent audio, terminal provider failures, and rejected input
   equal(calls, 0);
 });
 
+test("accepts positive provider durations independently of the transcript timing", async () => {
+  for (const [duration, expected] of [[1011.2, 1012], [0, undefined], [-1, undefined], ["1011", undefined]]) {
+    const result = await queryFileSpeech(queryInput, "test-key", async () => reply("20000000", {
+      audio_info: { duration },
+      result: { text: "口播", utterances: [{ text: "口播", start_time: 0, end_time: 1000 }] },
+    }));
+    if (result.status !== "completed") throw new Error("Expected transcript");
+    equal(result.actualDurationMs, expected);
+  }
+});
+
 test("preserves the full two-hour transcript and millisecond timing without word metadata", async () => {
   const spoken = "第一句话需要完整保留并且可以定位到原片时间轴。";
   const segments = Array.from({ length: 2400 }, (_, index) => ({

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { SupabaseClient } from "jsr:@supabase/supabase-js@2";
-import { commitLibraryVisual, libraryVisualCapabilities } from "./library-visual-edge.ts";
+import { commitLibraryVisual, getLibraryVisual, libraryVisualCapabilities } from "./library-visual-edge.ts";
 
 const jobId = "00000000-0000-0000-0000-000000000001";
 const owner = "00000000-0000-0000-0000-000000000002";
@@ -60,9 +60,39 @@ Deno.test("visual capabilities are closed without consulting pricing when the en
   try {
     assert.deepEqual(await libraryVisualCapabilities({} as SupabaseClient), {
       available: false, credits_per_hour: null, pricing_version: null, max_segment_duration_ms: 7200000,
+      billing_mode: null, rates_nano: null,
     });
   } finally {
     if (previous !== undefined) Deno.env.set("LIBRARY_VISUAL_ENABLED", previous);
+  }
+});
+
+Deno.test("visual quote and original job queries expose actual-use pricing and exact debit", async () => {
+  const previous = Deno.env.get("LIBRARY_VISUAL_ENABLED");
+  Deno.env.set("LIBRARY_VISUAL_ENABLED", "true");
+  const rates = { input: 25600, cached: 5120, output: 86400 };
+  let pricingReady = false;
+  const db = { from(table: string) { return {
+    select() { return this; }, eq() { return this; },
+    maybeSingle() { return { data: table === "service_costs"
+      ? { active: true, unit_cost: 12, pricing_version: 20261201,
+        parameters: { pricing_ready: pricingReady, billing_mode: "actual_token_1_6x", rates_nano: rates } }
+      : { id: jobId, status: "succeeded", result_text: "description",
+        parent: { credits: 1, hold_id: jobId, actual_milli: 19, pricing_version: 20261201,
+          expires_at: new Date(Date.now() + 60_000).toISOString(), finished_status: "succeeded" } } }; },
+  }; } } as unknown as SupabaseClient;
+  try {
+    assert.equal((await libraryVisualCapabilities(db)).available, false);
+    pricingReady = true;
+    const quote = await libraryVisualCapabilities(db);
+    assert.equal(quote.billing_mode, "actual_token_1_6x");
+    assert.deepEqual(quote.rates_nano, rates);
+    const result = await (await getLibraryVisual(db, owner, "id", jobId, {})).json();
+    assert.equal(result.actual_milli, 19);
+    assert.equal(result.charge.actual_milli, 19);
+  } finally {
+    if (previous !== undefined) Deno.env.set("LIBRARY_VISUAL_ENABLED", previous);
+    else Deno.env.delete("LIBRARY_VISUAL_ENABLED");
   }
 });
 

@@ -59,6 +59,7 @@ test("missing submission reply and process replacement recover only by the origi
   await runFileSpeechJob(null, resumedClaim, { jobId, leaseId: "third" }, auth, control, fetch, probe);
   deepEqual(providerCalls, ["submit", "query", "query"].map(action => ({ action, id: jobId })));
   deepEqual(actions.map(item => item.action), ["submitted", "defer_file_speech", "defer_file_speech", "file_speech_finish"]);
+  equal(actions[0].verifiedDurationMs, 7_199_050);
   equal(reads(), 1);
   const result = JSON.parse(String(actions.at(-1)?.resultText));
   equal(result.text, "尾段可被索引");
@@ -106,12 +107,14 @@ test("runtime reclaims a recording after restart without signing or reading eith
       if (body.action === "claim") {
         equal(body.fileSpeechCapable, true);
         stop.requested = true;
-        return json({ job: { id: jobId }, lease: { leaseId: "restart", leaseSeconds: 90 }, fileSpeech: resumedClaim });
+        return json({ job: { id: jobId }, lease: { leaseId: "restart", leaseSeconds: 90 },
+          fileSpeech: { ...resumedClaim, verifiedDurationMs: 7_199_050 } });
       }
       if (body.action === "file_speech_finish") {
         equal(body.jobId, jobId);
         equal(body.leaseId, "restart");
         equal(JSON.parse(body.resultText).text, "");
+        deepEqual(body.providerReceipt, { actual_duration_ms: 7_199_050 });
       }
       return json({});
     }

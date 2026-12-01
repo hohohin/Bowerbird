@@ -10,7 +10,7 @@ const entry = 'scripts/fixtures/canvas-reference/preview.html';
 const directory = '.tmp/video-preview-panels';
 await mkdir(directory, { recursive: true });
 const ffmpeg = process.env.BOWERBIRD_FFMPEG_BINARY || resolve('../../Windows/.work/.tmp/video-integration/tools/local/ffmpeg.exe');
-for (const [name, color, duration = 2, rate = 25] of [['plain', 'lime'], ['generated', 'blue'], ['later', 'red'], ['h3', 'purple'], ['long', 'orange', 250, 1], ['repeat', 'cyan']]) {
+for (const [name, color, duration = 2, rate = 25] of [['plain', 'lime'], ['generated', 'blue'], ['later', 'red'], ['h3', 'purple'], ['long', 'orange', 250, 1], ['repeat', 'cyan'], ['metered', 'gold']]) {
   execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=${color}:s=320x180:r=${rate}:d=${duration}`, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', `${directory}/${name}.mp4`]);
 }
 const server = await createServer({ cacheDir: `${directory}/vite`, optimizeDeps: { entries: [entry] },
@@ -31,6 +31,7 @@ try {
       { id: 'h3', name: '本地视频', source: 'comfy-h3' },
       { id: 'long', name: '长视频', source: 'imported', duration: 250 },
       { id: 'repeat', name: '同账号第二条视频', source: 'imported' },
+      { id: 'metered', name: '实际消耗视频', source: 'imported' },
     ].map(asset => ({ ext: 'mp4', width: 320, height: 180, duration: 2, ...asset, store_path: `/${path}/${asset.id}.mp4` }));
     const snapshot = window.snapshot();
     const base = snapshot.nodes.find(node => node.id === 'old');
@@ -55,26 +56,42 @@ try {
     window.videoTranscripts = transcripts;
     window.visualAnalysisAvailable = false;
     let visualStarted = false;
+    let meteredVisualStarted = false;
+    let tagsApplied = false;
     HTMLElement.prototype.scrollIntoView = function (...args) {
       if (this.dataset.generationTurnKey) window.previewTurns.push(this.dataset.generationTurnKey);
       return scrollIntoView.apply(this, args);
     };
     window.__TAURI_INTERNALS__.invoke = (command, args = {}) => {
-      if (!['generation_history', 'video_analysis_get', 'video_analysis_capabilities', 'video_analysis_quote', 'video_analysis_progress', 'video_analysis_start', 'video_text_tags_status', 'video_transcript_capabilities', 'video_transcript_get', 'video_transcript_quote', 'video_transcript_start'].includes(command)) {
+      if (command === 'list_asset_tags' && args.assetId === 'metered') {
+        return Promise.resolve(tagsApplied ? [{ name: '长镜头', source: 'auto', origin: 'local' }] : []);
+      }
+      if (!['generation_history', 'video_analysis_get', 'video_analysis_capabilities', 'video_analysis_quote', 'video_analysis_progress', 'video_analysis_start', 'video_text_tags_status', 'video_text_tags_start', 'video_transcript_capabilities', 'video_transcript_get', 'video_transcript_quote', 'video_transcript_start'].includes(command)) {
         return invoke(command, args);
       }
       window.calls.push({ command, args });
-      if (command === 'video_analysis_get') return Promise.resolve(args.assetId === 'plain' ? { text: '窗边近景，暖色光线。' } : null);
+      if (command === 'video_analysis_get') return Promise.resolve(args.assetId === 'plain' ? { text: '窗边近景，暖色光线。' }
+        : args.assetId === 'metered' && meteredVisualStarted ? { text: '长镜头横移。' } : null);
       if (command === 'video_analysis_capabilities') return Promise.resolve({ available: window.visualAnalysisAvailable });
       if (command === 'video_analysis_quote') return Promise.resolve({ durationMs: 2000, durationSeconds: 2,
-        sourceHash: `version-${args.assetId}`, segmentCount: 1, credits: 5, chargeRequired: args.assetId !== 'plain', cloudPending: false, pricingVersion: 4 });
+        sourceHash: `version-${args.assetId}`, segmentCount: 1, credits: 5, chargeRequired: args.assetId !== 'plain', cloudPending: false, pricingVersion: 4,
+        ...(args.assetId === 'metered' ? { credits: 1, billingMode: 'actual_token_1_6x', pricingVersion: 20261201 } : {}) });
       if (command === 'video_analysis_progress') return Promise.resolve(visualStarted && args.assetId === 'repeat'
-        ? { status: 'completed', segmentCount: 1, completedSegments: 1 } : null);
+        ? { status: 'completed', segmentCount: 1, completedSegments: 1 }
+        : args.assetId === 'metered' && meteredVisualStarted ? { status: 'completed', segmentCount: 1, completedSegments: 1, actualMilli: 37 } : null);
       if (command === 'video_analysis_start') {
         visualStarted = true;
+        if (args.assetId === 'metered') meteredVisualStarted = true;
         return Promise.resolve({ status: 'completed', segmentCount: 1, completedSegments: 1 });
       }
-      if (command === 'video_text_tags_status') return Promise.resolve({ available: false, hasTranscript: false, hasDescription: false, credits: null });
+      if (command === 'video_text_tags_status') return Promise.resolve(args.assetId === 'metered'
+        ? { available: true, hasTranscript: false, hasDescription: true, credits: 1, billingMode: 'actual_token_1_6x', pricingVersion: 20261201 }
+        : { available: false, hasTranscript: false, hasDescription: false, credits: null });
+      if (command === 'video_text_tags_start') {
+        if (window.simulateTagReplyLost) return Promise.reject({ message: '视频打标签请求状态未确认，请按原请求重试', retrySameRequest: true });
+        tagsApplied = true;
+        return Promise.resolve({ appliedCount: 1, actualMilli: 9 });
+      }
       if (command === 'video_transcript_capabilities') return window.transcriptCapabilities === 'offline'
         ? Promise.reject(new Error('connection refused')) : Promise.resolve(window.transcriptCapabilities);
       if (command === 'video_transcript_get') return Promise.resolve(transcripts[args.assetId] ?? null);
@@ -82,11 +99,15 @@ try {
         const isLong = args.assetId === 'long';
         const noAudio = args.assetId === window.noAudioAsset;
         const quote = { sourceHash: `hash-${args.assetId}`, durationSeconds: isLong ? 250 : 2,
-          chargeRequired: !noAudio, noAudio, cloudPending: false };
+          chargeRequired: !noAudio, noAudio, cloudPending: false,
+          ...(args.assetId === 'metered' ? { billingMode: 'actual_usage_1_6x', reserveCredits: 1, estimatedMilli: 15 } : {}) };
         if (window.holdQuote) return new Promise(resolve => { window.releaseQuote = () => resolve(quote); });
         return Promise.resolve(quote);
       }
       if (command === 'video_transcript_start') {
+        if (args.assetId === 'metered') return Promise.resolve(transcripts.metered = {
+          status: 'no_speech', text: '', utterances: [], actualMilli: 14,
+        });
         if (args.assetId === 'long') {
           if (args.quote && args.expectedCredits !== window.transcriptCapabilities.credits) {
             if (window.throwStalePrice) return Promise.reject(new Error('视频转录价格已变化，请重新核对报价'));
@@ -256,6 +277,44 @@ try {
   await open('plain');
   await transcript.getByText('第二句。', { exact: true }).waitFor();
   await close();
+
+  await page.evaluate(() => {
+    window.transcriptCapabilities = { available: true, credits: 26, maxDurationMs: 7200000,
+      billingMode: 'actual_usage_1_6x', milliPerHour: 25600, ceilingCreditsPerHour: 26 };
+    window.simulateTagReplyLost = true;
+  });
+  await open('metered', false);
+  await detail.getByText('转录 · 预留上限 1 Bcoin', { exact: true }).waitFor();
+  const tags = detail.getByRole('region', { name: '云端打标签', exact: true });
+  const tagConfirmation = page.getByRole('dialog', { name: '确认云端打标签' });
+  const tagButton = tags.getByRole('button', { name: '云端打标签 · 预留上限 1 Bcoin' });
+  await tagButton.click();
+  await tagConfirmation.getByText('按实际 Token 消耗 1.6× 结算 · 预留上限 1 Bcoin').waitFor();
+  await tagConfirmation.getByRole('button', { name: '确认', exact: true }).click();
+  await tags.getByRole('alert').waitFor();
+  await page.evaluate(() => { window.simulateTagReplyLost = false; });
+  await tagButton.click();
+  await tagConfirmation.getByRole('button', { name: '确认', exact: true }).click();
+  await tags.getByRole('status').getByText('已应用 1 个标签 · 实际扣除 0.009 Bcoin').waitFor();
+  await detail.getByRole('button', { name: '移除标签 长镜头', exact: true }).waitFor();
+  const tagCalls = await page.evaluate(() => window.calls.filter(call => call.command === 'video_text_tags_start').map(call => call.args));
+  assert.equal(tagCalls.length, 2);
+  assert.equal(tagCalls[0].pricingVersion, 20261201);
+  assert.equal(tagCalls[0].expectedCredits, 1);
+  assert.equal(tagCalls[0].requestId, tagCalls[1].requestId);
+  await detail.getByRole('region', { name: '视频分析', exact: true }).getByRole('button', { name: '分析', exact: true }).click();
+  await workspace.getByRole('button', { name: /开始画面分析.*预留上限/ }).click();
+  await confirmVisual.getByText('按实际 Token 消耗 1.6× 结算 · 预留上限 1 Bcoin').waitFor();
+  await confirmVisual.getByRole('button', { name: '确认', exact: true }).click();
+  await workspace.getByText('实际扣除 0.037 Bcoin', { exact: true }).waitFor();
+  await workspace.getByRole('button', { name: '转录文稿', exact: true }).click();
+  await transcript.getByText('按实际音轨时长 1.6× 结算 · 预计 0.015 Bcoin').waitFor();
+  await transcript.getByRole('button', { name: '转录 · 预留上限 1 Bcoin' }).click();
+  await transcript.getByText('实际扣除 0.014 Bcoin', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.calls.find(call => call.command === 'video_transcript_start' && call.args.assetId === 'metered').args.expectedCredits), 1);
+  await close();
+  await page.evaluate(() => { window.transcriptCapabilities = { available: true, credits: 7, maxDurationMs: 7200000 }; });
+  console.log('PASS: video billing quotes, exact debits, label refresh and original request retry');
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.evaluate(() => { window.visualAnalysisAvailable = false; });

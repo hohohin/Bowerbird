@@ -26,7 +26,7 @@ type Unknown = { status: "unknown" };
 export type FileSpeechSubmitResult = { status: "submitted" } | Unknown | Failed;
 export type FileSpeechQueryResult =
   | { status: "pending" }
-  | { status: "completed"; resultText: string }
+  | { status: "completed"; resultText: string; actualDurationMs?: number }
   | { status: "no_speech"; resultText: string }
   | Unknown
   | Failed;
@@ -167,7 +167,8 @@ function timedWords(raw: unknown, sentenceStart: number, sentenceEnd: number, du
 }
 
 function normalizeResult(raw: unknown, durationMs: number): FileSpeechQueryResult {
-  const result = (raw as { result?: { text?: unknown; utterances?: unknown } } | null)?.result;
+  const payload = raw as { result?: { text?: unknown; utterances?: unknown }; audio_info?: { duration?: unknown } } | null;
+  const result = payload?.result;
   if (!result || typeof result.text !== "string" || !Array.isArray(result.utterances)) return INVALID_RESPONSE;
   if (!result.utterances.length) return result.text.trim() ? INVALID_RESPONSE : NO_SPEECH;
   if (!result.text.trim()) return INVALID_RESPONSE;
@@ -196,7 +197,10 @@ function normalizeResult(raw: unknown, durationMs: number): FileSpeechQueryResul
     resultText = JSON.stringify(transcript);
     if (encoder.encode(resultText).byteLength > FILE_SPEECH_MAX_RESULT_BYTES) return INVALID_RESPONSE;
   }
-  return { status: "completed", resultText };
+  const reported = payload?.audio_info?.duration;
+  const actualDurationMs = typeof reported === "number" && Number.isSafeInteger(Math.ceil(reported)) &&
+      reported > 0 && reported < 1e12 ? Math.ceil(reported) : undefined;
+  return { status: "completed", resultText, ...(actualDurationMs ? { actualDurationMs } : {}) };
 }
 
 export async function queryFileSpeech(

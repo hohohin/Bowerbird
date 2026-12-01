@@ -343,7 +343,7 @@ async function executeClaim(
       if (control.remainingMs(leaseId) <= 1) return;
       const result = media ? await describeLibraryVisual(fetchImpl, {
         baseUrl: config.arkBaseUrl, apiKey: config.arkApiKey, model: model!, shot,
-      }, media) : { text: "离线示例画面描述", usage: {}, model: null, requestId: null, providerId: null };
+      }, media) : { text: "离线示例画面描述", usage: { prompt_tokens: 0, completion_tokens: 0 }, model: null, requestId: null, providerId: null };
       const { text, ...receipt } = result;
       await control.post({
         action: "finish", jobId, leaseId, ...visualControl, resultText: text,

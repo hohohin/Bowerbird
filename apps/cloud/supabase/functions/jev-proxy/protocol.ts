@@ -89,6 +89,39 @@ export function videoTextInput(raw: unknown) {
   return parts;
 }
 
+export function videoTextJudgeInput(body: Record<string, unknown>) {
+  if (Object.keys(body).some(key => !["action", "idempotency_key", "sources", "labels", "expected_credits", "pricing_version"].includes(key))) {
+    invalid("视频文本打标签仅接收文本和标签目录");
+  }
+  const key = text(body.idempotency_key, 100);
+  const sources = videoTextInput(body.sources);
+  const { expected_credits: credits, pricing_version: pricingVersion } = body;
+  if (typeof credits !== "number" || !Number.isSafeInteger(credits) || credits < 1 || credits > 2147483647 ||
+      typeof pricingVersion !== "number" || !Number.isSafeInteger(pricingVersion) || pricingVersion < 1 || pricingVersion > 2147483647) {
+    invalid("缺少有效的视频打标签报价");
+  }
+  if (!Array.isArray(body.labels) || body.labels.some(label =>
+    Object.keys(object(label)).some(key => !["id", "name", "definition", "enabled"].includes(key)))) invalid();
+  const labels = catalogue(body.labels).filter(label => label.enabled);
+  if (!labels.length) invalid("请先在标签管理创建并启用标签");
+  return { key, sources, labels, credits, pricingVersion };
+}
+
+export function videoTextResult(raw: string, labels: Label[]): { matched_label_ids: string[] } {
+  const failure = () => new ApiError("upstream_failed", "方舟未返回有效的视频标签，预留将退回", false, 502);
+  let result;
+  try {
+    result = object(JSON.parse(raw));
+  } catch {
+    throw failure();
+  }
+  const ids = result.matched_label_ids;
+  const allowed = new Set(labels.map(label => label.id));
+  if (Object.keys(result).length !== 1 || !Array.isArray(ids) ||
+      ids.some(id => typeof id !== "string" || !allowed.has(id)) || new Set(ids).size !== ids.length) throw failure();
+  return { matched_label_ids: ids };
+}
+
 // Reconstruct the only allowed upstream operation. No URLs, tools, model overrides,
 // arbitrary questions, or client-selected upstream headers are forwarded.
 export function judgeInput(body: any) {

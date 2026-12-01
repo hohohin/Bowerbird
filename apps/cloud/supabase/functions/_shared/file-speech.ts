@@ -16,6 +16,10 @@ export interface FileSpeechAudio {
   source_duration_ms: number;
 }
 
+export function fileSpeechReserveCredits(durationMs: number, ceilingCreditsPerHour: number): number {
+  return Math.max(1, Math.ceil(durationMs * ceilingCreditsPerHour / 3_600_000));
+}
+
 export function fileSpeechAudioKey(jobId: string): string {
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(jobId)) throw new Error("invalid_file_speech_job_id");
   return `understand/${jobId}/inputs/${FILE_SPEECH_AUDIO_NAME}`;

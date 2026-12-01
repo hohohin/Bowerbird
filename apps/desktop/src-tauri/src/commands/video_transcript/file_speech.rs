@@ -19,6 +19,12 @@ pub struct Capabilities {
     pub(super) credits: Option<i64>,
     pub(super) max_duration_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) billing_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) milli_per_hour: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) ceiling_credits_per_hour: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) reason: Option<CapabilityReason>,
 }
 
@@ -29,6 +35,18 @@ pub(super) enum CapabilityReason {
 }
 
 impl Capabilities {
+    pub(super) fn reserve(&self, duration_ms: u64) -> Option<i64> {
+        if self.billing_mode.as_deref() == Some("actual_usage_1_6x") {
+            self.ceiling_credits_per_hour.and_then(|rate| duration_price(duration_ms, rate))
+        } else {
+            self.credits
+        }
+    }
+
+    pub(super) fn estimate_milli(&self, duration_ms: u64) -> Option<i64> {
+        self.milli_per_hour.and_then(|rate| duration_price(duration_ms, rate))
+    }
+
     fn from_response(value: Value) -> AppResult<Self> {
         let available = value["available"]
             .as_bool()
@@ -40,13 +58,25 @@ impl Capabilities {
             .ok_or_else(|| invalid("转录服务时长配置无效"))?;
         let reason = (!available && value["reason"].as_str() == Some("pilot_exhausted"))
             .then_some(CapabilityReason::PilotExhausted);
+        let metered = value["billing_mode"].as_str() == Some("actual_usage_1_6x");
+        let milli_per_hour = value["milli_per_hour"].as_i64().filter(|value| *value > 0 && *value <= i64::from(i32::MAX));
+        let ceiling_credits_per_hour = value["ceiling_credits_per_hour"].as_i64().filter(|value| *value > 0 && *value <= i64::from(i32::MAX));
+        let available = available && credits.is_some()
+            && (!metered || (ceiling_credits_per_hour == credits && milli_per_hour.is_some_and(|rate| rate <= credits.unwrap_or_default() * 1000)));
         Ok(Self {
-            available: available && credits.is_some(),
+            available,
             credits: credits.filter(|_| available),
             max_duration_ms,
             reason,
+            billing_mode: metered.then(|| "actual_usage_1_6x".into()),
+            milli_per_hour: milli_per_hour.filter(|_| metered && available),
+            ceiling_credits_per_hour: ceiling_credits_per_hour.filter(|_| metered && available),
         })
     }
+}
+
+fn duration_price(duration_ms: u64, rate: i64) -> Option<i64> {
+    i64::try_from((u128::from(duration_ms) * u128::try_from(rate).ok()?).div_ceil(3_600_000).max(1)).ok()
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -94,6 +124,7 @@ pub(super) struct Job {
     pub(super) status: String,
     pub(super) text: Option<String>,
     pub(super) upload_url: Option<String>,
+    pub(super) actual_milli: Option<i64>,
     error: Option<JobError>,
 }
 
@@ -301,6 +332,19 @@ fn parse_job(value: Value, id: Option<&str>) -> AppResult<Job> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_transcript_metered_quote_rounds_duration_only_once() {
+        let price = Capabilities::from_response(json!({
+            "available": true, "credits": 26, "max_duration_ms": 7_200_000,
+            "billing_mode": "actual_usage_1_6x", "milli_per_hour": 25_600, "ceiling_credits_per_hour": 26,
+        })).unwrap();
+        assert_eq!(price.reserve(2000), Some(1));
+        assert_eq!(price.estimate_milli(2000), Some(15));
+        assert_eq!(price.reserve(1_800_000), Some(13));
+        assert_eq!(price.estimate_milli(1_800_000), Some(12_800));
+        assert_eq!(price.reserve(7_200_000), Some(52));
+    }
 
     #[test]
     fn video_transcript_capabilities_preserves_the_known_pilot_reason() {

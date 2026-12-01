@@ -8,7 +8,7 @@ import { assertReferenceImages, corsHeaders, readJsonBody, withTimeout } from ".
 import { isReplication, replicationOperations, replicationService, replicationPriceAvailable, validateReplication } from "../_shared/replication.ts";
 import { shortRewrite, standardTextFits } from "../_shared/bcoin-text.ts";
 import { imageMetadata } from "../_shared/image-metadata.ts";
-import { FILE_SPEECH_AUDIO_NAME, FILE_SPEECH_BUCKET, FILE_SPEECH_KEY_PREFIX, FILE_SPEECH_MAX_DURATION_MS, FILE_SPEECH_MIME, FILE_SPEECH_OPERATION, FILE_SPEECH_SERVICE, fileSpeechAudioKey, parseFileSpeechAudio } from "../_shared/file-speech.ts";
+import { FILE_SPEECH_AUDIO_NAME, FILE_SPEECH_BUCKET, FILE_SPEECH_KEY_PREFIX, FILE_SPEECH_MAX_DURATION_MS, FILE_SPEECH_MIME, FILE_SPEECH_OPERATION, FILE_SPEECH_SERVICE, fileSpeechAudioKey, fileSpeechReserveCredits, parseFileSpeechAudio } from "../_shared/file-speech.ts";
 import { libraryShotAction } from "../_shared/library-shot-edge.ts";
 import { LIBRARY_VISUAL_PREFIX } from "../_shared/library-visual.ts";
 import { commitLibraryVisual, getLibraryVisual, libraryVisualCapabilities, prepareLibraryVisual } from "../_shared/library-visual-edge.ts";
@@ -39,6 +39,7 @@ interface UnderstandJob {
   hold_id: string;
   estimated_credits: number;
   actual_credits: number | null;
+  actual_milli?: number | null;
   pricing_version: number;
   result_text: string | null;
   deleted_at: string | null;
@@ -98,9 +99,11 @@ function jobResponse(job: UnderstandJob, cors: HeadersInit, uploadUrl?: string):
   const common = {
     status: job.status,
     job_id: job.id,
+    ...(job.actual_milli != null ? { actual_milli: job.actual_milli } : {}),
     charge: {
       estimated: job.estimated_credits,
       actual: job.actual_credits,
+      ...(job.actual_milli != null ? { actual_milli: job.actual_milli } : {}),
       transaction_id: job.hold_id,
       pricing_version: job.pricing_version,
     },
@@ -160,33 +163,46 @@ async function replicationCapabilities(admin: SupabaseClient) {
   });
 }
 
-// true = an individually authorized pilot, false = public, null = recover only.
-function fileSpeechPilotMode(userId: string): boolean | null {
-  const pilotUserId = Deno.env.get("FILE_SPEECH_PILOT_USER_ID")?.trim();
-  if (pilotUserId) return pilotUserId === userId ? true : null;
-  return Deno.env.get("FILE_SPEECH_ENABLED") === "true" ? false : null;
+interface FileSpeechQuote {
+  available: boolean;
+  credits: number | null;
+  max_duration_ms: number;
+  billing_mode?: "actual_usage_1_6x";
+  milli_per_hour?: number;
+  ceiling_credits_per_hour?: number;
 }
 
-async function fileSpeechCapabilities(admin: SupabaseClient, userId: string) {
-  const result = { available: false, credits: null as number | null, max_duration_ms: FILE_SPEECH_MAX_DURATION_MS };
-  const pilot = fileSpeechPilotMode(userId);
-  if (pilot === null) return result;
+async function fileSpeechPricing(admin: SupabaseClient, userId: string): Promise<{ quote: FileSpeechQuote; pilot: boolean | null }> {
+  const closed = { available: false, credits: null, max_duration_ms: FILE_SPEECH_MAX_DURATION_MS };
+  const publicEnabled = Deno.env.get("FILE_SPEECH_ENABLED") === "true";
+  const pilotUser = Deno.env.get("FILE_SPEECH_PILOT_USER_ID")?.trim();
+  const pilotAllowed = pilotUser === userId;
+  if (!publicEnabled && !pilotAllowed) return { quote: closed, pilot: null };
   const { data, error } = await admin.from("service_costs").select("active,unit_cost,parameters")
     .eq("service", FILE_SPEECH_SERVICE).maybeSingle();
   if (error) throw new ApiError("internal_error", "读取视频转录报价失败", true);
-  if (data && replicationPriceAvailable(data) && Number.isSafeInteger(data.unit_cost) &&
-      (data.parameters?.pilot_only === true) === pilot) {
-    result.available = true;
-    result.credits = Number(data.unit_cost);
-  }
-  return result;
+  const parameters = data?.parameters;
+  const metered = parameters?.billing_mode === "actual_usage_1_6x";
+  // Legacy pilot configuration takes precedence until the public metered catalogue is installed.
+  const pilot = (!metered && pilotUser) || parameters?.pilot_only === true
+    ? pilotAllowed ? true : null
+    : publicEnabled ? false : null;
+  if (pilot === null || !data || !replicationPriceAvailable(data) || !Number.isSafeInteger(data.unit_cost) ||
+      (parameters?.pilot_only === true) !== pilot) return { quote: closed, pilot };
+  const quote = { ...closed, available: true, credits: Number(data.unit_cost) };
+  if (!metered) return { quote, pilot };
+  const milli_per_hour = parameters.milli_per_hour;
+  const ceiling_credits_per_hour = parameters.ceiling_credits_per_hour;
+  if (!Number.isSafeInteger(milli_per_hour) || milli_per_hour <= 0 ||
+      ceiling_credits_per_hour !== data.unit_cost || milli_per_hour > ceiling_credits_per_hour * 1000) return { quote: closed, pilot: null };
+  return { pilot, quote: { ...quote, billing_mode: "actual_usage_1_6x", milli_per_hour, ceiling_credits_per_hour } };
 }
 
 async function prepareFileSpeech(admin: SupabaseClient, userId: string, raw: Record<string, unknown>, cors: HeadersInit) {
   const key = raw.idempotency_key;
   const credits = raw.expected_credits;
   if (typeof key !== "string" || !key.startsWith(FILE_SPEECH_KEY_PREFIX) || key.length > 200 ||
-      typeof credits !== "number" || !Number.isSafeInteger(credits) || credits <= 0) {
+      typeof credits !== "number" || !Number.isSafeInteger(credits) || credits <= 0 || credits > 2147483647) {
     throw new ApiError("invalid_request", "视频转录需要有效的任务编号和已确认报价");
   }
   let audio;
@@ -195,13 +211,21 @@ async function prepareFileSpeech(admin: SupabaseClient, userId: string, raw: Rec
   } catch {
     throw new ApiError("invalid_request", "音轨格式、大小或时长不符合转录要求");
   }
+  const pricing = await fileSpeechPricing(admin, userId).catch(() => null);
+  const ceiling = pricing?.quote.ceiling_credits_per_hour;
+  const staleQuote = () => new ApiError("invalid_request", "视频转录价格已变化，请重新核对报价", false, 409);
+  if (ceiling != null && credits !== fileSpeechReserveCredits(audio.source_duration_ms, ceiling)) {
+    // Existing uploads and settlements keep their frozen quote even when the live catalogue changes.
+    const original = await admin.from("understand_jobs").select("id").eq("user_id", userId).eq("idempotency_key", key).maybeSingle();
+    if (!original.error && !original.data) throw staleQuote();
+  }
   const manifest = JSON.stringify({ schema_version: 1, operation: FILE_SPEECH_OPERATION, audio });
   const { data, error } = await admin.rpc("begin_file_speech_upload", {
     p_user_id: userId, p_key: key, p_hash: await sha256Hex(manifest), p_expected_credits: credits,
-    p_source_duration_ms: audio.source_duration_ms, p_pilot: fileSpeechPilotMode(userId),
+    p_source_duration_ms: audio.source_duration_ms, p_pilot: pricing?.pilot ?? null,
     ...usageParameters(),
   });
-  if (error?.details === "stale_quote") throw new ApiError("invalid_request", "视频转录价格已变化，请重新核对报价", false, 409);
+  if (error?.details === "stale_quote") throw staleQuote();
   if (error?.details === "file_speech_closed") throw new ApiError("not_configured", "整段转录暂未开放", false, 503);
   if (error?.details === "file_speech_pilot_used") throw new ApiError("invalid_request", "本次试转录名额已使用。已提交的任务可在原视频预览中恢复。", false, 409);
   if (error?.details === "price_unavailable") throw new ApiError("not_configured", "视频转录暂无可用报价");
@@ -263,9 +287,18 @@ Deno.serve(async (request) => {
       if (typeof raw.job_id !== "string") throw new ApiError("invalid_request", "缺少画面分析任务编号");
       return await getLibraryVisual(admin, user.id, "id", raw.job_id, cors);
     }
-    if (raw.action === "file-speech-capabilities") return jsonResponse(await fileSpeechCapabilities(admin, user.id), 200, cors);
-    if (raw.action === "file-speech-prepare") return await prepareFileSpeech(admin, user.id, raw, cors);
+    if (raw.action === "file-speech-capabilities") return jsonResponse((await fileSpeechPricing(admin, user.id)).quote, 200, cors);
+    if (raw.action === "file-speech-prepare" || raw.action === "file-speech-begin") return await prepareFileSpeech(admin, user.id, raw, cors);
     if (raw.action === "file-speech-commit") return await commitFileSpeech(admin, user.id, raw.job_id, cors);
+    if (raw.action === "get-job") {
+      if (typeof raw.job_id !== "string") throw new ApiError("invalid_request", "缺少 job_id");
+      try {
+        return jobResponse(await ownJob(admin, user.id, raw.job_id), cors);
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 404) throw error;
+        return await getLibraryVisual(admin, user.id, "id", raw.job_id, cors);
+      }
+    }
     if (raw.action === "get-by-key") {
       if (typeof raw.idempotency_key === "string" && raw.idempotency_key.startsWith(LIBRARY_VISUAL_PREFIX) && raw.idempotency_key.length <= 200) {
         return await getLibraryVisual(admin, user.id, "idempotency_key", raw.idempotency_key, cors);

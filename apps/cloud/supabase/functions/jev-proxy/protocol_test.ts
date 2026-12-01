@@ -12,6 +12,111 @@ import { handler } from "./index.ts";
 const image = btoa(String.fromCharCode(255, 216, 255, 217));
 const target = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
 
+Deno.test("video tags use only text, gate new work, replay the original result, and refund invalid usage", async () => {
+  const env = {
+    SUPABASE_URL: "https://video-db.test", SUPABASE_PUBLISHABLE_KEY: "fixture-public", SUPABASE_SECRET_KEY: "fixture-secret",
+    BOWERBIRD_CLOUD_MOCK: "false", ARK_API_KEY: "fixture-ark", ARK_BASE_URL: "https://ark-video.test/api/v3",
+    ARK_VIDEO_TEXT_TAG_MODEL: "fixture-text-model", ARK_LIBRARY_VISUAL_MODEL: "fixture-visual",
+    VIDEO_TEXT_TAGGING_ENABLED: "false",
+  };
+  const previous = Object.fromEntries(Object.keys(env).map(name => [name, Deno.env.get(name)]));
+  for (const [name, value] of Object.entries(env)) Deno.env.set(name, value);
+  const originalFetch = globalThis.fetch;
+  const rows = new Map<string, Record<string, unknown>>();
+  let pricingReady = false, providerCalls = 0, badUsage = false, finishes = 0;
+  const rates = { input: 25600, cached: 5120, output: 86400 };
+  const tally = { prompt_tokens: 1000, completion_tokens: 200, prompt_tokens_details: { cached_tokens: 300 } };
+  const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {
+    status, headers: { "content-type": "application/json" },
+  });
+  globalThis.fetch = async (input, init) => {
+    const req = new Request(input, init);
+    const url = new URL(req.url);
+    if (url.host === "video-db.test") {
+      if (url.pathname === "/auth/v1/user") return json({ id: target, email: "fixture@example.test" });
+      if (url.pathname === "/rest/v1/service_costs") {
+        assertEquals(url.searchParams.get("service"), "eq.library_video_text_tags");
+        return json([{ active: pricingReady, unit_cost: 1, pricing_version: 20261201,
+          parameters: { pricing_ready: pricingReady, billing_mode: "actual_token_1_6x", rates_nano: rates } }]);
+      }
+      const body = await req.json();
+      assertEquals(body.p_user_id, target);
+      if (url.pathname.endsWith("/begin_video_text_tag_request")) {
+        const existing = rows.get(body.p_key);
+        if (existing) return json({ claimed: false, request: existing });
+        if (!body.p_enabled || !pricingReady) {
+          return json({ code: "P0001", details: body.p_enabled ? "price_unavailable" : "video_text_closed", message: "closed" }, 400);
+        }
+        assertEquals(body.p_expected_credits, 1);
+        assertEquals(body.p_pricing_version, 20261201);
+        const row = { id: body.p_key, status: "processing" };
+        rows.set(body.p_key, row);
+        return json({ claimed: true, request: row, provider_model: "frozen-model" });
+      }
+      if (url.pathname.endsWith("/finish_video_text_tag_request")) {
+        finishes++;
+        const row = { ...rows.get(body.p_request_id), status: body.p_status, result: body.p_result,
+          actual_milli: body.p_status === "succeeded" ? 37 : null, provider_receipt: body.p_receipt };
+        rows.set(body.p_request_id, row);
+        return json(row);
+      }
+    }
+    if (url.host === "ark-video.test") {
+      providerCalls++;
+      const body = await req.json();
+      assertEquals(body.model, "fixture-text-model");
+      assertEquals(body.max_tokens, 1200);
+      assertEquals(body.response_format, { type: "json_object" });
+      assertEquals(body.messages[0].content.map((part: {type:string}) => part.type), ["text"]);
+      assertEquals(body.messages[0].content[0].text.includes("一段口播"), true);
+      return json({ id: "fixture-result", model: "fixture-text-model", usage: badUsage ? { prompt_tokens: 2 } : tally,
+        choices: [{ finish_reason: "stop", message: { content: '{"matched_label_ids":["poster"]}' } }] });
+    }
+    throw new Error("unexpected request " + url);
+  };
+  const call = (body: unknown, signedIn = true) => handler(new Request("https://test.invalid", {
+    method: "POST", body: JSON.stringify(body), headers: signedIn ? { authorization: "Bearer fixture" } : {},
+  }));
+  const judge = { action: "video_text_judge", idempotency_key: "successful", sources: { transcript: "一段口播" },
+    labels: [{ id: "poster", name: "海报", definition: "海报版式", enabled: true }], expected_credits: 1, pricing_version: 20261201 };
+  const caps = { action: "video_text_capabilities" };
+  try {
+    assertEquals((await call(caps, false)).status, 401);
+    assertEquals((await (await call(caps)).json()).available, false);
+    assertEquals((await call(judge)).status, 503);
+    Deno.env.set("VIDEO_TEXT_TAGGING_ENABLED", "true");
+    assertEquals((await (await call(caps)).json()).available, false);
+    assertEquals((await call(judge)).status, 503);
+    pricingReady = true;
+    assertEquals(await (await call(caps)).json(), {
+      available: true, credits: 1, pricing_version: 20261201, billing_mode: "actual_token_1_6x", rates_nano: rates,
+    });
+    for (const invalid of [{ ...judge, video: {} }, { ...judge, sources: { transcript: "中".repeat(8001) } },
+      { ...judge, labels: [{ ...judge.labels[0], image: "data:image/jpeg" }] },
+      { ...judge, labels: [{ ...judge.labels[0], enabled: false }] }]) {
+      assertEquals((await call(invalid)).status, 400);
+    }
+    assertEquals(providerCalls, 0);
+    const result = { matched_label_ids: ["poster"], actual_milli: 37, usage: tally };
+    assertEquals(await (await call(judge)).json(), result);
+    Deno.env.set("VIDEO_TEXT_TAGGING_ENABLED", "false");
+    assertEquals(await (await call(judge)).json(), result);
+    assertEquals([providerCalls, finishes], [1, 1]);
+    Deno.env.set("VIDEO_TEXT_TAGGING_ENABLED", "true");
+    badUsage = true;
+    assertEquals((await call({ ...judge, idempotency_key: "failed" })).status, 502);
+    assertEquals(rows.get("failed")?.status, "failed");
+    assertEquals((await call({ ...judge, idempotency_key: "failed" })).status, 422);
+    assertEquals([providerCalls, finishes], [2, 2]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) Deno.env.delete(name);
+      else Deno.env.set(name, value);
+    }
+  }
+});
+
 Deno.test("video sources accept either current text or both, with a shared byte budget", () => {
   assertEquals(videoTextInput({ transcript: " 第一条 " }), { transcript: "第一条" });
   assertEquals(videoTextInput({ description: "球员挥拍" }), { description: "球员挥拍" });
@@ -164,6 +269,7 @@ Deno.test("Authenticated synchronous proxy uses server secret, same-image free f
     BOWERBIRD_CLOUD_MOCK: "false",
     ARK_API_KEY: "ark-test",
     ARK_VISION_MODEL: "vision-test",
+    VIDEO_TEXT_TAGGING_ENABLED: "false",
   };
   const previous = Object.fromEntries(
     Object.keys(vars).map((k) => [k, Deno.env.get(k)]),
@@ -270,10 +376,10 @@ Deno.test("Authenticated synchronous proxy uses server secret, same-image free f
     assertEquals((await call(input(), false)).status, 401);
     assertEquals(upstreamCalls, 0);
     const closed = await call({ action: "video_text_capabilities" });
-    assertEquals(await closed.json(), { available: false, credits: null });
+    assertEquals(await closed.json(), { available: false, credits: null, pricing_version: null, billing_mode: null, rates_nano: null });
     assertEquals((await call({
       action: "video_text_judge", idempotency_key: "video-v1", sources: { transcript: "测试口播" },
-    })).status, 503);
+    })).status, 400);
     assertEquals((await call({
       action: "video_text_judge", idempotency_key: "video-v1", sources: { transcript: "测试口播" }, images: [image],
     })).status, 400);

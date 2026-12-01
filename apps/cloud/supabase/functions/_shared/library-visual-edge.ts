@@ -7,7 +7,7 @@ import {
   libraryVisualVideoKey, parseLibraryVisualVideo,
 } from "./library-visual.ts";
 
-type Parent = { credits: number; hold_id: string; pricing_version: number; expires_at: string; finished_status: string | null };
+type Parent = { credits: number; hold_id: string; pricing_version: number; expires_at: string; finished_status: string | null; actual_milli?: number | null };
 type Segment = { id: string; status: string; video: unknown; result_text: string | null; error_code: string | null; safe_message: string | null };
 
 function enabled() { return Deno.env.get("LIBRARY_VISUAL_ENABLED") === "true"; }
@@ -18,19 +18,23 @@ async function sha256(bytes: Uint8Array<ArrayBuffer>) {
 }
 
 export async function libraryVisualCapabilities(admin: SupabaseClient) {
-  const unavailable = { available: false, credits_per_hour: null, pricing_version: null, max_segment_duration_ms: LIBRARY_VISUAL_MAX_SEGMENT_MS };
+  const unavailable = { available: false, credits_per_hour: null, pricing_version: null,
+    max_segment_duration_ms: LIBRARY_VISUAL_MAX_SEGMENT_MS, billing_mode: null, rates_nano: null };
   if (!enabled()) return unavailable;
   const { data, error } = await admin.from("service_costs").select("active,unit_cost,pricing_version,parameters")
     .eq("service", LIBRARY_VISUAL_SERVICE).maybeSingle();
   if (error) throw new ApiError("internal_error", "画面分析报价读取失败", true);
   return data?.active && data.parameters?.pricing_ready === true && Number.isSafeInteger(data.unit_cost) && data.unit_cost > 0
-    ? { ...unavailable, available: true, credits_per_hour: Number(data.unit_cost), pricing_version: Number(data.pricing_version) }
+    ? { ...unavailable, available: true, credits_per_hour: Number(data.unit_cost), pricing_version: Number(data.pricing_version),
+      billing_mode: data.parameters.billing_mode ?? null, rates_nano: data.parameters.rates_nano ?? null }
     : unavailable;
 }
 
 function response(segment: Segment, parent: Parent, cors: HeadersInit, uploadUrl?: string): Response {
-  const common = { job_id: segment.id, charge: {
-    estimated: parent.credits, actual: parent.finished_status === "succeeded" ? parent.credits : null,
+  const metered = parent.actual_milli != null ? { actual_milli: parent.actual_milli } : {};
+  const common = { job_id: segment.id, ...metered, charge: {
+    estimated: parent.credits, actual: parent.finished_status === "succeeded" && parent.actual_milli == null ? parent.credits : null,
+    ...metered,
     refunded: parent.finished_status === "failed",
     transaction_id: parent.hold_id, pricing_version: parent.pricing_version,
   } };

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "../store";
 import { accountEntitlement } from "../lib/entitlement";
 import { userErrorMessage } from "../lib/userError";
-import { quoteVideoTranscript, refreshVideoTranscriptTiming, startVideoTranscript, useVideoTranscript, type useVideoTranscriptPrice } from "../lib/videoTranscript";
+import { formatMilliBcoin, quoteVideoTranscript, refreshVideoTranscriptTiming, startVideoTranscript, transcriptDurationPrice, useVideoTranscript, type useVideoTranscriptPrice } from "../lib/videoTranscript";
 import { VideoTranscriptReader } from "./VideoTranscriptReader";
 import { BcoinAmount } from "./BcoinAmount";
 
@@ -24,7 +24,8 @@ export function VideoTranscriptPanel({ assetId, sourceKey, active, durationSecon
   const { transcript, error: loadError, update, refresh } = useVideoTranscript(assetId, sourceKey, owner);
   const balances = entitlement?.offline_state === "fresh" ? entitlement.balances : null;
   const balance = balances ? balances.daily + balances.sub + balances.topup : null;
-  const insufficient = price.credits !== null && balance !== null && balance < price.credits;
+  const displayed = transcriptDurationPrice(price, durationSeconds);
+  const insufficient = displayed.credits !== null && balance !== null && balance < displayed.credits;
   const mediaLabel = mediaKind === "audio" ? "音频" : "视频";
   const durationLimit = price.maxDurationMs ?? (mediaKind === "audio" ? 7_200_000 : undefined);
   const overLimit = durationSeconds != null && Number.isFinite(durationSeconds) && durationLimit != null
@@ -61,7 +62,7 @@ export function VideoTranscriptPanel({ assetId, sourceKey, active, durationSecon
 
   async function start(resume: boolean) {
     if (pending.current || !owner || !active) return;
-    const expectedCredits = resume ? undefined : price.credits ?? undefined;
+    const expectedCredits = resume ? undefined : displayed.credits ?? undefined;
     if (!resume && (expectedCredits === undefined || overLimit || insufficient || priceNeedsRefresh)) return;
     const requestContext = context.current;
     if (!isCurrent(requestContext, owner)) return;
@@ -133,9 +134,11 @@ export function VideoTranscriptPanel({ assetId, sourceKey, active, durationSecon
   } else if (transcript?.status === "completed") {
     content = onRead ? <>
       <p role="status">已完成转录。</p>
+      {transcript.actualMilli != null && <p>实际扣除 {formatMilliBcoin(transcript.actualMilli)}</p>}
       <button type="button" className="app-button-primary" onClick={onRead}>查看转录文稿</button>
     </> : <>
       <VideoTranscriptReader transcript={transcript} onSeek={onSeek}/>
+      {transcript.actualMilli != null && <p>实际扣除 {formatMilliBcoin(transcript.actualMilli)}</p>}
       {(transcript.canRefreshTiming && owner || timingError?.owner === owner) && <div className="video-analysis-reader-note">
         {timingError && timingError.owner === owner && <p role="alert">{timingError.message}</p>}
         {transcript.canRefreshTiming && owner && <div className="video-analysis-repair">
@@ -147,7 +150,8 @@ export function VideoTranscriptPanel({ assetId, sourceKey, active, durationSecon
     </>;
   } else if (transcript?.status === "no_audio" || transcript?.status === "no_speech") {
     const noAudio = mediaKind === "audio" ? "此音频没有可用音轨。" : "此视频没有音轨。";
-    content = <p role="status">{transcript.status === "no_audio" ? noAudio : "未识别到语音。"}</p>;
+    content = <><p role="status">{transcript.status === "no_audio" ? noAudio : "未识别到语音。"}</p>
+      {transcript.actualMilli != null && <p>实际扣除 {formatMilliBcoin(transcript.actualMilli)}</p>}</>;
   } else {
     let action;
     if (transcript?.cloudPending) {
@@ -159,7 +163,7 @@ export function VideoTranscriptPanel({ assetId, sourceKey, active, durationSecon
       action = <p>请先登录 Bowerbird 账号。</p>;
     } else if (price.loading || priceNeedsRefresh) {
       action = <p role="status">正在读取转录价格…</p>;
-    } else if (price.credits === null) {
+    } else if (displayed.credits === null) {
       const message = price.connectionError ? "暂时无法连接转录服务。"
         : price.reason === "pilot_exhausted" ? "本次试转录名额已使用。" : `${mediaLabel}转录服务暂不可用。`;
       action = <>
@@ -172,9 +176,10 @@ export function VideoTranscriptPanel({ assetId, sourceKey, active, durationSecon
     } else {
       action = <>
         {mediaKind === "audio" && <p>将完整音轨发送至 Bowerbird Cloud，文稿保存在素材库。</p>}
+        {displayed.metered && <p>按实际音轨时长 1.6× 结算{displayed.estimatedMilli != null && <> · 预计 {formatMilliBcoin(displayed.estimatedMilli)}</>}</p>}
         {insufficient && <p role="status">可用积分不足，请补充积分后继续。</p>}
         <button type="button" className="app-button-primary" disabled={!active || insufficient} onClick={() => void start(false)}>
-          转录 · <BcoinAmount amount={price.credits}/>
+          转录 · {displayed.metered && "预留上限 "}<BcoinAmount amount={displayed.credits}/>
         </button>
       </>;
     }

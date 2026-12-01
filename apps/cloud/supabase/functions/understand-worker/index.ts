@@ -65,6 +65,7 @@ interface JobRow {
   upstream_submitted_at: string | null;
   operation: string;
   file_speech_source_duration_ms: number | null;
+  file_speech_verified_duration_ms?: number | null;
 }
 
 function scalar<T>(value: T | T[] | null): T | null {
@@ -86,6 +87,10 @@ async function actionCleanupExpired(admin: SupabaseClient): Promise<Response> {
   if (reconciled.error) throw new ApiError("internal_error", "失联理解任务对账失败", true);
   const classification = await admin.rpc("cleanup_classification");
   if (classification.error) throw new ApiError("internal_error", "过期分类请求清理失败", true);
+  const videoTags = await admin.rpc("reconcile_video_text_tag_requests", { p_limit: 100 });
+  if (videoTags.error && !["PGRST202", "42883"].includes(videoTags.error.code)) {
+    throw new ApiError("internal_error", "过期视频打标签请求清理失败", true);
+  }
   return jsonResponse(await cleanupTextJobs(admin, "understand_jobs"));
 }
 
@@ -102,9 +107,10 @@ async function actionClaim(admin: SupabaseClient, workerId: string, fileSpeechCa
   // PostgREST serializes a NULL composite return as an all-null object, not JSON null.
   if (!job?.id) return jsonResponse({ job: null });
   const bucket = admin.storage.from(BUCKET);
-  let fileSpeech: { submittedAt: string | null; audioUrl: string | null; sourceDurationMs: number | null } | undefined;
+  let fileSpeech: { submittedAt: string | null; audioUrl: string | null; sourceDurationMs: number | null; verifiedDurationMs?: number } | undefined;
   if (job.operation === FILE_SPEECH_OPERATION) {
     fileSpeech = { submittedAt: job.upstream_submitted_at, audioUrl: null, sourceDurationMs: job.file_speech_source_duration_ms };
+    if (job.file_speech_verified_duration_ms != null) fileSpeech.verifiedDurationMs = job.file_speech_verified_duration_ms;
     if (!job.upstream_submitted_at) {
       const audio = await bucket.createSignedUrl(fileSpeechAudioKey(job.id), SPEECH_AUDIO_URL_SECONDS);
       if (audio.error || !audio.data?.signedUrl) throw new ApiError("internal_error", "音轨读取地址签发失败", true);
@@ -215,9 +221,14 @@ async function actionSubmitted(admin: SupabaseClient, body: Record<string, unkno
   const jobId = typeof body.jobId === "string" ? body.jobId : "";
   const leaseId = typeof body.leaseId === "string" ? body.leaseId : "";
   if (!jobId || !leaseId) throw new ApiError("invalid_request", "缺少 jobId/leaseId");
+  const duration = body.verifiedDurationMs;
+  if (duration !== undefined && (typeof duration !== "number" || !Number.isSafeInteger(duration) || duration <= 0)) {
+    throw new ApiError("invalid_request", "核验音轨时长无效");
+  }
   const result = await admin.rpc("mark_understand_job_submitted", {
     p_job_id: jobId,
     p_lease_id: leaseId,
+    ...(duration !== undefined ? { p_verified_duration_ms: duration } : {}),
   });
   if (result.error) throw new ApiError("invalid_request", "无法登记方舟请求提交", false, 409);
   const job = scalar(result.data) as JobRow;
@@ -263,10 +274,12 @@ async function actionComplete(
     p_error_code: typeof body.safeErrorCode === "string" ? body.safeErrorCode.slice(0, 80) : null,
     p_safe_message: typeof body.safeMessage === "string" ? body.safeMessage.slice(0, 500) : null,
     ...(fileSpeechCapable ? { p_file_speech_capable: true } : {}),
+    ...(fileSpeechCapable && status === "succeeded" && body.providerReceipt !== undefined ? { p_receipt: body.providerReceipt } : {}),
   });
   if (result.error) throw new ApiError("internal_error", "理解任务结算失败", true);
-  const job = scalar(result.data) as { status: string; actual_credits?: number | null };
-  return jsonResponse({ jobId, status: job.status, actualCredits: job.actual_credits ?? null });
+  const job = scalar(result.data) as { status: string; actual_credits?: number | null; actual_milli?: number | null };
+  return jsonResponse({ jobId, status: job.status, actualCredits: job.actual_credits ?? null,
+    ...(job.actual_milli != null ? { actualMilli: job.actual_milli } : {}) });
 }
 
 Deno.serve(async (request) => {

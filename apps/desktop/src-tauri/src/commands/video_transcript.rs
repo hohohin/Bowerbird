@@ -125,6 +125,8 @@ pub struct VideoTranscript {
     price_changed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     can_refresh_timing: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    actual_milli: Option<i64>,
 }
 
 impl VideoTranscript {
@@ -140,6 +142,7 @@ impl VideoTranscript {
             quote_required: None,
             price_changed: None,
             can_refresh_timing: None,
+            actual_milli: None,
         }
     }
 
@@ -223,6 +226,9 @@ struct Segmentation {
 pub struct TranscriptQuote {
     source_hash: String,
     duration_seconds: f64,
+    billing_mode: Option<String>,
+    reserve_credits: Option<i64>,
+    estimated_milli: Option<i64>,
     charge_required: bool,
     cloud_pending: bool,
     no_audio: bool,
@@ -649,12 +655,12 @@ async fn start_file_speech(
     if !capability.available {
         return Err(invalid(file_speech::UNAVAILABLE));
     }
-    if capability.credits != Some(credits) {
-        return Err(invalid(file_speech::PRICE_CHANGED));
-    }
     let source_duration_ms = (run.source_duration_seconds * 1000.0).ceil() as u64;
     if source_duration_ms > capability.max_duration_ms {
         return Err(invalid("素材时长超过当前转录服务上限，请先裁剪后重试"));
+    }
+    if capability.reserve(source_duration_ms) != Some(credits) {
+        return Err(invalid(file_speech::PRICE_CHANGED));
     }
     let key = format!("file-speech:{}", uuid::Uuid::new_v4());
     let audio_path = file_speech::audio_path(run.root, &key);
@@ -779,7 +785,9 @@ async fn run_file_speech(
                         .terminal = true;
                     return Err(job.message("原转录结果已过期"));
                 };
-                return parse_full_result(text, source_duration_ms);
+                let mut transcript = parse_full_result(text, source_duration_ms)?;
+                transcript.actual_milli = job.actual_milli;
+                return Ok(transcript);
             }
             "failed" | "cancelled" => {
                 record
@@ -1009,6 +1017,9 @@ pub async fn video_transcript_capabilities(
             credits: None,
             max_duration_ms: (speech::MAX_FULL_AUDIO_SECONDS * 1000.0) as u64,
             reason: None,
+            billing_mode: None,
+            milli_per_hour: None,
+            ceiling_credits_per_hour: None,
         });
     };
     file_speech::Service {
@@ -1024,6 +1035,8 @@ pub async fn video_transcript_capabilities(
 pub async fn video_transcript_quote(
     db: State<'_, Arc<Database>>,
     paths: State<'_, Arc<LibraryPaths>>,
+    cloud: State<'_, CloudClient>,
+    auth: State<'_, AuthClient>,
     asset_id: String,
 ) -> AppResult<TranscriptQuote> {
     let db = db.inner().clone();
@@ -1040,12 +1053,23 @@ pub async fn video_transcript_quote(
     let candidate = !record.view.is_complete() && !pending && !running;
     let no_audio = record.view.status == Status::NoAudio
         || (candidate && !speech::has_audio_track(&source.path).await?);
+    let owner = auth.snapshot().user_id;
+    let billing = if let Some(owner) = owner.as_deref().filter(|_| candidate && !no_audio) {
+        (file_speech::Service { cloud: &cloud, auth: &auth, owner }).capabilities().await.ok()
+            .filter(|caps| caps.available && caps.billing_mode.is_some())
+    } else {
+        None
+    };
+    let duration_ms = (source.duration_seconds * 1000.0).ceil() as u64;
     if FileStamp::read(&source.path).as_ref().ok() != Some(&source.stamp) {
         return Err(invalid("读取期间原件已变化，请重新获取报价"));
     }
     Ok(TranscriptQuote {
         source_hash: source.hash,
         duration_seconds: source.duration_seconds,
+        billing_mode: billing.as_ref().and_then(|caps| caps.billing_mode.clone()),
+        reserve_credits: billing.as_ref().and_then(|caps| caps.reserve(duration_ms)),
+        estimated_milli: billing.as_ref().and_then(|caps| caps.estimate_milli(duration_ms)),
         charge_required: candidate && !no_audio,
         cloud_pending: pending,
         no_audio,

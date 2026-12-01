@@ -89,13 +89,15 @@ export function parseLibraryVisualResult(value: unknown, shot = false) {
     throw new Error("library_visual_result_invalid");
   }
   const receipt = providerReceipt(payload);
+  const metered = typeof receipt.usage.prompt_tokens === "number" && typeof receipt.usage.completion_tokens === "number";
   if (shot) {
     const fields = JSON.parse(text);
     if (!fields || Object.keys(fields).length !== 3 || !["description","first_frame_prompt","motion_prompt"].every(key => typeof fields[key] === "string" && fields[key].trim().length > 0) ||
-        typeof receipt.usage.prompt_tokens !== "number" || typeof receipt.usage.completion_tokens !== "number") {
+        !metered) {
       throw new Error("invalid_library_shot_response");
     }
   }
+  if (!metered) throw new Error("library_visual_usage_invalid");
   return { text, ...receipt };
 }
 

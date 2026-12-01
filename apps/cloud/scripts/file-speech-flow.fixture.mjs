@@ -28,11 +28,12 @@ function postgresAdapter(q, user, otherUser, bucket) {
     reconcile_stale_understand_jobs: ['p_limit'],
     expire_unsubmitted_text_jobs: ['p_table'],
     cleanup_classification: [],
+    reconcile_video_text_tag_requests: ['p_limit'],
     claim_understand_job: ['p_worker_id', 'p_lease_seconds', 'p_file_speech_capable'],
     heartbeat_understand_job: ['p_job_id', 'p_lease_id', 'p_lease_seconds'],
-    mark_understand_job_submitted: ['p_job_id', 'p_lease_id'],
+    mark_understand_job_submitted: ['p_job_id', 'p_lease_id', 'p_verified_duration_ms'],
     defer_file_speech_job: ['p_job_id', 'p_lease_id'],
-    complete_understand_job: ['p_job_id', 'p_lease_id', 'p_status', 'p_result_text', 'p_error_code', 'p_safe_message', 'p_file_speech_capable'],
+    complete_understand_job: ['p_job_id', 'p_lease_id', 'p_status', 'p_result_text', 'p_error_code', 'p_safe_message', 'p_file_speech_capable', 'p_receipt'],
   };
   return {
     auth: {
@@ -100,7 +101,7 @@ function postgresAdapter(q, user, otherUser, bucket) {
   };
 }
 
-export async function verifyFileSpeechFlow(q, root) {
+export async function verifyFileSpeechFlow(q, root, metered) {
   const user = randomUUID();
   const otherUser = randomUUID();
   await q('insert into auth.users(id) values($1),($2)', [user, otherUser]);
@@ -174,7 +175,7 @@ export async function verifyFileSpeechFlow(q, root) {
     await import('../supabase/functions/understand-worker/index.ts');
     assert.equal(handlers.length, 2);
     const [proxy, control] = handlers;
-    await testScenarios({ q, proxy, control, signed, store, storagePath, put, env, user,
+    await testScenarios({ q, proxy, control, signed, store, storagePath, put, env, user, metered,
       preserve: key => { preserveOnDelete = key; } });
   } finally {
     hooks.deregister();
@@ -184,7 +185,7 @@ export async function verifyFileSpeechFlow(q, root) {
   }
 }
 
-async function testScenarios({ q, proxy, control, signed, store, storagePath, put, env, user, preserve }) {
+async function testScenarios({ q, proxy, control, signed, store, storagePath, put, env, user, preserve, metered }) {
   const post = (handler, endpoint, token, body) => handler(new Request(endpoint, {
     method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-worker-id': 'fixture-cleanup' },
     body: JSON.stringify(body),
@@ -202,12 +203,14 @@ async function testScenarios({ q, proxy, control, signed, store, storagePath, pu
   const ready = await userPost({ action: 'file-speech-capabilities' });
   assert.equal(ready.available, true);
   let workerSequence = 0;
-  const request = async (seconds, { crash = false, terminalFailure = false, unknown = false } = {}) => {
+  const request = async (seconds, { crash = false, terminalFailure = false, unknown = false, providerDuration } = {}) => {
     const bytes = makeAudio(seconds);
     const key = keyFor(randomUUID());
     const duration = Math.round(seconds * 1000);
     const manifest = { bytes: bytes.length, sha256: hash(bytes), duration_ms: duration, source_duration_ms: duration };
-    const prepare = { action: 'file-speech-prepare', idempotency_key: key, expected_credits: ready.credits, audio: manifest };
+    const reserve = providerDuration ? Math.max(1, Math.ceil(seconds * metered.unit_cost / 3600)) : ready.credits;
+    const prepare = { action: providerDuration ? 'file-speech-begin' : 'file-speech-prepare',
+      idempotency_key: key, expected_credits: reserve, audio: manifest };
     const first = await userPost(prepare, 202);
     const jobId = first.job_id;
     const audioKey = fileSpeechAudioKey(jobId);
@@ -284,7 +287,8 @@ async function testScenarios({ q, proxy, control, signed, store, storagePath, pu
         assert.deepEqual(body, {});
         if (terminalFailure) return new Response(null, { headers: { 'X-Api-Status-Code': '55001010' } });
         if (unknown || ++queryCount === 1) return new Response(null, { headers: { 'X-Api-Status-Code': '20000001' } });
-        const transcript = { result: { text: transcriptText, utterances } };
+        const transcript = { result: { text: transcriptText, utterances },
+          ...(providerDuration ? { audio_info: { duration: providerDuration } } : {}) };
         return new Response(JSON.stringify(transcript), { headers: { 'X-Api-Status-Code': '20000000' } });
       };
       const fetch = async (...args) => {
@@ -327,7 +331,15 @@ async function testScenarios({ q, proxy, control, signed, store, storagePath, pu
       assert.equal((await state(jobId)).result_text, null);
     } else {
       const delivered = await find(key);
-      assert.equal(delivered.charge.actual, ready.credits);
+      if (providerDuration) {
+        const debit = Math.ceil(providerDuration * metered.parameters.milli_per_hour / 3_600_000);
+        assert.equal(delivered.actual_milli, debit);
+        assert.equal(delivered.charge.actual_milli, debit);
+        assert.equal((await state(jobId)).provider_receipt.actual_duration_ms, providerDuration);
+        assert.deepEqual(await userPost({ action: 'get-job', job_id: jobId }), delivered);
+      } else {
+        assert.equal(delivered.charge.actual, reserve);
+      }
       assert.equal(delivered.charge.transaction_id, first.charge.transaction_id);
       const result = JSON.parse(delivered.text);
       assert.equal(result.text, transcriptText);
@@ -337,7 +349,7 @@ async function testScenarios({ q, proxy, control, signed, store, storagePath, pu
       })));
       assert.equal(result.timingSource, 'doubao-speech');
       assert.deepEqual(await userPost(prepare), delivered);
-      assert.deepEqual(await entries(jobId), ['confirm']);
+      assert.deepEqual(await entries(jobId), providerDuration ? ['confirm', 'confirm'] : ['confirm']);
     }
     return { key, jobId, audioKey, requestKey };
   };
@@ -383,6 +395,21 @@ async function testScenarios({ q, proxy, control, signed, store, storagePath, pu
   console.log('PASS actual Edge TTL refusal and cleanup with PostgreSQL tombstones, two filesystem objects, partial-delete retry, preserved receipts and unresolved reservation');
 
   const capabilityRequest = { action: 'file-speech-capabilities' };
+  const [legacyPrice] = await q("select * from service_costs where service='library_file_speech'");
+  await q(`update service_costs set active=true,unit_cost=$1,pricing_version=$2,
+    parameters=$3::jsonb||'{"pricing_ready":true}'::jsonb where service='library_file_speech'`,
+    [metered.unit_cost, metered.pricing_version, metered.parameters]);
+  env.FILE_SPEECH_PILOT_USER_ID = user;
+  for (const token of [userToken, otherToken]) {
+    assert.deepEqual(await userPost(capabilityRequest, 200, token), {
+      available: true, credits: 26, max_duration_ms: 7_200_000, billing_mode: 'actual_usage_1_6x',
+      milli_per_hour: 25600, ceiling_credits_per_hour: 26,
+    });
+  }
+  await request(3, { providerDuration: 3100, crash: true });
+  await q("update service_costs set unit_cost=$1,pricing_version=$2,active=$3,parameters=$4 where service='library_file_speech'",
+    [legacyPrice.unit_cost, legacyPrice.pricing_version, legacyPrice.active, legacyPrice.parameters]);
+  console.log('PASS public metered quote, native MP3 verification, provider duration receipt and exact original-task readback');
   const unavailable = { available: false, credits: null, max_duration_ms: 7_200_000 };
   const beforePilot = makeAudio(2);
   const pilotKey = keyFor(randomUUID());

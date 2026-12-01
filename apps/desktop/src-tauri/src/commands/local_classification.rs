@@ -1,7 +1,10 @@
-use crate::core::local_classification::{data::Label, LocalClassifier, Status};
+use crate::cloud::{AuthClient, CloudClient};
+use crate::core::local_classification::{data::Label, video_text::TextRevision, LocalClassifier, Status};
 use crate::core::paths::LibraryPaths;
 use crate::core::settings::SettingsState;
 use crate::db::Database;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -12,18 +15,33 @@ pub struct VideoTextTagStatus {
     has_description: bool,
     available: bool,
     credits: Option<u32>,
+    pricing_version: Option<u32>,
+    billing_mode: Option<String>,
 }
 
 #[tauri::command]
 pub async fn video_text_tags_status(
     db: State<'_, Arc<Database>>,
+    cloud: State<'_, CloudClient>,
+    auth: State<'_, AuthClient>,
     asset_id: String,
 ) -> Result<VideoTextTagStatus, String> {
     let db = db.inner().clone();
-    tokio::task::spawn_blocking(move || video_text_status(&db, &asset_id))
+    let mut status = tokio::task::spawn_blocking(move || video_text_status(&db, &asset_id))
         .await
         .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    if let Some(owner) = auth.snapshot().user_id {
+        if let Ok((code, value)) = video_text_request(&cloud, &auth, &owner, json!({"action":"video_text_capabilities"})).await {
+            if code.is_success() && value["available"] == true && value["billing_mode"] == "actual_token_1_6x" {
+                status.credits = value["credits"].as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0);
+                status.pricing_version = value["pricing_version"].as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0);
+                status.available = status.credits.is_some() && status.pricing_version.is_some();
+                status.billing_mode = status.available.then(|| "actual_token_1_6x".into());
+            }
+        }
+    }
+    Ok(status)
 }
 
 fn video_text_status(db: &Database, asset_id: &str) -> crate::error::AppResult<VideoTextTagStatus> {
@@ -54,18 +72,107 @@ fn video_text_status(db: &Database, asset_id: &str) -> crate::error::AppResult<V
     if FileStamp::read(&path).ok().as_ref() != Some(&stamp) {
         return Ok(VideoTextTagStatus::default());
     }
-    // No provider has verified production pure-text usage, and the independent
-    // Bcoin service is not activated. This command only inspects the local record.
     Ok(status)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoTextTagOutcome {
+    applied_count: usize,
+    actual_milli: u32,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoTextTagError {
+    message: String,
+    retry_same_request: bool,
+}
+
+impl VideoTextTagError {
+    fn local(message: impl Into<String>) -> Self {
+        Self { message: message.into(), retry_same_request: false }
+    }
+}
+
+async fn video_text_request(
+    cloud: &CloudClient, auth: &AuthClient, owner: &str, body: Value,
+) -> Result<(reqwest::StatusCode, Value), VideoTextTagError> {
+    let endpoint = cloud.config().endpoint("jev-proxy")
+        .ok_or_else(|| VideoTextTagError::local("当前构建未配置 Bowerbird Cloud"))?;
+    let unknown = || VideoTextTagError { message: "视频打标签请求状态未确认，请按原请求重试".into(), retry_same_request: true };
+    let response = auth.send_authorized_for_user(cloud.http().post(endpoint).json(&body),
+        "视频文本打标签请求失败", owner).await.map_err(|_| unknown())?;
+    let code = response.status();
+    Ok((code, response.json().await.map_err(|_| unknown())?))
 }
 
 #[tauri::command]
 pub async fn video_text_tags_start(
+    app: AppHandle,
+    db: State<'_, Arc<Database>>,
+    cloud: State<'_, CloudClient>,
+    auth: State<'_, AuthClient>,
     asset_id: String,
     expected_credits: u32,
-) -> Result<(), String> {
-    let _ = (asset_id, expected_credits);
-    Err("视频文本打标签服务暂未开放".into())
+    pricing_version: u32,
+    expected_user_id: String,
+    request_id: String,
+) -> Result<VideoTextTagOutcome, VideoTextTagError> {
+    let account = auth.snapshot();
+    if !account.logged_in || account.user_id.as_deref() != Some(expected_user_id.as_str()) {
+        return Err(VideoTextTagError::local("请登录原 Bowerbird 账号后继续打标签"));
+    }
+    let attempt = uuid::Uuid::parse_str(&request_id).map_err(|_| VideoTextTagError::local("视频打标签请求编号无效"))?;
+    let snapshot_db = db.inner().clone();
+    let snapshot_asset = asset_id.clone();
+    let (revision, rules, labels, sources) = tokio::task::spawn_blocking(move || {
+        let db = &snapshot_db;
+        super::video_asset_revision::source(db, &snapshot_asset, super::video_asset_revision::SourceUsage::VideoAnalysis)?;
+        let revision = TextRevision::capture(db, &snapshot_asset)?
+            .ok_or_else(|| crate::error::AppError::Other("请先转录当前视频或生成画面描述".into()))?;
+        let sources = revision.sources(db, &snapshot_asset)?;
+        let rules = db.local_revision()?;
+        let mut labels = db.local_labels()?;
+        labels.retain(|label| label.enabled);
+        labels.sort_by(|a, b| a.id.cmp(&b.id));
+        if labels.is_empty() {
+            return Err(crate::error::AppError::Other("请先在标签管理创建并启用标签".into()));
+        }
+        Ok::<_, crate::error::AppError>((revision, rules, labels, sources))
+    }).await.map_err(|e| VideoTextTagError::local(e.to_string()))?
+      .map_err(|e| VideoTextTagError::local(e.to_string()))?;
+    let catalogue = labels.iter().map(|label| json!({
+        "id":label.id, "name":label.name, "definition":label.description, "enabled":true,
+    })).collect::<Vec<_>>();
+    let idempotency_key = format!("{:x}", Sha256::digest(format!("{asset_id}:{attempt}")));
+    let (status, result) = video_text_request(&cloud, &auth, &expected_user_id, json!({
+        "action":"video_text_judge", "idempotency_key":idempotency_key, "sources":sources, "labels":catalogue,
+        "expected_credits":expected_credits, "pricing_version":pricing_version,
+    })).await?;
+    if !status.is_success() {
+        let message = result.pointer("/error/message").and_then(Value::as_str).unwrap_or("视频文本打标签失败");
+        let code = result.pointer("/error/code").and_then(Value::as_str);
+        let retry_same_request = matches!(code, Some("internal_error")) ||
+            (status.as_u16() == 409 && result.pointer("/error/retryable").and_then(Value::as_bool) == Some(true));
+        return Err(VideoTextTagError { message: message.into(), retry_same_request });
+    }
+    if auth.snapshot().user_id.as_deref() != Some(expected_user_id.as_str()) {
+        return Err(VideoTextTagError::local("账号已切换，请在原账号查看打标签结果"));
+    }
+    let invalid = || VideoTextTagError::local("视频打标签结果无效，请刷新标签列表");
+    let matched: Vec<String> = serde_json::from_value(result["matched_label_ids"].clone()).map_err(|_| invalid())?;
+    let actual_milli = result["actual_milli"].as_u64().and_then(|amount| u32::try_from(amount).ok())
+        .filter(|amount| (1..=expected_credits.saturating_mul(1000)).contains(amount)).ok_or_else(invalid)?;
+    let db = db.inner().clone();
+    let auth = auth.inner().clone();
+    let applied_count = tokio::task::spawn_blocking(move || auth.with_current_user(&expected_user_id,
+        || revision.publish_matches(&db, &asset_id, rules, &labels, &matched)))
+        .await.map_err(|e| VideoTextTagError::local(e.to_string()))?
+        .map_err(|e| VideoTextTagError::local(e.to_string()))?
+        .ok_or_else(|| VideoTextTagError::local(format!("原件、文稿或标签已变化。云端已结算 {:.3} Bcoin，标签未写入。", f64::from(actual_milli) / 1000.0)))?;
+    let _ = app.emit("library://assets-changed", ());
+    Ok(VideoTextTagOutcome { applied_count, actual_milli })
 }
 
 #[cfg(test)]

@@ -69,10 +69,12 @@ test("uses the configured vision model and one silent video message in the provi
     assert.equal(body.max_tokens, 500);
     assert.equal(body.messages[0].content[0].video_url.fps, 0.2);
     assert.equal(body.messages[0].content[0].video_url.url, "data:video/mp4;base64,AQID");
-    return jsonResponse({ choices: [{ finish_reason: "stop", message: { content: "蓝色球场" } }] }, 200, "request-123");
+    return jsonResponse({ usage: { prompt_tokens: 321, completion_tokens: 6 },
+      choices: [{ finish_reason: "stop", message: { content: "蓝色球场" } }] }, 200, "request-123");
   }, { baseUrl: "https://ark.example", apiKey: "test-only", model: "visual-model" }, payload);
   assert.equal(result.text, "蓝色球场");
   assert.equal(result.requestId, "request-123");
+  assert.equal(result.usage.prompt_tokens, 321);
 });
 
 test("a provider timeout is ambiguous and retains usable request and usage evidence", async () => {
@@ -162,5 +164,8 @@ test("keeps usage counters without retaining unrelated provider text", () => {
     usage: { prompt_tokens: 12, completion_tokens: 3, prompt_tokens_details: { cached_tokens: 2, video_tokens: 10 } },
   });
   assert.throws(() => parseLibraryVisualResult({ ...valid, choices: [{ ...valid.choices[0], finish_reason: "length" }] }), /library_visual_result_invalid/);
+  for (const usage of [{}, {prompt_tokens: "12", completion_tokens: 3}, {prompt_tokens: 12, completion_tokens: -3}]) {
+    assert.throws(() => parseLibraryVisualResult({ ...valid, usage }), /library_visual_usage_invalid/);
+  }
   assert.deepEqual(libraryVisualMessages(payload)[0].content.map(item => item.type), ["video_url", "text"]);
 });

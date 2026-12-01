@@ -65,6 +65,7 @@ pub struct Progress {
     error: Option<String>,
     quote_required: bool,
     price_changed: bool,
+    actual_milli: Option<i64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -76,6 +77,7 @@ pub struct Quote {
     segment_count: u64,
     credits: Option<i64>,
     pricing_version: Option<i64>,
+    billing_mode: Option<String>,
     charge_required: bool,
     cloud_pending: bool,
 }
@@ -94,6 +96,8 @@ struct Record {
     duration_ms: u64,
     credits: i64,
     pricing_version: i64,
+    billing_mode: Option<String>,
+    actual_milli: Option<i64>,
     parent_key: String,
     status: Status,
     current: bool,
@@ -131,6 +135,7 @@ impl Record {
                 && !active
                 && !self.terminal,
             price_changed: self.price_changed,
+            actual_milli: self.actual_milli,
         }
     }
 
@@ -265,8 +270,8 @@ pub async fn video_analysis_quote(
         return Err(invalid("此视频有待恢复的分析，请登录原账号"));
     }
     let complete = current_description(&db, &asset_id)?.is_some();
-    let (credits, pricing_version) = match (pending.as_ref(), owner) {
-        (Some(record), _) => (Some(record.credits), Some(record.pricing_version)),
+    let (credits, pricing_version, billing_mode) = match (pending.as_ref(), owner) {
+        (Some(record), _) => (Some(record.credits), Some(record.pricing_version), record.billing_mode.clone()),
         (None, Some(owner)) if !complete => {
             let caps = Service {
                 cloud: &cloud,
@@ -279,9 +284,10 @@ pub async fn video_analysis_quote(
                 caps.credits_per_hour
                     .and_then(|rate| price(duration_ms, rate)),
                 caps.pricing_version,
+                caps.billing_mode,
             )
         }
-        _ => (None, None),
+        _ => (None, None, None),
     };
     Ok(Quote {
         duration_seconds: duration_ms as f64 / 1000.0,
@@ -290,6 +296,7 @@ pub async fn video_analysis_quote(
         segment_count: segment_count(duration_ms),
         credits,
         pricing_version,
+        billing_mode,
         charge_required: !complete && pending.is_none(),
         cloud_pending: pending.is_some(),
     })
@@ -414,6 +421,7 @@ pub async fn video_analysis_start(
             error: None,
             quote_required: false,
             price_changed: false,
+            actual_milli: None,
         });
     }
     let duration_ms = transport::duration(&path, true).await?;
@@ -452,6 +460,7 @@ pub async fn video_analysis_start(
                 error: Some("画面分析价格已变化，请重新核对报价".into()),
                 quote_required: true,
                 price_changed: true,
+                actual_milli: None,
             });
         }
         let parent_identity = (
@@ -478,6 +487,7 @@ pub async fn video_analysis_start(
             duration_ms,
             credits,
             pricing_version,
+            billing_mode: caps.billing_mode,
             parent_key,
             status: Status::Running,
             current: true,
@@ -487,6 +497,7 @@ pub async fn video_analysis_start(
             error: None,
             terminal: false,
             price_changed: false,
+            actual_milli: None,
         }
     };
     record.version = version;
@@ -506,6 +517,7 @@ pub async fn video_analysis_start(
             error: None,
             quote_required: false,
             price_changed: false,
+            actual_milli: None,
         });
     }
     auth.with_current_user(&owner, || save(&db, &asset_id, &path, &record))?;
@@ -651,6 +663,7 @@ async fn finish(
                     .filter(|text| !text.is_empty())
                     .ok_or_else(|| invalid("云端未返回画面描述，请恢复原任务"))?;
                 record.descriptions.push(text.chars().take(8_000).collect());
+                record.actual_milli = job.actual_milli;
                 record.pending = None;
                 save(db, asset_id, path, record)?;
                 let _ = tokio::fs::remove_file(&proxy).await;

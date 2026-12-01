@@ -8,7 +8,7 @@ import { useCompatibleImagePath } from "../lib/useCompatibleImagePath";
 import { useImageZoom } from "../lib/useImageZoom";
 import { userErrorMessage } from "../lib/userError";
 import { imageProviderLabel } from "../lib/genProviders";
-import { useVideoTranscriptPrice } from "../lib/videoTranscript";
+import { transcriptDurationPrice, useVideoTranscriptPrice } from "../lib/videoTranscript";
 import { videoModelLabel } from "../lib/videoGeneration";
 import type { VideoTrimRequest } from "../lib/videoTrim";
 import { GenerationPanel } from "./GenerationPanel";
@@ -247,7 +247,8 @@ export function CreationImagePreview({ asset: originalAsset, projectId, job: pro
   const transcriptPrice = useVideoTranscriptPrice(media && contentMounted ? transcriptOwner : null);
   const duration = measuredAudio?.key === transcriptKey ? measuredAudio.duration : replacement ? replacement.duration : asset.duration;
   const visualAnalysis = useVideoVisualAnalysis(video && contentMounted ? asset.id : undefined, transcriptKey);
-  const videoAnalysisStatus = transcriptPrice.credits !== null ? <>转录 · <BcoinAmount amount={transcriptPrice.credits}/></>
+  const durationPrice = transcriptDurationPrice(transcriptPrice, duration);
+  const videoAnalysisStatus = durationPrice.credits !== null ? <>转录 · {durationPrice.metered && "预留上限 "}<BcoinAmount amount={durationPrice.credits}/></>
     : transcriptPrice.loading ? "正在读取价格…"
     : transcriptPrice.connectionError ? "暂时无法连接转录服务"
     : transcriptPrice.reason === "pilot_exhausted" ? "试转录名额已使用"

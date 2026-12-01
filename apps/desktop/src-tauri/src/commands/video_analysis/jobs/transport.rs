@@ -17,6 +17,7 @@ pub struct Capabilities {
     available: bool,
     pub(super) credits_per_hour: Option<i64>,
     pub(super) pricing_version: Option<i64>,
+    pub(super) billing_mode: Option<String>,
     max_segment_duration_ms: u64,
 }
 
@@ -26,6 +27,7 @@ impl Capabilities {
             available: false,
             credits_per_hour: None,
             pricing_version: None,
+            billing_mode: None,
             max_segment_duration_ms: SEGMENT_MS,
         }
     }
@@ -47,6 +49,7 @@ pub(crate) struct Job {
     pub(crate) job_id: String,
     pub(crate) status: String,
     pub(super) text: Option<String>,
+    pub(super) actual_milli: Option<i64>,
     upload_url: Option<String>,
 }
 
@@ -112,6 +115,7 @@ impl Service<'_> {
                 available: true,
                 credits_per_hour: Some(credits),
                 pricing_version: Some(version),
+                billing_mode: value["billing_mode"].as_str().map(str::to_owned),
                 max_segment_duration_ms: SEGMENT_MS,
             }),
             _ => Ok(Capabilities::closed()),

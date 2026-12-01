@@ -12,6 +12,7 @@ export interface VideoTranscript {
   quoteRequired?: boolean;
   priceChanged?: boolean;
   canRefreshTiming?: boolean;
+  actualMilli?: number | null;
 }
 
 export interface VideoTranscriptQuote {
@@ -20,6 +21,9 @@ export interface VideoTranscriptQuote {
   chargeRequired: boolean;
   cloudPending: boolean;
   noAudio: boolean;
+  billingMode?: "actual_usage_1_6x" | null;
+  reserveCredits?: number | null;
+  estimatedMilli?: number | null;
 }
 
 interface VideoTranscriptCapabilities {
@@ -27,6 +31,26 @@ interface VideoTranscriptCapabilities {
   credits: number | null;
   maxDurationMs: number;
   reason?: "pilot_exhausted";
+  billingMode?: "actual_usage_1_6x" | null;
+  milliPerHour?: number | null;
+  ceilingCreditsPerHour?: number | null;
+}
+
+export function formatMilliBcoin(milli: number) {
+  return (milli / 1000).toFixed(3) + " Bcoin";
+}
+
+export function transcriptDurationPrice(price: ReturnType<typeof useVideoTranscriptPrice>, seconds?: number | null) {
+  const ceiling = price.ceilingCreditsPerHour;
+  const metered = price.billingMode === "actual_usage_1_6x";
+  if (!metered || ceiling == null || seconds == null || !Number.isFinite(seconds) || seconds <= 0) {
+    return { credits: price.credits, metered, estimatedMilli: null };
+  }
+  const duration = Math.ceil(seconds * 1000);
+  return {
+    credits: Math.max(1, Math.ceil(duration * ceiling / 3_600_000)), metered,
+    estimatedMilli: price.milliPerHour == null ? null : Math.max(1, Math.ceil(duration * price.milliPerHour / 3_600_000)),
+  };
 }
 
 const capabilityRequests = new Map<string, Promise<VideoTranscriptCapabilities>>();
@@ -44,7 +68,8 @@ function requestCapabilities(owner: string) {
 export function useVideoTranscriptPrice(owner: string | null) {
   const [revision, setRevision] = useState(0);
   const [price, setPrice] = useState<{ owner: string; revision: number; credits: number | null;
-    reason?: VideoTranscriptCapabilities["reason"]; connectionError: boolean; maxDurationMs?: number }>();
+    reason?: VideoTranscriptCapabilities["reason"]; connectionError: boolean; maxDurationMs?: number;
+    billingMode?: VideoTranscriptCapabilities["billingMode"]; milliPerHour?: number; ceilingCreditsPerHour?: number }>();
   const refresh = useCallback(() => setRevision(value => value + 1), []);
 
   useEffect(() => {
@@ -53,9 +78,16 @@ export function useVideoTranscriptPrice(owner: string | null) {
     void requestCapabilities(owner).then(value => {
       const credits = value?.available && typeof value.credits === "number"
         && Number.isSafeInteger(value.credits) && value.credits > 0 ? value.credits : null;
-      if (current) setPrice({ owner, revision, credits, connectionError: false,
+      const maxDurationMs = Number.isFinite(value?.maxDurationMs) && value.maxDurationMs > 0 ? value.maxDurationMs : undefined;
+      const metered = credits !== null && value.billingMode === "actual_usage_1_6x" && value.ceilingCreditsPerHour === credits &&
+        typeof value.milliPerHour === "number" && Number.isSafeInteger(value.milliPerHour) && value.milliPerHour > 0;
+      // Consumers without a duration can authorize up to the maximum supported file.
+      const ceilingCredits = metered && maxDurationMs != null ? Math.ceil(credits * maxDurationMs / 3_600_000) : credits;
+      if (current) setPrice({ owner, revision, credits: ceilingCredits, connectionError: false,
         reason: value?.reason === "pilot_exhausted" ? value.reason : undefined,
-        maxDurationMs: Number.isFinite(value?.maxDurationMs) && value.maxDurationMs > 0 ? value.maxDurationMs : undefined });
+        maxDurationMs, billingMode: metered ? value.billingMode : undefined,
+        milliPerHour: metered ? value.milliPerHour ?? undefined : undefined,
+        ceilingCreditsPerHour: metered ? value.ceilingCreditsPerHour ?? undefined : undefined });
     }).catch(() => {
       if (current) setPrice({ owner, revision, credits: null, connectionError: true });
     });
@@ -64,6 +96,7 @@ export function useVideoTranscriptPrice(owner: string | null) {
 
   const result = price?.owner === owner && price.revision === revision ? price : undefined;
   return { credits: result?.credits ?? null, reason: result?.reason, maxDurationMs: result?.maxDurationMs,
+    billingMode: result?.billingMode, milliPerHour: result?.milliPerHour, ceilingCreditsPerHour: result?.ceilingCreditsPerHour,
     unavailable: result?.credits === null && !result.connectionError,
     connectionError: Boolean(result?.connectionError), loading: Boolean(owner && !result), revision, refresh };
 }
@@ -118,8 +151,10 @@ export function refreshVideoTranscriptTiming(assetId: string, expectedUserId: st
 }
 
 export function startVideoTranscript(assetId: string, expectedUserId?: string, expectedCredits?: number, quote?: VideoTranscriptQuote) {
+  const reserve = quote?.reserveCredits;
   return invoke<VideoTranscript>("video_transcript_start", {
-    assetId, expectedUserId, expectedCredits,
+    assetId, expectedUserId, expectedCredits: expectedCredits != null && reserve != null
+      ? Math.min(expectedCredits, reserve) : expectedCredits,
     quote: quote && { sourceHash: quote.sourceHash },
   });
 }

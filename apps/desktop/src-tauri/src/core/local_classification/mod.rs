@@ -10,8 +10,7 @@ mod pipeline;
 pub mod runtime;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod video_text_fixture;
+pub(crate) mod video_text;
 pub mod vector;
 
 use serde::Serialize;
