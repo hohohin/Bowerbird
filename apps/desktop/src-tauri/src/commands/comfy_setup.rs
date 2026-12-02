@@ -39,7 +39,7 @@ impl Mode {
             (true, true) => 18191,
         }
     }
-    async fn check(self, http: &reqwest::Client, base: &str) -> AppResult<()> {
+    pub(super) async fn check(self, http: &reqwest::Client, base: &str) -> AppResult<()> {
         match self.video() { Some(video) => comfy_video::check_for_mode(http, base, video).await, None => h3_image::check(http, base, self == Self::Edit).await }
     }
 }
@@ -76,6 +76,35 @@ fn downloads(mode: Mode) -> Vec<&'static Download> {
     let names = mode.names();
     IMAGE_DOWNLOADS.iter().filter(|item| item.file == "portable.7z" || names.contains(&item.file.rsplit('/').next().unwrap())).collect()
 }
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+pub(crate) struct ModelArtifact {
+    pub(crate) relative_path: &'static str,
+    pub(crate) size: u64,
+    pub(crate) sha256: &'static str,
+}
+
+pub(crate) fn colab_model_artifacts(mode: Mode) -> Option<Vec<ModelArtifact>> {
+    let catalog = if mode.image() { IMAGE_DOWNLOADS } else { DOWNLOADS };
+    let names = mode.names();
+    if names.is_empty() {
+        return None;
+    }
+    names.iter().enumerate().map(|(index, name)| {
+        if names[..index].contains(name) {
+            return None;
+        }
+        let mut matches = catalog.iter().filter(|item| {
+            item.file.starts_with("models/") && item.file.rsplit('/').next() == Some(*name)
+        });
+        let item = matches.next()?;
+        matches.next().is_none().then_some(ModelArtifact {
+            relative_path: item.file,
+            size: item.size,
+            sha256: item.sha,
+        })
+    }).collect()
+}
+
 fn tos_available(item: &Download) -> bool { DOWNLOADS.iter().any(|known| known.file == item.file) }
 fn modelscope_url(item: &Download) -> Option<String> {
     let path = item.file.strip_prefix("models/")?;
@@ -93,6 +122,20 @@ fn modelscope_url(item: &Download) -> Option<String> {
     };
     Some(format!("https://modelscope.cn/models/{repo}/resolve/{revision}/{path}"))
 }
+pub(crate) fn colab_model_sources(mode: Mode) -> super::colab_api::Result<super::colab_bootstrap::ModelSources> {
+    use super::{colab_api::ColabError, colab_bootstrap::ModelSources};
+    let catalog = if mode.image() { IMAGE_DOWNLOADS } else { DOWNLOADS };
+    let artifacts = colab_model_artifacts(mode).ok_or(ColabError::Configuration)?;
+    let sources = artifacts.into_iter().map(|artifact| {
+        let item = catalog.iter().find(|item| item.file == artifact.relative_path)
+            .ok_or(ColabError::Configuration)?;
+        let url = modelscope_url(item).and_then(|url| reqwest::Url::parse(&url).ok())
+            .ok_or(ColabError::Configuration)?;
+        Ok((artifact, url))
+    }).collect::<super::colab_api::Result<Vec<_>>>()?;
+    ModelSources::approved(sources).map_err(|_| ColabError::Configuration)
+}
+
 fn modelscope_redirect_allowed(url: &reqwest::Url) -> bool {
     url.scheme() == "https" && url.port().is_none() && url.username().is_empty() && url.password().is_none()
         && url.host_str().is_some_and(|host| host == "modelscope.cn" || host.ends_with(".modelscope.cn"))
@@ -1046,9 +1089,28 @@ fn same_recovery(job: &Job, endpoint: &str, installation: &Path) -> AppResult<()
 }
 
 #[tauri::command]
-pub async fn comfy_video_environment(app: AppHandle, auth: State<'_, AuthClient>, entitlement: State<'_, EntitlementService>, action: String, endpoint: String, directory: Option<String>, existing_directory: Option<String>, mode: Option<Mode>) -> AppResult<Environment> {
-    let owner = comfy_video::account(&auth, &entitlement).await?;
+pub async fn comfy_video_environment(app: AppHandle, auth: State<'_, AuthClient>, entitlement: State<'_, EntitlementService>, action: String, endpoint: String, directory: Option<String>, existing_directory: Option<String>, mode: Option<Mode>, compute_target: Option<super::colab_runtime::ComputeTarget>) -> AppResult<Environment> {
     let mode = mode.unwrap_or_default();
+    if compute_target == Some(super::colab_runtime::ComputeTarget::Colab) {
+        use super::colab_runtime::{self, ColabState};
+        let colab = app.state::<ColabState>();
+        colab.require_enabled(&auth).map_err(colab_runtime::task_error)?;
+        if !matches!(action.as_str(), "detect" | "status") {
+            return Err(err("请在 Google Colab 环境面板中管理显卡。"));
+        }
+        let owner = comfy_video::account(&auth, &entitlement).await?;
+        let (access, _activity) = colab.new_task(&owner).map_err(colab_runtime::task_error)?;
+        let client = colab_runtime::bridge_client(&access)?;
+        let message = mode.check(&client, &access.endpoint).await;
+        return Ok(Environment {
+            mode, models_required: mode.names().len(), phase: if message.is_ok() { "ready" } else { "unavailable" }.into(),
+            message: if message.is_ok() { "Colab 环境已就绪。" } else { "当前 Colab 环境缺少此模式所需模型，请释放显卡后从该模式重新启动。" }.into(),
+            endpoint: String::new(), directory: String::new(), can_install: false, can_add_models: false,
+            installed: false, download_bytes: 0, required_bytes: 0, completed_bytes: 0, total_bytes: 0,
+            existing: Vec::new(), hardware: None, driver_download: None,
+        });
+    }
+    let owner = comfy_video::account(&auth, &entitlement).await?;
     if !matches!(action.as_str(), "detect" | "status" | "prepare" | "recover" | "install" | "cancel" | "select_existing" | "start_existing" | "driver") { return Err(err("不支持的环境操作")); }
     let recovering = action == "recover";
     let endpoint = comfy_video::endpoint(&endpoint)?;
@@ -1236,7 +1298,7 @@ pub(crate) async fn prepare_image(app: &AppHandle, edit: bool) -> AppResult<Stri
         let mut action = "prepare";
         loop {
             check_owner()?;
-            let state = comfy_video_environment(app.clone(), app.state(), app.state(), action.into(), mode.endpoint().into(), None, None, Some(mode)).await?;
+            let state = comfy_video_environment(app.clone(), app.state(), app.state(), action.into(), mode.endpoint().into(), None, None, Some(mode), None).await?;
             check_owner()?;
             match state.phase.as_str() {
                 "ready" => return Ok(state.endpoint),

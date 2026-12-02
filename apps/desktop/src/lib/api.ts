@@ -1,6 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { ProjectDeleteScanProgress } from "./types";
 import { invokeGenerationWithDiagnostics } from "./generationDiagnostics";
+import type { ComputeTarget } from "./comfyVideo";
 import type { LibraryView } from "./libraryView";
 import type { CatalogFilter } from "./materialCatalog";
 import type { WorkflowTemplate } from "./workflowTemplates";
@@ -586,6 +587,7 @@ export const api = {
   // generation_conversations；anchorSessionId：源会话 session（根 session 补映射用）。
   codexCreateImage: (req: {
     internalAgent?: boolean;
+    computeTarget?: ComputeTarget;
     media?: import("./videoGeneration").GenerationMedia;
     videoOptions?: import("./videoGeneration").VideoOptions | null;
     /** 图片生成张数（1–4）；仅即梦 / Cloud 生图引擎支持。 */
@@ -621,6 +623,7 @@ export const api = {
   }) =>
     invokeGenerationWithDiagnostics({
       internalAgent: req.internalAgent ?? false,
+      ...(req.computeTarget !== undefined ? { computeTarget: req.computeTarget } : {}),
       media: req.media ?? "image",
       videoOptions: req.videoOptions ?? null,
       count: req.count ?? 1,

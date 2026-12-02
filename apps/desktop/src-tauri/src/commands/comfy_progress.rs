@@ -3,11 +3,15 @@ use std::{collections::HashMap, sync::{Arc, LazyLock, Mutex}, time::{Duration, I
 use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::Value;
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue};
+use crate::commands::colab_bridge::AUTH_HEADER;
 
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Progress { pub label: String, pub value: Option<f64>, pub max: Option<f64> }
 struct Watch {
     task: tokio::task::JoinHandle<()>,
+    base: String,
+    auth: Option<HeaderValue>,
     touched: Arc<Mutex<Instant>>,
     sample: Arc<Mutex<Option<(String, Progress)>>>,
 }
@@ -39,18 +43,29 @@ fn parse(event: &Value) -> Option<(String, Progress)> {
     Some((prompt.into(), Progress { label: label.into(), value, max }))
 }
 
-pub(super) async fn watch(request: &str, base: &str) {
+pub(super) async fn watch(request: &str, base: &str, auth: Option<HeaderValue>) {
     {
         let mut watches = WATCHES.lock().unwrap();
         watches.retain(|_, watch| !watch.task.is_finished());
-        if let Some(watch) = watches.get(request) {
+        if let Some(watch) = watches.get(request).filter(|watch| watch.base == base && watch.auth == auth) {
             *watch.touched.lock().unwrap() = Instant::now();
             return;
         }
+        if let Some(watch) = watches.remove(request) { watch.task.abort(); }
     }
     let url = format!("ws://{}/ws?clientId={request}", base.trim_start_matches("http://"));
-    // Connect before /prompt so even a cached/fast task can report its first events.
-    let socket = tokio::time::timeout(Duration::from_secs(2), tokio_tungstenite::connect_async(&url)).await;
+    let Ok(mut handshake) = url.into_client_request() else { return; };
+    if let Some(auth) = &auth { handshake.headers_mut().insert(AUTH_HEADER, auth.clone()); }
+    // IntoClientRequest creates a fresh WebSocket key for every reconnect.
+    let connect = move || {
+        let mut request = handshake.uri().to_string().into_client_request().expect("validated WS URL");
+        if let Some(auth) = handshake.headers().get(AUTH_HEADER) {
+            request.headers_mut().insert(AUTH_HEADER, auth.clone());
+        }
+        tokio::time::timeout(Duration::from_secs(2), tokio_tungstenite::connect_async(request))
+    };
+    // Subscribe before /prompt, including fast or cached generation.
+    let socket = connect().await;
     let socket = socket.ok().and_then(Result::ok).map(|(socket, _)| socket);
     let touched = Arc::new(Mutex::new(Instant::now()));
     let sample = Arc::new(Mutex::new(None));
@@ -61,8 +76,7 @@ pub(super) async fn watch(request: &str, base: &str) {
             if socket.is_none() {
                 *output.lock().unwrap() = None;
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                socket = tokio::time::timeout(Duration::from_secs(2), tokio_tungstenite::connect_async(&url))
-                    .await.ok().and_then(Result::ok).map(|(socket, _)| socket);
+                socket = connect().await.ok().and_then(Result::ok).map(|(socket, _)| socket);
                 continue;
             }
             match tokio::time::timeout(Duration::from_secs(5), socket.as_mut().unwrap().next()).await {
@@ -77,7 +91,7 @@ pub(super) async fn watch(request: &str, base: &str) {
             }
         }
     });
-    WATCHES.lock().unwrap().insert(request.into(), Watch { task, touched, sample });
+    WATCHES.lock().unwrap().insert(request.into(), Watch { task, base: base.into(), auth, touched, sample });
 }
 pub(super) fn current(request: &str, prompt: Option<&str>) -> Option<Progress> {
     let watches = WATCHES.lock().unwrap();
@@ -94,6 +108,26 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[tokio::test]
+    async fn colab_progress_adds_auth_on_every_websocket_connection() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let socket = tokio_tungstenite::accept_hdr_async(stream, |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
+                    assert_eq!(request.headers().get(AUTH_HEADER).unwrap(), "mock-auth");
+                    Ok(response)
+                }).await.unwrap();
+                drop(socket);
+            }
+        });
+        let request = uuid::Uuid::new_v4().to_string();
+        watch(&request, &base, Some("mock-auth".parse().unwrap())).await;
+        tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+        stop(&request);
+    }
+
+    #[tokio::test]
     async fn h3_progress_socket_filters_prompt_and_stops_subscription() {
         use futures_util::SinkExt;
         let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -105,7 +139,7 @@ mod tests {
             while let Some(Ok(_))=socket.next().await {}
         });
         let request=uuid::Uuid::new_v4().to_string();
-        watch(&request,&base).await;
+        watch(&request,&base, None).await;
         tokio::time::timeout(Duration::from_secs(2),async {
             while current(&request,Some("own")).is_none() { tokio::time::sleep(Duration::from_millis(10)).await; }
         }).await.unwrap();

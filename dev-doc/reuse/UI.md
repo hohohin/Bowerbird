@@ -28,6 +28,8 @@
 
 画板视频卡的提示词框复用 `fitContent`。H3 使用 [CanvasTextarea](../../apps/desktop/src/components/CanvasTextarea.tsx)，初始高度为 64px。即梦和 Cloud 使用 [WorkflowPromptEditor](../../apps/desktop/src/components/WorkflowPromptEditor.tsx)，初始高度为四行。输入区随正文增减，在高度上限内使用共用悬浮滚动条。
 
+H3 图片卡、视频卡和底部创作框共用 [ComfyEnvironmentControl](../../apps/desktop/src/components/ComfyVideoCard.tsx)。[comfyEnvironmentState](../../apps/desktop/src/lib/comfyEnvironmentState.ts) 按当前账号共享环境状态和算力来源选择。双端准入开放或存在待清理实例时，弹窗提供键盘可操作的算力来源分段、TacticalSelect 规格和空闲时长、分配型号、引导进度和释放操作。默认关闭且没有留存实例时继续呈现原本机环境入口。[Colab 生命周期和任务恢复](SERVICES.md#google-colab-桌面算力)
+
 手动组图复用 [GenerationGroupMenuItem.tsx](../../apps/desktop/src/components/GenerationGroupMenuItem.tsx) 的 `MergeGenerationGroupMenuItem`（图片多选）和 `GenerationGroupMenuItem`（解散）。调用为 `AssetContextMenu` 与 `CanvasWorkspace`，显示继续共用 `GenerationGroupControls`／`CanvasConversationImages`。普通图片创作框的「并入上个生成」是显式选择，不复用模型会话作为展示别名；实现见 [显式合组](../CANVAS-WORKFLOW.md#2026-11-11显式抽卡与手动合组源码待发布)。
 
 视频模型／分辨率／时长复用 `VideoControls` 与 `videoGeneration.ts` 的 `videoResolutions`／`videoDurationRange`，建卡和切模式直接使用已确认配置；不要重新引入 `dreaminaVideoModels` 或 CLI 帮助读取作为 UI 前置条件。该控制组件供创作框及工作流共用，保留本机登录／权益及 Cloud 门控。[背景与巡检](../SEEDANCE-2.5-INTEGRATION.md#2026-11-10建卡免核验与后台每日规格巡检)。

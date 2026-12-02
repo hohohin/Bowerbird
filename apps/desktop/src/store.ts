@@ -52,7 +52,7 @@ import type {
   UnderstandProviderPref,
   VisualProfileSummary,
 } from "./lib/types";
-import { canonicalProviderKey, restoredImageProvider, dreaminaCliVersion, defaultCloudProvider, isKnownGenProvider, normalizeGenerationProvider } from "./lib/genProviders";
+import { canonicalProviderKey, restoredImageProvider, dreaminaCliVersion, defaultCloudProvider, H3_IMAGE, isKnownGenProvider, normalizeGenerationProvider } from "./lib/genProviders";
 import { normalizeAnnotationPrompt } from "./lib/annotationPrompt";
 import { notifyError } from "./lib/notify";
 import { notifyGenerationComplete } from "./lib/generationNotifications";
@@ -2034,6 +2034,7 @@ export const useStore = create<State>((set, get) => {
       await api.codexCreateImage({
         jobId,
         prompt: sentPrompt,
+        ...(prov === H3_IMAGE && media === "image" && generation?.computeTarget ? { computeTarget: generation.computeTarget } : {}),
         dreaminaModelVersion,
         media, videoOptions, count, transparent,
         promptRaw: rawPrompt,

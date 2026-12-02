@@ -1,5 +1,5 @@
 import { contentTableRows, type ContentTable } from "./contentTable.ts";
-import { comfyAudioLabel, comfyVideoMode, DEFAULT_COMFY_VIDEO, H3_R2V_LIMITS, type ComfyVideoMode } from "./comfyVideo.ts";
+import { comfyAudioLabel, comfyVideoMode, DEFAULT_COMFY_VIDEO, H3_R2V_LIMITS, type ComfyVideoMode, type ComputeTarget } from "./comfyVideo.ts";
 import type { VideoOptions } from "./videoGeneration";
 import { workflowTriggerMode } from "./workflowTriggerSchedule.ts";
 import { H3_IMAGE } from "./genProviders.ts";
@@ -111,6 +111,7 @@ export interface WorkflowNode {
 export interface WorkflowAgentEvent { id: string; kind: "message" | "tool" | "text-preview"; text: string; status: string; at: number }
 export interface H3ImageGenerationInput {
   assetIds: string[];
+  computeTarget?: ComputeTarget;
   referenceNodeIds: (string | null)[];
   ratio: string | null;
   visualProfileId: string | null;
@@ -128,7 +129,7 @@ export interface WorkflowStep {
   comfyProgress?: import("./comfyVideo").ComfyVideoProgress;
   comfyCancelled?: boolean;
   comfyStopping?: boolean;
-  /** An opted-in manual Run, with the local inputs frozen before dispatching Cloud optimization. */
+  /** An opted-in run, with generation inputs frozen before dispatching Cloud optimization. */
   comfyAutoGeneration?: { input?: import("./comfyVideo").ComfyVideoInput; imageInput?: H3ImageGenerationInput; videoText?: string };
   comfyOptimization?: { input: import("./h3PromptOptimization").H3PromptInput | import("./h3PromptOptimization").H3ImagePromptInput; instruction: string; source?: string; inputBindings?: string; createdAt?: number; submissionStarted?: boolean; keptOriginal?: boolean; result?: string; dshContinuation?: true };
   agentInput?: { prompt: string; source: string; assetIds: string[]; visualProfile?: import("./types").VisualProfileDetail | null };

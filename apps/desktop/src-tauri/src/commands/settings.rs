@@ -95,5 +95,6 @@ pub async fn migrate_library_root(
 /// 重启应用（迁移等需要重载库路径的场景）。`app.restart()` 返回 `!`，永不返回。
 #[tauri::command]
 pub async fn restart_app(app: AppHandle) -> Result<(), AppError> {
+    super::colab_runtime::prepare_for_restart(&app).await;
     app.restart()
 }

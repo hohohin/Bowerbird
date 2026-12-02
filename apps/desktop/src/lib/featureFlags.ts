@@ -28,3 +28,5 @@ export const LEGACY_CREATIVE_SESSION_FALLBACK_ENABLED = true;
 export const WORKFLOW_SKILL_ENABLED = false;
 export const WORKFLOW_PLANNER_ENABLED = false;
 export const WORKFLOW_TEMPLATE_LIBRARY_ENABLED = false;
+
+export const COLAB_COMPUTE_ENABLED = false;

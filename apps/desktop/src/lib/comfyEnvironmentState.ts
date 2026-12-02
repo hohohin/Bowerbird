@@ -1,6 +1,11 @@
 import { useMemo, useSyncExternalStore } from "react";
-import { comfyEnvironment, type ComfyEnvironment, type ComfyEnvironmentMode } from "./comfyVideo";
-import { userErrorMessage } from "./userError";
+import {
+  colabCancel, colabCreateRuntime, colabReleaseRuntime, colabSetIdleMinutes, colabStartAuthorization,
+  colabStatus, colabUnlink, comfyEnvironment,
+  type ColabGpu, type ColabIdleMinutes, type ColabStatus, type ComfyEnvironment, type ComfyEnvironmentMode, type ComputeTarget,
+} from "./comfyVideo";
+import { COLAB_COMPUTE_ENABLED } from "./featureFlags";
+import { colabErrorMessage, userErrorMessage } from "./userError";
 import { useStore } from "../store";
 
 type Snapshot = { environment?: ComfyEnvironment; error: string; checking: boolean; acting: boolean; canCancel: boolean; cancelling: boolean };
@@ -140,7 +145,7 @@ class EnvironmentCheck {
     const revision = ++this.revision;
     this.update({ checking: true });
     try {
-      const environment = await comfyEnvironment("detect", this.endpoint, this.directory, undefined, this.mode);
+      const environment = await comfyEnvironment("detect", this.endpoint, this.directory, undefined, this.mode, "local");
       if (revision !== this.revision) return;
       this.update({ environment, error: "", checking: false });
       if (!operation && accountScope(useStore.getState()) === this.scope && preparing(environment)) {
@@ -200,7 +205,7 @@ class EnvironmentCheck {
   }
 }
 
-export function useComfyEnvironment(mode: ComfyEnvironmentMode, endpoint: string, directory?: string) {
+export function useComfyEnvironment(mode: ComfyEnvironmentMode, endpoint: string, directory?: string, paused = false) {
   const scope = useStore(accountScope);
   const check = useMemo(() => {
     const key = JSON.stringify([scope, mode, endpoint, directory]);
@@ -216,5 +221,151 @@ export function useComfyEnvironment(mode: ComfyEnvironmentMode, endpoint: string
     }
     return existing;
   }, [scope, mode, endpoint, directory]);
-  return { ...useSyncExternalStore(check.subscribe, check.getSnapshot), check };
+  return { ...useSyncExternalStore(paused ? inactiveSubscription : check.subscribe, check.getSnapshot), check };
+}
+
+const inactiveSubscription = () => () => {};
+
+type ColabOperation = "authorization" | "start" | "cancel" | "release" | "unlink" | "idle";
+type ColabSnapshot = {
+  target: ComputeTarget;
+  status?: ColabStatus;
+  operation?: ColabOperation;
+  gpu: "auto" | ColabGpu;
+  error: string;
+  cancelling: boolean;
+};
+const initialColab: ColabSnapshot = { target: "local", gpu: "auto", error: "", cancelling: false };
+const colabListeners = new Set<Listener>();
+let colabSnapshot = initialColab;
+let colabScope = "";
+let colabVersion = 0;
+let colabRead: Promise<unknown> | undefined;
+let colabTimer: number | undefined;
+let unsubscribeColabAccount: (() => void) | undefined;
+
+function publishColab(patch: Partial<ColabSnapshot>) {
+  colabSnapshot = { ...colabSnapshot, ...patch };
+  for (const listener of colabListeners) listener();
+}
+
+function reconcileColabAccount() {
+  const scope = accountScope(useStore.getState());
+  if (scope === colabScope) return;
+  colabScope = scope;
+  colabVersion++;
+  colabRead = undefined;
+  colabSnapshot = initialColab;
+  for (const listener of colabListeners) listener();
+}
+
+function colabCanStart(status = colabSnapshot.status) {
+  return COLAB_COMPUTE_ENABLED && status?.enabled === true;
+}
+
+export function selectedH3ComputeTarget(): ComputeTarget {
+  reconcileColabAccount();
+  return colabCanStart() ? colabSnapshot.target : "local";
+}
+
+async function refreshColab() {
+  reconcileColabAccount();
+  if (colabRead) return colabRead;
+  const version = colabVersion;
+  const request = colabStatus().then(status => {
+    if (version !== colabVersion || !status || typeof status.enabled !== "boolean") return;
+    const previous = colabSnapshot;
+    const target = !colabCanStart(status) && !status.managed ? "local" : previous.target;
+    const gpu = previous.gpu !== "auto" && !status.eligible_gpus.includes(previous.gpu) ? "auto" : previous.gpu;
+    if (target === previous.target && gpu === previous.gpu && JSON.stringify(status) === JSON.stringify(previous.status)) return;
+
+    const previousGpus = previous.status?.eligible_gpus;
+    const sameGpus = previousGpus?.length === status.eligible_gpus.length
+      && previousGpus.every((eligible, index) => eligible === status.eligible_gpus[index]);
+    publishColab({ status: sameGpus ? { ...status, eligible_gpus: previousGpus } : status, target, gpu });
+  }).catch(() => {
+    // Old Local-only hosts may not have the command.
+  }).finally(() => {
+    if (colabRead === request) colabRead = undefined;
+  });
+  colabRead = request;
+  return request;
+}
+
+function subscribeColab(listener: Listener) {
+  if (!colabListeners.size) {
+    unsubscribeColabAccount = useStore.subscribe(() => {
+      const before = colabScope;
+      reconcileColabAccount();
+      if (before !== colabScope) void refreshColab();
+    });
+    colabTimer = window.setInterval(() => {
+      if (COLAB_COMPUTE_ENABLED || colabSnapshot.status?.managed) void refreshColab();
+    }, 1000);
+  }
+  colabListeners.add(listener);
+  if (!colabSnapshot.status) void refreshColab();
+  return () => {
+    colabListeners.delete(listener);
+    if (colabListeners.size) return;
+    window.clearInterval(colabTimer);
+    unsubscribeColabAccount?.();
+    unsubscribeColabAccount = undefined;
+  };
+}
+
+export const colabEnvironment = {
+  refresh: refreshColab,
+  select(target: ComputeTarget) {
+    reconcileColabAccount();
+    if (target === "colab" && !colabCanStart() && !colabSnapshot.status?.managed) return;
+    publishColab({ target, error: "" });
+  },
+  selectGpu(gpu: "auto" | ColabGpu) {
+    if (gpu !== "auto" && !colabSnapshot.status?.eligible_gpus.includes(gpu)) return;
+    publishColab({ gpu, error: "" });
+  },
+  async run(action: ColabOperation, mode: ComfyEnvironmentMode, idleMinutes?: ColabIdleMinutes) {
+    reconcileColabAccount();
+    const { status, operation, gpu, cancelling } = colabSnapshot;
+    if (!status || !colabScope) return;
+    const cleanup = action === "release" && status.managed;
+    if (!colabCanStart(status) && !cleanup) return;
+    if (status.error === "account_changed") return;
+    if (action === "cancel") {
+      if (cancelling || !["authorization", "start"].includes(operation ?? "")
+          && !status.authorization_pending && !["provisioning", "bootstrapping"].includes(status.phase)) return;
+    } else if (operation || cancelling) return;
+    if (action === "start" && (status.managed || !status.tier || status.tier === "free" || !status.eligible_gpus.length)) return;
+    const version = colabVersion;
+    publishColab(action === "cancel" ? { cancelling: true, error: "" } : { operation: action, error: "" });
+    try {
+      switch (action) {
+        case "authorization": await colabStartAuthorization(); break;
+        case "start": await colabCreateRuntime(gpu === "auto" ? { mode: "auto" } : { mode: "pinned", gpu }, mode); break;
+        case "cancel": await colabCancel(); break;
+        case "release": await colabReleaseRuntime(); break;
+        case "unlink": await colabUnlink(); break;
+        case "idle": if (idleMinutes !== undefined) await colabSetIdleMinutes(idleMinutes); break;
+      }
+    } catch (error) {
+      if (version === colabVersion) publishColab({ error: colabErrorMessage(error, gpu === "auto" ? undefined : gpu) });
+    } finally {
+      if (version === colabVersion) {
+        // Read back after the action even if an older poll has not returned yet.
+        const activeRead = colabRead;
+        await activeRead;
+        if (version === colabVersion) await refreshColab();
+        if (version === colabVersion) publishColab(action === "cancel" ? { cancelling: false } : { operation: undefined });
+      }
+    }
+  },
+};
+
+const readColab = () => colabSnapshot;
+export function useColabEnvironment() {
+  const snapshot = useSyncExternalStore(subscribeColab, readColab);
+  const allowed = colabCanStart(snapshot.status);
+  const visible = allowed || Boolean(snapshot.status?.managed);
+  return { ...snapshot, allowed, visible, target: visible ? snapshot.target : "local" as const };
 }

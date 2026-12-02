@@ -1,8 +1,8 @@
 
 import { CanvasTextarea } from "./CanvasTextarea";
-import { userErrorMessage } from "../lib/userError";
-import { useEffect, useId, useRef, useState } from "react";
-import { ArrowLeftRight, AudioLines, Check, CircleAlert, Ellipsis, Film, Gauge, Images, Timer, X } from "lucide-react";
+import { colabErrorMessage, userErrorMessage } from "../lib/userError";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { ArrowLeftRight, AudioLines, Check, CircleAlert, Ellipsis, Film, Gauge, Images, Timer, UserRound, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -10,7 +10,8 @@ import { open as openExternal } from "@tauri-apps/plugin-shell";
 import { comfyAudioHint, comfyAudioLabel, comfyEnvironmentReady, comfyVideoMode, comfyVideoOptionsForMode, DEFAULT_COMFY_VIDEO, H3_IMAGE_ENDPOINT, H3_R2V_LIMITS, H3_R2V_REFERENCE_HINT, H3_VIDEO_MODES, H3_VIDEO_RESOLUTIONS, type ComfyVideoOptions, type ComfyVideoMode, type ComfyVideoProgress } from "../lib/comfyVideo";
 import { isAudioAsset } from "../lib/audioMedia";
 import { api } from "../lib/api";
-import { useComfyEnvironment } from "../lib/comfyEnvironmentState";
+import { colabEnvironment, useColabEnvironment, useComfyEnvironment } from "../lib/comfyEnvironmentState";
+import type { ColabGpu, ColabIdleMinutes, ComfyEnvironmentMode } from "../lib/comfyVideo";
 import { getDragAssets } from "../lib/dragPayload";
 import { notifyError } from "../lib/notify";
 import type { Asset } from "../lib/types";
@@ -70,6 +71,101 @@ export function ComfyGenerationProgress({ progress }: { progress: ComfyVideoProg
   </span>;
 }
 
+const COLAB_TIERS = { free: "Colab Free", pro: "Colab Pro", pro_plus: "Colab Pro+" };
+const COLAB_STAGES = {
+  checking: "正在检查显卡和磁盘…",
+  downloading: "正在下载模型…",
+  verifying: "正在校验模型…",
+  installing: "正在安装环境…",
+  starting: "正在启动 ComfyUI…",
+  ready: "正在检查环境是否就绪…",
+  failed: "环境准备失败。",
+  cancelled: "已取消环境准备。",
+};
+
+function ColabPanel({ cloud, mode, dialog }: { cloud: ReturnType<typeof useColabEnvironment>; mode: ComfyEnvironmentMode; dialog: HTMLDialogElement }) {
+  const { status, allowed, gpu, operation, cancelling, error } = cloud;
+  const fieldId = useId();
+  const [now, setNow] = useState(Date.now);
+  const eligibleGpus = status?.eligible_gpus;
+  const tier = status?.tier;
+  const gpuOptions = useMemo(() => <>
+    <option value="auto">自动选卡（推荐）</option>
+    {eligibleGpus?.filter(item => item !== "G4" || tier === "pro_plus").map(item => <option value={item} key={item}>{item}</option>)}
+  </>, [eligibleGpus, tier]);
+  const idleOptions = useMemo(() => [15, 30, 60].map(minutes => <option value={minutes} key={minutes}>{minutes} 分钟</option>), []);
+  const starting = operation === "start" || status?.phase === "provisioning" || status?.phase === "bootstrapping";
+  const releasing = operation === "release" || status?.phase === "stopping" || (operation === "unlink" && status?.managed);
+  const hot = status?.resolved_gpu && (status.phase === "ready" || releasing);
+  const started = hot && status?.started_at ? Date.parse(status.started_at) : NaN;
+  useEffect(() => {
+    if (!Number.isFinite(started)) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [started]);
+  if (!status) return null;
+  const seconds = Number.isFinite(started) ? Math.max(0, Math.floor((now - started) / 1000)) : null;
+  const elapsed = seconds === null ? null : String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
+  const authenticating = operation === "authorization" || status.authorization_pending;
+  const pinned = status.requested_mode?.mode === "pinned" ? status.requested_mode.gpu : gpu === "auto" ? undefined : gpu;
+  const changed = status.error === "account_changed";
+  const paid = allowed && (tier === "pro" || tier === "pro_plus");
+  const cleanup = status.managed && !starting && !changed;
+  const canLaunch = paid && !status.managed && !!status.eligible_gpus.length && !starting && !operation;
+  const login = allowed && !status.managed && !starting && !authenticating &&
+    (status.phase === "unauthenticated" || ["authentication_required", "credentials", "oauth_denied", "cancelled", "transport", "timeout"].includes(String(status.error)) && !tier);
+  const progress = status.bootstrap_progress;
+  const notice = releasing ? "正在释放显卡…" : authenticating ? "正在等待 Google 授权…" :
+    status.phase === "bootstrapping" ? "正在准备 Colab 环境…" : starting ? "正在申请显卡…" :
+    error || (status.error ? colabErrorMessage(status.error, pinned) :
+      status.phase === "ready" ? "环境已就绪" :
+      tier === "free" ? colabErrorMessage("free_tier") :
+      login ? "请先登录 Google 账号。" :
+      !tier && status.phase === "idle" ? "正在检查 Colab 订阅和显卡资格…" :
+      paid && !status.eligible_gpus.length ? colabErrorMessage("no_eligible_gpu") : "环境未就绪");
+  return <section aria-label="Google Colab 环境" className="comfy-colab-panel">
+    {tier && <div className="comfy-colab-account"><UserRound size={14} aria-hidden="true" /><strong>{COLAB_TIERS[tier]}</strong></div>}
+    <p role="status" aria-live="polite" className={tier === "free" || status.error || error ? "comfy-colab-warning" : undefined}>{notice}</p>
+    {hot && <div className="comfy-colab-runtime">
+      <div className="comfy-colab-runtime-line">
+        <strong>Colab · {status.resolved_gpu}</strong>
+        {elapsed && <span>运行时间 <time>{elapsed}</time></span>}
+      </div>
+      {status.fallback_from && status.fallback_from !== status.resolved_gpu &&
+        <p className="comfy-colab-warning">{status.fallback_from} 暂无库存，已自动切换至 {status.resolved_gpu}。</p>}
+    </div>}
+    {paid && !changed && (canLaunch || starting || hot) && <div className="comfy-colab-form">
+      <label htmlFor={fieldId + "-gpu"}>GPU 规格</label>
+      <TacticalSelect id={fieldId + "-gpu"} portalContainer={dialog} aria-label="GPU 规格" value={gpu} disabled={!canLaunch}
+        onValueChange={value => colabEnvironment.selectGpu(value as "auto" | ColabGpu)}>
+        {gpuOptions}
+      </TacticalSelect>
+      {gpu === "auto" && canLaunch && <small>优先高配，无卡自动降级至 L4</small>}
+      <label htmlFor={fieldId + "-idle"}>空闲自动释放</label>
+      <TacticalSelect id={fieldId + "-idle"} portalContainer={dialog} aria-label="空闲自动释放" value={status.idle_minutes} disabled={!!operation || starting || releasing}
+        onValueChange={value => void colabEnvironment.run("idle", mode, Number(value) as ColabIdleMinutes)}>
+        {idleOptions}
+      </TacticalSelect>
+    </div>}
+    {(starting || releasing || authenticating) && (progress && starting ?
+      <div className="comfy-colab-progress"><progress aria-label="Colab 环境准备进度" max={progress.totalBytes || 1} value={progress.completedBytes} />
+        <small>{COLAB_STAGES[progress.phase]}</small></div> : <div className="comfy-colab-stage" aria-hidden="true" />)}
+    <div className="comfy-environment-actions comfy-colab-actions">
+      {login && <button className="primary" type="button" onClick={() => void colabEnvironment.run("authorization", mode)}>登录 Google</button>}
+      {tier === "free" && allowed && <button className="primary" type="button"
+        onClick={() => void openExternal("https://colab.research.google.com/signup").catch(error => notifyError(error, "无法打开 Colab 升级页面。"))}>升级 Colab</button>}
+      {canLaunch && <button className="primary" type="button" onClick={() => void colabEnvironment.run("start", mode)}>启动</button>}
+      {allowed && (starting || authenticating) && <button type="button" disabled={cancelling}
+        onClick={() => void colabEnvironment.run("cancel", mode)}>{authenticating ? "取消授权" : "取消启动"}</button>}
+      {cleanup && <button className="release" type="button" disabled={releasing || !!operation}
+        onClick={() => void colabEnvironment.run("release", mode)}>{releasing ? "正在释放…" : "释放显卡"}</button>}
+      {allowed && !changed && !starting && !authenticating && !login && status.phase !== "unauthenticated" &&
+        <button type="button" disabled={!!operation || releasing} onClick={() => void colabEnvironment.run("unlink", mode)}>解除 Google 绑定</button>}
+    </div>
+  </section>;
+}
+
 export interface ComfyEnvironmentState { ready: boolean; checking: boolean; message: string }
 export function ComfyEnvironmentControl({ node, disabled, onChange, imageMode, composer = false, onStatusChange }: {
   node: Pick<WorkflowNode, "comfyVideo">; disabled: boolean; onChange: (patch: Partial<WorkflowNode>) => void;
@@ -79,23 +175,31 @@ export function ComfyEnvironmentControl({ node, disabled, onChange, imageMode, c
   const options = node.comfyVideo ?? DEFAULT_COMFY_VIDEO;
   const mode = imageMode ?? comfyVideoMode(options);
   const endpoint = imageMode ? H3_IMAGE_ENDPOINT : options.endpoint;
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [dialog, setDialog] = useState<HTMLDialogElement | null>(null);
   const dot = useRef<HTMLButtonElement>(null);
   const pickingRef = useRef(false);
   const [picking, setPicking] = useState(false);
   const [directory, setDirectory] = useState<string>();
   const [driverOpening, setDriverOpening] = useState(false);
   const [pickerError, setPickerError] = useState("");
-  const { environment, error, checking, acting, canCancel, cancelling, check } = useComfyEnvironment(mode, endpoint, directory);
+  const cloud = useColabEnvironment();
+  const usesColab = cloud.target === "colab";
+  const colabReady = cloud.allowed && cloud.status?.phase === "ready" && cloud.operation !== "release" && cloud.operation !== "unlink";
+  const colabModel = usesColab && cloud.status?.resolved_gpu && cloud.status.managed ? "Colab · " + cloud.status.resolved_gpu : "";
+  const openable = cloud.visible;
+  const sourceLocal = useRef<HTMLButtonElement>(null);
+  const sourceColab = useRef<HTMLButtonElement>(null);
+  const { environment, error, checking, acting, canCancel, cancelling, check } = useComfyEnvironment(mode, endpoint, directory, usesColab);
   const connectionError = pickerError || error;
   const preparing = environment?.phase === "installing" || environment?.phase === "starting";
   useEffect(() => {
     if (connectionError || !environment || (environment.mode && environment.mode !== mode)) return;
-    if (!preparing && comfyEnvironmentReady(environment)) dialog.current?.close();
+    if (usesColab) return;
+    if (!openable && !preparing && comfyEnvironmentReady(environment)) dialog?.close();
     if (!imageMode && environment.phase === "ready" && environment.endpoint !== options.endpoint && !disabled) {
       onChange({ comfyVideo: { ...options, endpoint: environment.endpoint } });
     }
-  }, [connectionError, environment, mode, imageMode, options, disabled, onChange, preparing]);
+  }, [connectionError, environment, mode, imageMode, options, disabled, onChange, preparing, usesColab, openable, dialog]);
   const ready = !preparing && comfyEnvironmentReady(environment) && (!environment?.mode || environment.mode === mode) && !connectionError;
   const existing = environment?.existing ?? [];
   const canPrepare = existing.length ? existing[0].canStart : environment?.installed && environment.canInstall;
@@ -125,7 +229,13 @@ export function ComfyEnvironmentControl({ node, disabled, onChange, imageMode, c
     : !canPrepare && !environment?.canInstall ? message
     : canPrepare ? `${message}。点击启动已有环境并检查模型，无需重新下载。`
     : `${failed ? `${message}。` : ""}点击下载并安装所需环境，已下载的资源会校验后继续使用。`);
-  useEffect(() => { onStatusChange?.({ ready: ready && !checking && !acting, checking, message }); }, [ready, checking, acting, message, onStatusChange]);
+  const colabEntryStatus = colabReady ? "环境已就绪" : cloud.error ||
+    (cloud.status?.error ? colabErrorMessage(cloud.status.error) : "Colab 环境未就绪，点击配置");
+  const colabChecking = cloud.operation === "start" || cloud.status?.phase === "provisioning" || cloud.status?.phase === "bootstrapping";
+  useEffect(() => {
+    onStatusChange?.(usesColab ? { ready: colabReady, checking: colabChecking, message: colabEntryStatus }
+      : { ready: ready && !checking && !acting, checking, message });
+  }, [ready, checking, acting, message, usesColab, colabReady, colabChecking, colabEntryStatus, onStatusChange]);
   async function pickDirectory(existing: boolean) {
     if (pickingRef.current) return;
     pickingRef.current = true;
@@ -157,15 +267,19 @@ export function ComfyEnvironmentControl({ node, disabled, onChange, imageMode, c
     }
   }
   return <>
-    <button ref={dot} id={`${panelId}-dot`} type="button" className={`comfy-environment-dot${imageMode ? " h3-image-environment" : ""}${ready ? " is-ready" : ""}${composer ? " composer-environment" : ""}`}
-      aria-label={imageMode && checking ? "本地部署工作流：正在检测环境" : ready ? "本地部署工作流：环境就绪" : "本地部署工作流：环境未就绪，打开环境设置"}
-      aria-haspopup={ready ? undefined : "dialog"} aria-controls={ready ? undefined : panelId} title={message} onClick={() => { if (!ready) {
-        dialog.current?.showModal();
-        if (!acting && !preparing) { setPickerError(""); void check.refresh(); }
+    <button ref={dot} id={`${panelId}-dot`} type="button" className={`comfy-environment-dot${imageMode ? " h3-image-environment" : ""}${(usesColab ? colabReady : ready) ? " is-ready" : ""}${composer ? " composer-environment" : ""}${usesColab ? " is-colab" : ""}`}
+      aria-label={usesColab ? "Google Colab 环境设置" : imageMode && checking ? "本地部署工作流：正在检测环境" : ready ? "本地部署工作流：环境就绪" : "本地部署工作流：环境未就绪，打开环境设置"}
+      aria-haspopup={ready && !openable ? undefined : "dialog"} aria-controls={ready && !openable ? undefined : panelId}
+      title={usesColab ? colabEntryStatus : message} onClick={() => { if (!ready || openable) {
+        dialog?.showModal();
+        if (openable) void colabEnvironment.refresh();
+        if (!usesColab && !acting && !preparing) { setPickerError(""); void check.refresh(); }
       } }}>
-      {imageMode ? (checking ? <Ellipsis size={14} aria-hidden="true" /> : ready ? <Check size={14} aria-hidden="true" /> : <CircleAlert size={14} aria-hidden="true" />) : composer && (!ready || checking) ? <><CircleAlert size={13} aria-hidden="true" /><span className="environment-full">{checking ? "正在检测环境…" : "环境未就绪，点击配置"}</span><span className="environment-short">{checking ? "检测中…" : "配置环境"}</span></> : <span aria-hidden="true" />}
+      {usesColab ? (colabModel ? <span className="comfy-colab-badge">{colabModel}</span> :
+        <><CircleAlert size={14} aria-hidden="true" />{composer && <span className="comfy-colab-badge">配置环境</span>}</>) :
+        imageMode ? (checking ? <Ellipsis size={14} aria-hidden="true" /> : ready ? <Check size={14} aria-hidden="true" /> : <CircleAlert size={14} aria-hidden="true" />) : composer && (!ready || checking) ? <><CircleAlert size={13} aria-hidden="true" /><span className="environment-full">{checking ? "正在检测环境…" : "环境未就绪，点击配置"}</span><span className="environment-short">{checking ? "检测中…" : "配置环境"}</span></> : <span aria-hidden="true" />}
     </button>
-    {createPortal(<dialog ref={dialog} id={panelId} className="comfy-environment-panel" aria-label="本地部署工作流环境设置"
+    {createPortal(<dialog ref={setDialog} id={panelId} className="comfy-environment-panel" aria-label="本地部署工作流环境设置"
       style={{ borderRadius: 0, borderColor: "var(--bb-line)", boxShadow: "8px 8px 0 -1px var(--bb-surface), 8px 8px 0 0 var(--bb-line)" }}
       onClose={() => dot.current?.focus({ preventScroll: true })} onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}
       onClick={event => { event.stopPropagation(); if (event.target === event.currentTarget) {
@@ -175,10 +289,23 @@ export function ComfyEnvironmentControl({ node, disabled, onChange, imageMode, c
       <header className="flex items-start justify-between gap-2">
         <h2>本地部署工作流</h2>
         <a href={`#${panelId}-dot`} className="app-modal-close" aria-label="关闭环境设置" title="关闭环境设置"
-          onClick={event => { event.preventDefault(); dialog.current?.close(); }}>
+          onClick={event => { event.preventDefault(); dialog?.close(); }}>
           <X size={16} aria-hidden="true" />
         </a>
       </header>
+      {openable && <div className="comfy-colab-sources" role="radiogroup" aria-label="算力来源" onKeyDown={event => {
+        if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const target = event.key === "Home" ? "local" : event.key === "End" ? "colab" : usesColab ? "local" : "colab";
+        colabEnvironment.select(target);
+        (target === "colab" ? sourceColab : sourceLocal).current?.focus();
+      }}>
+        <button ref={sourceLocal} type="button" role="radio" aria-checked={!usesColab} tabIndex={usesColab ? -1 : 0}
+          onClick={() => colabEnvironment.select("local")}>本机显卡</button>
+        <button ref={sourceColab} type="button" role="radio" aria-checked={usesColab} tabIndex={usesColab ? 0 : -1}
+          onClick={() => colabEnvironment.select("colab")}>Google Colab（云端）</button>
+      </div>}
+      {usesColab ? dialog && <ColabPanel cloud={cloud} mode={mode} dialog={dialog} /> : <>
       <p role="status">{message}</p>
       {environment?.hardware?.gpus.map((gpu, index) => <p key={index} className="comfy-install-path">{gpu.name}
         {gpu.memoryMib != null && ` · 显存 ${(gpu.memoryMib / 1024).toFixed(1)} GB`}
@@ -199,6 +326,7 @@ export function ComfyEnvironmentControl({ node, disabled, onChange, imageMode, c
         {preparing && <EnvironmentAction label={environment?.phase === "starting" ? "取消启动" : "暂停安装"}
           disabled={!canCancel || cancelling} hint="已下载文件会保留，可以稍后继续安装。" onClick={() => void check.run("cancel")} />}
       </div>
+      </>}
     </dialog>, document.body)}
   </>;
 }

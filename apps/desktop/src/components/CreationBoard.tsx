@@ -10,15 +10,16 @@ import { VideoControls } from "./creation/VideoControls";
 import { LocalVideoFrames } from "./creation/LocalVideoFrames";
 import { H3OptimizeButton } from "./creation/H3OptimizeButton";
 import { ComfyEnvironmentControl, type ComfyEnvironmentState } from "./ComfyVideoCard";
-import { canUseComfyVideo, comfyAudioHint, comfyEnvironment, comfyEnvironmentReady, comfyVideoMode, DEFAULT_COMFY_VIDEO, h3R2VInputError, localVideoFrames, localVideoInputError, type ComposerLocalVideoRequest } from "../lib/comfyVideo";
+import { canUseComfyVideo, comfyAudioHint, comfyEnvironment, comfyEnvironmentReady, comfyVideoMode, DEFAULT_COMFY_VIDEO, h3R2VInputError, localVideoFrames, localVideoInputError, requireColabReady, type ComposerLocalVideoRequest } from "../lib/comfyVideo";
 import { isAudioAsset } from "../lib/audioMedia";
+import { selectedH3ComputeTarget } from "../lib/comfyEnvironmentState";
 import { h3R2VPromptReferences, restoreH3R2VReferences, restoreH3VideoAudioReference } from "../lib/h3PromptOptimization";
 import { ProviderQuota } from "./creation/ProviderQuota";
 import { useStore } from "../store";
 import { canStartAnotherAgentRun, canStartAnotherJob, countLimitedGenerationJobs, canUseAgentRun } from "../lib/entitlement";
 import { generationProviderIssue } from "../lib/generationAvailability";
 import { ProviderIssueNotice } from "./creation/ProviderIssueNotice";
-import { imageProviderLabel, isCloudProvider, supportsAnnotationCoordinates } from "../lib/genProviders";
+import { H3_IMAGE, imageProviderLabel, isCloudProvider, supportsAnnotationCoordinates } from "../lib/genProviders";
 import { api } from "../lib/api";
 import {
   acquireCreativeSubmission,
@@ -771,14 +772,21 @@ export function CreationBoard({
     if (referenceError) { notifyError(referenceError, "参考素材不适用"); return; }
     if (isLocalVideo) {
       const request = localVideoRequest();
+      const computeTarget = selectedH3ComputeTarget();
       await prepareSubmissionProject();
       if (!isCurrentSubmission()) return;
-      const environment = await comfyEnvironment("detect", request.options.endpoint, undefined, undefined, localMode);
+      if (computeTarget === "colab") await requireColabReady();
+      const environment = computeTarget === "local"
+        ? await comfyEnvironment("detect", request.options.endpoint, undefined, undefined, localMode, "local") : undefined;
       if (!isCurrentSubmission()) return;
       const account = useStore.getState();
       if (account.cloudAuth?.user_id !== originRoute.cloudAuth?.user_id || !canUseComfyVideo(account.cloudAuth, account.cloudEntitlement)) throw new Error("账号或本地生成权限已变化，请重新检查。");
-      if (!comfyEnvironmentReady(environment)) { setLocalEnvironment({ ready: false, checking: false, message: environment.message }); throw new Error(environment.message || "当前环境未设置好，点击配置。"); }
-      request.options.endpoint = environment.endpoint;
+      if (environment) {
+        if (!comfyEnvironmentReady(environment)) { setLocalEnvironment({ ready: false, checking: false, message: environment.message }); throw new Error(environment.message || "当前环境未设置好，点击配置。"); }
+        request.options.endpoint = environment.endpoint;
+      } else {
+        request.options.computeTarget = "colab";
+      }
       await onGenerateLocalVideo!(request, submissionProjectId);
       if (isCurrentSubmission()) exitCreationMode();
       return;
@@ -957,6 +965,11 @@ export function CreationBoard({
     }
     if (!targetReady || !finalPrompt) return;
     if (!canStartAnotherJob(cloudEntitlement, runningJobCount, activeGenProvider)) return;
+    const computeTarget = !isVideo && submissionAuthority.provider === H3_IMAGE && selectedH3ComputeTarget() === "colab" ? "colab" : undefined;
+    if (computeTarget === "colab") {
+      await requireColabReady();
+      if (!isCurrentSubmission()) return;
+    }
     let prompt = finalPrompt;
     if (agentMode !== "off") {
       setAgentBusy(true);
@@ -1033,7 +1046,7 @@ export function CreationBoard({
       } : undefined,
       true,
       isVideo ? { media: "video", videoOptions: { ...videoOptions }, videoChannel: generation.videoChannel }
-        : { media: "image", ...(countSupported && genCount > 1 ? { count: genCount } : {}), ...(countSupported && transparentLayer ? { transparent: true } : {}) },
+        : { media: "image", ...(computeTarget ? { computeTarget } : {}), ...(countSupported && genCount > 1 ? { count: genCount } : {}), ...(countSupported && transparentLayer ? { transparent: true } : {}) },
     );
     if (!startedGeneration.accepted) {
       if (isCurrentSubmission()) notifyError(startedGeneration.error, "生成任务启动失败，请重试");

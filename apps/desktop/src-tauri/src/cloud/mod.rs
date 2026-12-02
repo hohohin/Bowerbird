@@ -8,7 +8,7 @@ pub mod client;
 pub mod config;
 pub(crate) mod submission;
 #[cfg(all(target_os = "macos", debug_assertions))]
-mod dev_keychain;
+pub(crate) mod dev_keychain;
 pub mod entitlement;
 pub mod policy;
 pub mod visual_profile;

@@ -4,12 +4,12 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use rusqlite::OptionalExtension;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use crate::{cloud::{AuthClient, EntitlementService}, core::{ingest, library::Asset, paths::LibraryPaths}, db::Database, error::{AppError, AppResult}, media::audio};
 use crate::core::library::{GenerationHistory, GenerationHistoryTurn};
-use super::comfy_memory;
+use super::{colab_runtime::{self, ColabState, ComputeTarget, TaskAccess}, comfy_memory};
 #[path = "comfy_progress.rs"]
-mod progress;
+mod comfy_progress;
 #[path = "comfy_video_r2v.rs"]
 mod r2v;
 
@@ -57,6 +57,10 @@ fn error(message: impl Into<String>) -> AppError { AppError::Other(message.into(
 #[serde(rename_all = "camelCase")]
 pub struct Input {
     endpoint: String, seconds: f64, ratio: String, resolution: f64,
+    #[serde(default)]
+    compute_target: ComputeTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    colab_runtime_id: Option<String>,
     #[serde(default)] mode: Mode,
     #[serde(default)] first_frame: String,
     last_frame: Option<String>,
@@ -67,9 +71,30 @@ pub struct Input {
     prompt: String,
 }
 #[derive(Deserialize, Serialize)]
-struct Record { #[serde(default)] installation: Option<PathBuf>, account: String, project: String, input: Input, prompt_id: Option<String>, submitted: bool, asset_id: Option<String>, failure: Option<String>, #[serde(default)] cancelled: bool, #[serde(default)] cancel_acknowledged: bool, #[serde(default)] elapsed_ms: Option<u64> }
+struct Record {
+    #[serde(default)]
+    compute_target: ComputeTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    colab_runtime_id: Option<String>,
+    #[serde(skip)]
+    bridge_endpoint: Option<String>,
+    #[serde(default)] installation: Option<PathBuf>, account: String, project: String, input: Input, prompt_id: Option<String>, submitted: bool, asset_id: Option<String>, failure: Option<String>, #[serde(default)] cancelled: bool, #[serde(default)] cancel_acknowledged: bool, #[serde(default)] elapsed_ms: Option<u64> }
+impl Record {
+    fn base(&self) -> AppResult<String> {
+        match self.compute_target {
+            ComputeTarget::Local => endpoint(&self.input.endpoint),
+            ComputeTarget::Colab => endpoint(self.bridge_endpoint.as_deref()
+                .ok_or_else(|| error("原 Colab 任务需要原实例的桥接，请打开环境设置核对。"))?),
+        }
+    }
+
+    fn message(&self, local: &'static str, colab: &'static str) -> &'static str {
+        if self.compute_target == ComputeTarget::Colab { colab } else { local }
+    }
+}
+
 #[derive(Serialize)]
-pub struct Status { #[serde(rename="originalService", skip_serializing_if="Option::is_none")] original_service: Option<(String, Mode, Option<PathBuf>)>, status: &'static str, message: String, asset: Option<Asset>, progress: Option<progress::Progress>, #[serde(rename = "elapsedMs")] elapsed_ms: Option<u64> }
+pub struct Status { #[serde(rename="originalService", skip_serializing_if="Option::is_none")] original_service: Option<(String, Mode, Option<PathBuf>)>, status: &'static str, message: String, asset: Option<Asset>, progress: Option<comfy_progress::Progress>, #[serde(rename = "elapsedMs")] elapsed_ms: Option<u64> }
 fn status(state: &'static str, message: &str) -> Status { Status { original_service: None, status: state, message: message.into(), asset: None, progress: None, elapsed_ms: None } }
 
 /// Old local videos predate generation_meta. Recover the frozen request by its
@@ -254,7 +279,7 @@ pub(super) async fn check_for_mode(http: &reqwest::Client, base: &str, mode: Mod
 
 async fn check_workflow(http: &reqwest::Client, base: &str, mode: Mode, has_audio: bool) -> AppResult<()> {
     let info = json_response(http.get(format!("{base}/object_info"))).await?;
-    let sample = Input { endpoint: base.into(), seconds:8.0, ratio:"9:16".into(), resolution:0.8, mode, first_frame:"".into(), last_frame:None, audio_asset_id:None, references:Default::default(), prompt:"".into() };
+    let sample = Input { compute_target: ComputeTarget::Local, colab_runtime_id: None, endpoint: base.into(), seconds:8.0, ratio:"9:16".into(), resolution:0.8, mode, first_frame:"".into(), last_frame:None, audio_asset_id:None, references:Default::default(), prompt:"".into() };
     if has_audio && (!info["LoadAudio"]["input"]["required"]["audio"].is_array() || match mode {
         Mode::Reference | Mode::R2v => info["MiniMaxH3ReferenceToVideo"]["input"]["optional"]["ref_audios"][0] != "COMFY_AUTOGROW_V3",
         Mode::Frames | Mode::Text => info["MiniMaxH3AddGuide"]["input"]["optional"]["audio"][0] != "AUDIO",
@@ -363,7 +388,7 @@ async fn upload_audio(http: &reqwest::Client, base: &str, db: &Database, id: &st
 
 async fn prepare_prompt(http: &reqwest::Client, db: &Database, record: &Record, request: &str) -> AppResult<Value> {
     validate_input(&record.input)?;
-    let base = endpoint(&record.input.endpoint)?;
+    let base = record.base()?;
     check_workflow(http, &base, record.input.mode, record.input.audio_asset_id.is_some()).await?;
     let seed = u64::from_le_bytes(uuid::Uuid::new_v4().as_bytes()[..8].try_into().unwrap()) & ((1_u64<<53)-1);
     if record.input.mode == Mode::R2v {
@@ -384,29 +409,46 @@ async fn prepare_prompt(http: &reqwest::Client, db: &Database, record: &Record, 
 
 // /prompt has no idempotency guarantee: a durable submitted marker prevents retries.
 async fn submit_prompt(http: &reqwest::Client, path: &Path, record: &mut Record, request: &str, prompt: Value, owner: &(dyn Fn() -> AppResult<()> + Sync)) -> AppResult<()> {
-    let base = endpoint(&record.input.endpoint)?;
+    if record.submitted { return Err(error("此任务可能已提交，请继续取回原任务。")); }
+    let base = record.base()?;
     let weights = model_names_for_mode(record.input.mode)[0];
     owner()?;
     check_original_for_submit(&base, record)?;
-    let mut cache = comfy_memory::before_submit(http, &base, weights).await;
+    let mut cache = if record.compute_target == ComputeTarget::Local {
+        Some(comfy_memory::before_submit(http, &base, weights).await)
+    } else { None };
     owner()?;
     check_original_for_submit(&base, record)?;
+    let mut payload = json!({"prompt":prompt,"client_id":request,"extra_data":{"bowerbird_request_id":request,"workflow":record.input.mode.workflow()}});
+    if record.compute_target == ComputeTarget::Colab {
+        // The pinned guest honors caller-supplied prompt IDs. Persist it before
+        // POST so a lost response is recovered through the bridge's exact route.
+        payload["prompt_id"] = request.into();
+        record.prompt_id = Some(request.into());
+    }
     record.submitted = true; save(path,record)?;
-    cache.submitted(weights);
-    let response = http.post(format!("{base}/prompt")).json(&json!({"prompt":prompt,"client_id":request,"extra_data":{"bowerbird_request_id":request,"workflow":record.input.mode.workflow()}}))
+    if let Some(cache) = &mut cache { cache.submitted(weights); }
+    let response = http.post(format!("{base}/prompt")).json(&payload)
         .timeout(Duration::from_secs(25)).send().await.map_err(|e| error(format!("提交结果未知：{e}")))?;
     let code = response.status();
     let response: Value = response.json().await.map_err(|_| error("提交结果未知，请继续查询原任务"))?;
     drop(cache);
     if !code.is_success() {
         let detail = response.to_string();
-        let message = match comfy_memory::host_buffer_guidance(&base, &detail).await {
+        let guidance = if record.compute_target == ComputeTarget::Local {
+            comfy_memory::host_buffer_guidance(&base, &detail).await
+        } else { None };
+        let message = match guidance {
             Some(guidance) => guidance.into(),
             None => format!("ComfyUI 拒绝生成（{code}）：{}", detail.chars().take(1500).collect::<String>()),
         };
         record.failure = Some(message.clone()); save(path,record)?; return Err(error(message));
     }
-    record.prompt_id = Some(response["prompt_id"].as_str().ok_or_else(|| error("ComfyUI 提交结果未知，请继续取回原任务"))?.into());
+    let prompt_id = response["prompt_id"].as_str().ok_or_else(|| error("ComfyUI 提交结果未知，请继续取回原任务"))?;
+    if record.compute_target == ComputeTarget::Colab && prompt_id != request {
+        return Err(error("Colab 未确认指定的任务编号，请继续查询原任务。"));
+    }
+    record.prompt_id = Some(prompt_id.into());
     save(path,record)
 }
 #[cfg(test)]
@@ -422,22 +464,33 @@ fn execution_elapsed(result: &Value, prompt_id: &str) -> Option<u64> {
     timestamp("execution_success")?.checked_sub(timestamp("execution_start")?)
 }
 fn original_service_available(base: &str, record: &Record) -> bool {
-    record.installation.as_deref()
-        .is_none_or(|path| super::comfy_setup::running_original_service(base, path))
+    match record.compute_target {
+        ComputeTarget::Colab => record.bridge_endpoint.as_deref() == Some(base),
+        ComputeTarget::Local => record.installation.as_deref()
+            .is_none_or(|path| super::comfy_setup::running_original_service(base, path)),
+    }
 }
 fn check_original_for_submit(base: &str, record: &Record) -> AppResult<()> {
     if original_service_available(base, record) { return Ok(()); }
-    Err(error("本机 ComfyUI 已停止或切换，尚未提交生成。请重新运行卡片。"))
+    Err(error(record.message(
+        "本机 ComfyUI 已停止或切换，尚未提交生成。请重新运行卡片。",
+        "原 Colab 桥接已断开，尚未提交生成。请检查环境后重新运行卡片。",
+    )))
 }
 async fn poll(http: &reqwest::Client, db: &Database, paths: &LibraryPaths, path: &Path, record: &mut Record, request: &str, owner: &(dyn Fn() -> AppResult<()> + Sync)) -> AppResult<Status> {
     owner()?;
     if let Some(id) = &record.asset_id { return Ok(Status { original_service: None, status:"done",message:"视频已生成".into(),asset:Some(db.get_asset(id)?.ok_or_else(|| error("生成的视频已被删除"))?),progress:None,elapsed_ms:record.elapsed_ms }); }
-    if record.cancelled { return Ok(status("cancelled","本机生成已取消")); }
+    if record.cancelled { return Ok(status("cancelled",record.message("本机生成已取消","Colab 生成已取消"))); }
     if let Some(message) = &record.failure { return Ok(status("failed",message)); }
     if !record.submitted { return Ok(status("failed","尚未提交到 ComfyUI，请停止后重新运行")); }
-    let base = endpoint(&record.input.endpoint)?;
+    let base = record.base()?;
+    let remote = record.compute_target == ComputeTarget::Colab;
+    if remote && record.prompt_id.is_none() {
+        return Err(error("原 Colab 任务缺少冻结的任务编号，请检查原生成记录。"));
+    }
     let query = |url: String| http.get(url).timeout(Duration::from_secs(30));
     let offline = || {
+        if remote { return status("unknown", "Colab 桥接暂时断开，可继续查询原任务。"); }
         let mut result = status("offline", "本机视频服务已断开。");
         if super::comfy_setup::owned_video_port(&base) && record.installation.is_some() {
             result.original_service = Some((base.clone(), record.input.mode, record.installation.clone()));
@@ -447,8 +500,8 @@ async fn poll(http: &reqwest::Client, db: &Database, paths: &LibraryPaths, path:
     if !original_service_available(&base, record) { return Ok(offline()); }
     let response = match query(format!("{base}/queue")).send().await {
         Ok(response) => response,
-        Err(e) if e.is_connect() || super::comfy_setup::video_abort_detected(&base) => return Ok(offline()),
-        Err(_) => return Err(error("本机服务查询暂时中断")),
+        Err(e) if e.is_connect() || !remote && super::comfy_setup::video_abort_detected(&base) => return Ok(offline()),
+        Err(_) => return Err(error(record.message("本机服务查询暂时中断","Colab 服务查询暂时中断"))),
     };
     let queue = parse_json_response(response).await?;
     if !queue["queue_running"].is_array() || !queue["queue_pending"].is_array() {
@@ -456,8 +509,8 @@ async fn poll(http: &reqwest::Client, db: &Database, paths: &LibraryPaths, path:
     }
     let response = match query(match &record.prompt_id { Some(id) => format!("{base}/history/{id}"), None => format!("{base}/history?max_items=500") }).send().await {
         Ok(response) => response,
-        Err(e) if e.is_connect() || super::comfy_setup::video_abort_detected(&base) => return Ok(offline()),
-        Err(_) => return Err(error("本机服务查询暂时中断")),
+        Err(e) if e.is_connect() || !remote && super::comfy_setup::video_abort_detected(&base) => return Ok(offline()),
+        Err(_) => return Err(error(record.message("本机服务查询暂时中断","Colab 服务查询暂时中断"))),
     };
     let history = parse_json_response(response).await?;
     if record.prompt_id.is_none() {
@@ -474,22 +527,24 @@ async fn poll(http: &reqwest::Client, db: &Database, paths: &LibraryPaths, path:
         let mut message = result["status"]["messages"].as_array().and_then(|messages| messages.iter().find(|m| m[0] == "execution_error" || m[0] == "execution_interrupted"))
             .map(|m| format!("ComfyUI 生成失败：{}",m[1]["exception_message"].as_str().unwrap_or("任务被中断"))).unwrap_or_else(|| "ComfyUI 生成失败".into());
         let diagnostic = message.to_ascii_lowercase();
-        if let Some(guidance) = comfy_memory::host_buffer_guidance(&base, &message).await {
+        let guidance = if remote { None } else { comfy_memory::host_buffer_guidance(&base, &message).await };
+        if let Some(guidance) = guidance {
             message = guidance.into();
         } else if diagnostic.contains("cuda out of memory") || diagnostic.contains("cuda_error_out_of_memory") {
-            message = format!("本机视频生成时显存不足。请关闭占用显存的应用，或降低视频分辨率后重新生成。{message}");
+            let hint = record.message("本机视频生成时显存不足。请关闭占用显存的应用，或降低视频分辨率后重新生成。", "Colab 生成时显存不足，请降低分辨率后重新生成。");
+            message = format!("{hint}{message}");
         }
         record.failure = Some(message.clone()); save(path,record)?; return Ok(status("failed",&message));
     }
     if result["status"]["completed"] != true {
-        if queue["queue_running"].as_array().is_some_and(|items| items.iter().any(|item| item[1].as_str() == Some(id))) { return Ok(status("running","本机正在生成视频")); }
-        if queue["queue_pending"].as_array().is_some_and(|items| items.iter().any(|item| item[1].as_str() == Some(id))) { return Ok(status("queued","已加入本机队列")); }
+        if queue["queue_running"].as_array().is_some_and(|items| items.iter().any(|item| item[1].as_str() == Some(id))) { return Ok(status("running",record.message("本机正在生成视频","Colab 正在生成视频"))); }
+        if queue["queue_pending"].as_array().is_some_and(|items| items.iter().any(|item| item[1].as_str() == Some(id))) { return Ok(status("queued",record.message("已加入本机队列","已加入 Colab 队列"))); }
         let recovered = recover_saved_output(http, db, paths, path, record, request, owner).await?;
         if recovered.status == "unknown" && record.cancel_acknowledged {
             owner()?;
             record.cancelled = true;
             save(path, record)?;
-            return Ok(status("cancelled","本机生成已中断"));
+            return Ok(status("cancelled",record.message("本机生成已中断","Colab 生成已中断")));
         }
         return Ok(recovered);
     }
@@ -506,7 +561,7 @@ async fn recover_saved_output(http: &reqwest::Client, db: &Database, paths: &Lib
     let unknown = status("unknown","原任务暂不可见，可以继续查询原任务。");
     if uuid::Uuid::parse_str(request).is_err() { return Ok(unknown); }
     // SaveVideo writes one file for this unique prefix. ComfyUI history may be empty after restart.
-    let base = endpoint(&record.input.endpoint)?;
+    let base = record.base()?;
     let filename = format!("{request}_00001_.mp4");
     let response = http.get(format!("{base}/view"))
         .query(&[("filename", filename.as_str()), ("subfolder", "video/Bowerbird"), ("type", "output")])
@@ -541,18 +596,22 @@ async fn import_video(mut response: reqwest::Response, db: &Database, paths: &Li
 }
 
 async fn cancel(http: &reqwest::Client, path: &Path, record: &mut Record, request: &str, owner: &(dyn Fn() -> AppResult<()> + Sync)) -> AppResult<Status> {
+    let timeout = record.message("等待本机确认停止超时。可重试停止或继续查询原任务。", "等待 Colab 确认停止超时。可重试停止或继续查询原任务。");
     tokio::time::timeout(Duration::from_secs(12), confirm_cancel(http, path, record, request, owner))
-        .await.map_err(|_| error("等待本机确认停止超时。可重试停止或继续查询原任务。"))?
+        .await.map_err(|_| error(timeout))?
 }
 async fn confirm_cancel(http: &reqwest::Client, path: &Path, record: &mut Record, request: &str, owner: &(dyn Fn() -> AppResult<()> + Sync)) -> AppResult<Status> {
     owner()?;
     if record.asset_id.is_some() { return Ok(status("done","视频已完成，可取回已有结果")); }
-    if record.cancelled { return Ok(status("cancelled","本机生成已取消")); }
+    if record.cancelled { return Ok(status("cancelled",record.message("本机生成已取消","Colab 生成已取消"))); }
     if !record.submitted {
         record.cancelled = true; save(path,record)?;
         return Ok(status("cancelled","已取消，未提交生成"));
     }
-    let base = endpoint(&record.input.endpoint)?;
+    let base = record.base()?;
+    if record.compute_target == ComputeTarget::Colab && record.prompt_id.is_none() {
+        return Err(error("原 Colab 任务缺少冻结的任务编号，暂时无法确认停止。"));
+    }
     let mut acknowledged_this_attempt = false;
     loop {
         owner()?;
@@ -584,7 +643,7 @@ async fn confirm_cancel(http: &reqwest::Client, path: &Path, record: &mut Record
         if !queued.clone().any(|item| item[1].as_str() == Some(id)) {
             if record.cancel_acknowledged || result["status"]["status_str"] == "error" {
                 record.cancelled = true; save(path,record)?;
-                return Ok(status("cancelled","本机生成已中断"));
+                return Ok(status("cancelled",record.message("本机生成已中断","Colab 生成已中断")));
             }
             return Err(error("原任务不在队列且没有完成记录，暂无法确认已停止；请稍后再次停止"));
         }
@@ -633,6 +692,10 @@ fn stopped_before_start(path: &Path, account: &str, project: &str, stopping: boo
 #[tauri::command]
 pub async fn comfy_video(app: AppHandle, db: State<'_, Arc<Database>>, paths: State<'_, Arc<LibraryPaths>>, auth: State<'_, AuthClient>, entitlement: State<'_, EntitlementService>,
     action: String, project_id: String, request_id: String, input: Option<Input>) -> AppResult<Status> {
+    let colab = app.state::<ColabState>();
+    if action == "start" && input.as_ref().is_some_and(|input| input.compute_target == ComputeTarget::Colab) {
+        colab.require_enabled(&auth).map_err(colab_runtime::task_error)?;
+    }
     let account = account(&auth,&entitlement).await?;
     let request = uuid::Uuid::parse_str(&request_id).map_err(|_| error("任务身份无效"))?.to_string();
     if db.get_project(&project_id)?.is_none() { return Err(error("项目不存在")); }
@@ -646,33 +709,80 @@ pub async fn comfy_video(app: AppHandle, db: State<'_, Arc<Database>>, paths: St
     } else { io.lock.lock().await };
     let directory: PathBuf = paths.root.join("comfy-video"); fs::create_dir_all(&directory)?;
     let path = directory.join(format!("{request}.json"));
-    let mut record: Record = if path.exists() { serde_json::from_slice(&fs::read(&path)?)? } else {
+    let is_new = !path.exists();
+    let mut bound = None;
+    let mut record: Record = if !is_new { serde_json::from_slice(&fs::read(&path)?)? } else {
         if stopped_before_start(&path, &account, &project_id, action == "cancel")? {
             return Ok(status("cancelled","已取消，未提交生成"));
         }
         if action != "start" { return Ok(status("unknown","未找到本地提交记录；请核对本机队列，不会重新提交")); }
         let input = input.clone().ok_or_else(|| error("缺少视频参数"))?;
-        endpoint(&input.endpoint)?; validate_input(&input)?;
-        Record { installation: super::comfy_setup::registered_installation(&endpoint(&input.endpoint)?), account:account.clone(),project:project_id.clone(),input,prompt_id:None,submitted:false,asset_id:None,failure:None,cancelled:false,cancel_acknowledged:false,elapsed_ms:None }
+        let base = endpoint(&input.endpoint)?;
+        validate_input(&input)?;
+        let compute_target = input.compute_target;
+        let (installation, colab_runtime_id) = match compute_target {
+            ComputeTarget::Local => (super::comfy_setup::registered_installation(&base), None),
+            ComputeTarget::Colab => {
+                let task = colab.new_task(&account).map_err(colab_runtime::task_error)?;
+                let id = task.0.attempt.runtime_id.clone();
+                if input.colab_runtime_id.as_deref().is_some_and(|requested| requested != id) {
+                    return Err(error("Colab 实例已切换，请重新确认环境后提交。"));
+                }
+                bound = Some(task);
+                (None, Some(id))
+            }
+        };
+        Record { compute_target, colab_runtime_id, bridge_endpoint: None, installation, account:account.clone(),project:project_id.clone(),input,prompt_id:None,submitted:false,asset_id:None,failure:None,cancelled:false,cancel_acknowledged:false,elapsed_ms:None }
     };
     if record.account != account || record.project != project_id || input.as_ref().is_some_and(|i| i != &record.input) { return Err(error("任务归属或参数不匹配")); }
-    let http = client()?;
     let owner = || { let login = auth.snapshot(); if login.logged_in && login.user_id.as_deref() == Some(account.as_str()) { Ok(()) } else { Err(error("账号已切换，请登录原账号后继续")) } };
+    owner()?;
+    let remote = record.compute_target == ComputeTarget::Colab;
+    let terminal = record.asset_id.is_some() || record.cancelled || record.failure.is_some();
+    let mut bridge_auth = None;
+    if remote && !terminal && (is_new || record.submitted) {
+        if !is_new {
+            bound = match colab.original_task(&record.account, record.colab_runtime_id.as_deref()).await? {
+                TaskAccess::Ready(access, activity) => Some((access, activity)),
+                TaskAccess::Released => {
+                    record.failure = Some(colab_runtime::RUNTIME_RELEASED.into());
+                    save(&path, &record)?;
+                    comfy_progress::stop(&request);
+                    return Ok(status("failed", colab_runtime::RUNTIME_RELEASED));
+                }
+            };
+        }
+        owner()?;
+    }
+    let http = if let Some((access, _activity)) = &bound {
+        record.bridge_endpoint = Some(endpoint(&access.endpoint)?);
+        bridge_auth = Some(access.auth.clone());
+        colab_runtime::bridge_client(access)?
+    } else {
+        // Terminal and never-submitted Colab records make no service requests.
+        client()?
+    };
     if action == "cancel" {
+        if remote {
+            if let Some(failure) = &record.failure { return Ok(status("failed", failure)); }
+        }
         let result = cancel(&http,&path,&mut record,&request,&owner).await?;
-        progress::stop(&request);
+        comfy_progress::stop(&request);
         return Ok(result);
     }
-    let interrupted = || status("unknown", "已暂停本机查询，等待确认原任务状态。");
-    if action == "start" && !path.exists() {
+    let interrupted = || status("unknown", if remote { "已暂停 Colab 查询，等待确认原任务状态。" } else { "已暂停本机查询，等待确认原任务状态。" });
+    if action == "start" && is_new {
         save(&path,&record)?;
         let prompt = tokio::select! {
             biased;
             _ = stop.changed() => return Ok(interrupted()),
             prompt = async {
-                let base = endpoint(&record.input.endpoint)?;
+                let base = record.base()?;
                 check_original_for_submit(&base, &record)?;
-                progress::watch(&request,&base).await;
+                if remote {
+                    check_for_mode(&http, &base, record.input.mode).await.map_err(|_| error("Colab 当前环境缺少此视频模式的节点或模型，请释放显卡后从该模式重新启动。"))?;
+                }
+                comfy_progress::watch(&request,&base, bridge_auth.clone()).await;
                 prepare_prompt(&http,&db,&record,&request).await
             } => prompt?,
         };
@@ -684,15 +794,17 @@ pub async fn comfy_video(app: AppHandle, db: State<'_, Arc<Database>>, paths: St
         biased;
         _ = stop.changed() => return Ok(interrupted()),
         result = async {
-            let base = endpoint(&record.input.endpoint)?;
-            if !record.cancelled && record.asset_id.is_none() && record.failure.is_none() && original_service_available(&base, &record) {
-                progress::watch(&request,&base).await;
+            if !terminal && (!remote || record.submitted) {
+                let base = record.base()?;
+                if original_service_available(&base, &record) {
+                    comfy_progress::watch(&request,&base, bridge_auth.clone()).await;
+                }
             }
             poll(&http,&db,&paths,&path,&mut record,&request,&owner).await
         } => result?,
     };
-    if result.status == "running" { result.progress = progress::current(&request,record.prompt_id.as_deref()); }
-    if matches!(result.status,"done"|"failed"|"cancelled") { progress::stop(&request); }
+    if result.status == "running" { result.progress = comfy_progress::current(&request,record.prompt_id.as_deref()); }
+    if matches!(result.status,"done"|"failed"|"cancelled") { comfy_progress::stop(&request); }
     if result.asset.is_some() { let _ = app.emit("library://assets-changed",()); }
     Ok(result)
 }
@@ -700,6 +812,79 @@ pub async fn comfy_video(app: AppHandle, db: State<'_, Arc<Database>>, paths: St
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_record_defaults_to_local_and_colab_never_uses_saved_endpoint() {
+        let json = json!({
+            "account":"owner", "project":"project", "submitted":true, "prompt_id":"saved-prompt",
+            "input":{"endpoint":"http://127.0.0.1:18192","seconds":8,"ratio":"9:16","resolution":0.8,"prompt":"test"}
+        });
+        let mut record: Record = serde_json::from_value(json).unwrap();
+        assert_eq!(record.input.compute_target, ComputeTarget::Local);
+        assert_eq!(record.compute_target, ComputeTarget::Local);
+        assert_eq!(record.base().unwrap(), "http://127.0.0.1:18192");
+        record.compute_target = ComputeTarget::Colab;
+        assert!(record.base().is_err());
+        record.bridge_endpoint = Some("http://127.0.0.1:18290".into());
+        assert_eq!(record.base().unwrap(), "http://127.0.0.1:18290");
+        assert!(serde_json::to_value(&record).unwrap().get("bridge_endpoint").is_none());
+    }
+
+    #[tokio::test]
+    async fn colab_video_post_once_then_query_the_frozen_prompt() {
+        use axum::{http::HeaderMap, routing::{get, post}, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let temp = tempfile::tempdir().unwrap();
+        let paths = LibraryPaths::init(temp.path().to_owned()).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let saved = temp.path().join("record.json");
+        let request = uuid::Uuid::new_v4().to_string();
+        let attempt = super::super::colab_api::Attempt::new();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let mut record: Record = serde_json::from_value(json!({
+            "account":"owner", "project":"project", "submitted":false, "compute_target":"colab",
+            "colab_runtime_id":attempt.runtime_id, "input":input(),
+        })).unwrap();
+        record.bridge_endpoint = Some(base.clone());
+        let access = super::super::colab_bridge::BridgeAccess { endpoint: base.clone(), auth: "fixture".parse().unwrap(), attempt };
+        let http = colab_runtime::bridge_client(&access).unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let posts = count.clone();
+        let posted = request.clone();
+        let queued = request.clone();
+        let authorized = |headers: &HeaderMap| assert_eq!(headers[super::super::colab_bridge::AUTH_HEADER], "fixture");
+        let router = Router::new()
+            .route("/prompt", post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let (posts, posted) = (posts.clone(), posted.clone());
+                async move {
+                    authorized(&headers);
+                    assert_eq!(body["prompt_id"], posted);
+                    posts.fetch_add(1, Ordering::SeqCst);
+                    "mock: response lost after POST"
+                }
+            }))
+            .route("/queue", get(move |headers: HeaderMap| {
+                let id = queued.clone();
+                async move { authorized(&headers); Json(json!({"queue_running": [], "queue_pending": [[0,id]]})) }
+            }))
+            .route(&format!("/history/{request}"), get(move |headers: HeaderMap| async move {
+                authorized(&headers);
+                Json(json!({}))
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        assert!(submit_prompt(&http, &saved, &mut record, &request, json!({}), &|| Ok(())).await.is_err());
+        let mut recovered: Record = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+        assert!(recovered.submitted && recovered.bridge_endpoint.is_none());
+        assert_eq!(recovered.prompt_id.as_deref(), Some(request.as_str()));
+        recovered.bridge_endpoint = Some(base);
+        assert!(submit_prompt(&http, &saved, &mut recovered, &request, json!({}), &|| Ok(())).await.is_err());
+        let state = poll(&http, &db, &paths, &saved, &mut recovered, &request, &|| Ok(())).await.unwrap();
+        assert_eq!(state.status, "queued");
+        assert!(state.original_service.is_none());
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
     #[tokio::test]
     async fn cannot_query_or_stop_owned_run_until_original_installation_returns() {
         let temporary = tempfile::tempdir().unwrap();
@@ -856,7 +1041,7 @@ mod tests {
         let server=tokio::spawn(async move {axum::serve(listener,app).await.unwrap()});
         let root=std::env::temp_dir().join(format!("h3-cancel-{}",uuid::Uuid::new_v4()));fs::create_dir_all(&root).unwrap();
         let path=root.join("record.json");let http=client().unwrap();
-        let mut record=Record { installation: None, account:"tester".into(),project:"p".into(),input:i,prompt_id:Some("own".into()),submitted:true,asset_id:None,failure:None,cancelled:false,cancel_acknowledged:false,elapsed_ms:None };
+        let mut record=Record { compute_target: ComputeTarget::Local, colab_runtime_id: None, bridge_endpoint: None, installation: None, account:"tester".into(),project:"p".into(),input:i,prompt_id:Some("own".into()),submitted:true,asset_id:None,failure:None,cancelled:false,cancel_acknowledged:false,elapsed_ms:None };
         for mode in [0,1] {
             shared.mode.store(mode,Ordering::SeqCst);record.cancelled=false;record.cancel_acknowledged=false;
             assert_eq!(cancel(&http,&path,&mut record,"request",&|| Ok(())).await.unwrap().status,"cancelled");
@@ -881,7 +1066,7 @@ mod tests {
         assert_eq!(shared.posts.load(Ordering::SeqCst),3);
         server.abort(); let _=server.await; fs::remove_dir_all(root).unwrap();
     }
-    fn input() -> Input { Input { endpoint:"http://127.0.0.1:8188".into(), seconds:8.0, ratio:"9:16".into(), resolution:0.8, mode:Mode::Frames, first_frame:"first".into(), last_frame:None, audio_asset_id:None, references:Default::default(), prompt:"test prompt".into() } }
+    fn input() -> Input { Input { compute_target: ComputeTarget::Local, colab_runtime_id: None, endpoint:"http://127.0.0.1:8188".into(), seconds:8.0, ratio:"9:16".into(), resolution:0.8, mode:Mode::Frames, first_frame:"first".into(), last_frame:None, audio_asset_id:None, references:Default::default(), prompt:"test prompt".into() } }
     fn mode_input(mode: &str) -> Input {
         let mut value = serde_json::to_value(input()).unwrap();
         value["mode"] = json!(mode); value["seconds"] = json!(5);
@@ -1084,7 +1269,7 @@ mod tests {
             i.endpoint = format!("http://{}",listener.local_addr().unwrap());
             let server = tokio::spawn(async move { axum::serve(listener,app).await.unwrap() });
             let path = root.path().join(format!("{mode:?}-{has_audio}.json"));
-            let mut record = Record { installation: None, account:"tester".into(),project:"p".into(),input:i,prompt_id:None,submitted:false,asset_id:None,failure:None,cancelled:false,cancel_acknowledged:false,elapsed_ms:None };
+            let mut record = Record { compute_target: ComputeTarget::Local, colab_runtime_id: None, bridge_endpoint: None, installation: None, account:"tester".into(),project:"p".into(),input:i,prompt_id:None,submitted:false,asset_id:None,failure:None,cancelled:false,cancel_acknowledged:false,elapsed_ms:None };
             start(&http,&db,&path,&mut record,"request",&|| Ok(())).await.unwrap();
             let expected_uploads = usize::from(mode != Mode::Text) + usize::from(has_audio);
             assert_eq!(shared.uploads.load(Ordering::SeqCst),expected_uploads);
@@ -1205,7 +1390,7 @@ mod tests {
         let server=tokio::spawn(async move {axum::serve(listener,app).await.unwrap()});
         let mut i=input();i.endpoint=base;i.first_frame=frame.id.clone();i.last_frame=Some(tail.id);i.ratio="auto".into();
         let request=uuid::Uuid::new_v4().to_string();let path=root.join(format!("{request}.json"));
-        let mut record=Record {installation: None, account:"tester".into(),project:"p".into(),input:i,prompt_id:None,submitted:false,asset_id:None,failure:None,cancelled:false,cancel_acknowledged:false,elapsed_ms:None};
+        let mut record=Record {compute_target: ComputeTarget::Local, colab_runtime_id: None, bridge_endpoint: None, installation: None, account:"tester".into(),project:"p".into(),input:i,prompt_id:None,submitted:false,asset_id:None,failure:None,cancelled:false,cancel_acknowledged:false,elapsed_ms:None};
         save(&path,&record).unwrap();let http=client().unwrap();
         start(&http,&db,&path,&mut record,&request,&|| Ok(())).await.unwrap();
         assert_eq!(shared.uploads.load(Ordering::SeqCst),2);assert_eq!(shared.posts.load(Ordering::SeqCst),1);
@@ -1228,7 +1413,7 @@ mod tests {
         assert_eq!(db.count_assets(None).unwrap(),3);assert_eq!(shared.posts.load(Ordering::SeqCst),1);
         record.asset_id=None;shared.phase.store(2,Ordering::SeqCst);
         let failed=poll(&http,&db,&paths,&path,&mut record,&request,&|| Ok(())).await.unwrap();assert_eq!(failed.status,"failed");assert!(failed.message.contains("mock GPU error"));
-        let mut denied=Record {installation: None, account:"tester".into(),project:"p".into(),input:record.input.clone(),prompt_id:None,submitted:false,asset_id:None,failure:None,cancelled:false,cancel_acknowledged:false,elapsed_ms:None};
+        let mut denied=Record {compute_target: ComputeTarget::Local, colab_runtime_id: None, bridge_endpoint: None, installation: None, account:"tester".into(),project:"p".into(),input:record.input.clone(),prompt_id:None,submitted:false,asset_id:None,failure:None,cancelled:false,cancel_acknowledged:false,elapsed_ms:None};
         let denied_path=root.join("denied.json");
         assert!(start(&http,&db,&denied_path,&mut denied,"denied",&|| Err(error("account switched"))).await.is_err());
         assert!(!denied.submitted);assert_eq!(shared.posts.load(Ordering::SeqCst),1);

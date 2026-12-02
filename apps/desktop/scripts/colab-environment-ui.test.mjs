@@ -1,0 +1,344 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+import { chromium } from "../../html-renderer/node_modules/playwright/index.mjs";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+process.chdir(root);
+const host = "127.0.0.1";
+const port = 1778;
+const origin = "http://" + host + ":" + port;
+const server = await createServer({
+  root, cacheDir: ".tmp/colab-environment-ui/vite",
+  server: { host, port, strictPort: true, hmr: false, watch: null },
+  plugins: [{
+    name: "colab-test-cohort", enforce: "pre",
+    transform(code, id) {
+      if (id.split("?")[0].endsWith("/src/lib/featureFlags.ts")) {
+        assert.match(code, /COLAB_COMPUTE_ENABLED = false/);
+        return code.replace("COLAB_COMPUTE_ENABLED = false", "COLAB_COMPUTE_ENABLED = globalThis.__testColabCohort === true");
+      }
+    },
+  }],
+});
+await server.listen();
+const browser = await chromium.launch({ channel: "chrome", headless: true });
+
+async function fixture(cohort, status = {}) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(12_000);
+  await page.route("**/*", request => request.request().url().startsWith(origin + "/") ? request.continue() : request.abort());
+  await page.addInitScript(value => { globalThis.__testColabCohort = value; }, cohort);
+  await page.goto(origin + "/scripts/fixtures/canvas-reference/preview.html");
+  await page.evaluate(async ({ cohort, status }) => {
+    const { mountComfyEnvironment } = await import("/scripts/fixtures/canvas-reference/mountComfyEnvironment.tsx");
+    const blank = { enabled: cohort, phase: "unauthenticated", eligible_gpus: [], idle_minutes: 15, managed: false, authorization_pending: false };
+    window.colabState = { ...blank, ...status };
+    window.colabCalls = [];
+    window.store.setState({ cloudAuth: { user_id: "owner", logged_in: true } });
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command.startsWith("colab_") || command === "plugin:shell|open") window.colabCalls.push([command, args]);
+      switch (command) {
+        case "colab_status": return structuredClone(window.colabState);
+        case "comfy_video_environment": return { mode: args.mode, phase: "missing", endpoint: args.endpoint,
+          message: "环境测试", directory: "D:/test", canInstall: true, installed: false,
+          downloadBytes: 1024, requiredBytes: 2048, completedBytes: 0, totalBytes: 1024 };
+        case "colab_start_authorization":
+          Object.assign(window.colabState, { authorization_pending: true });
+          await new Promise(resolve => { window.completeAuthorization = resolve; });
+          Object.assign(window.colabState, { authorization_pending: false, phase: "idle", tier: "free" });
+          return;
+        case "plugin:shell|open": return;
+        case "colab_unlink": window.colabState = { ...blank }; return window.colabState;
+        case "colab_create_runtime":
+          Object.assign(window.colabState, { phase: "provisioning", requested_mode: args.selection });
+          await new Promise((resolve, reject) => { window.completeCreate = resolve; window.cancelCreate = reject; });
+          return window.colabState;
+        case "colab_cancel":
+          Object.assign(window.colabState, { phase: "idle", managed: false, bootstrap_progress: null });
+          window.cancelCreate("cancelled");
+          return;
+        case "colab_set_idle_minutes": window.colabState.idle_minutes = args.minutes; return;
+        case "colab_release_runtime":
+          window.colabState.phase = "stopping";
+          await new Promise(resolve => { window.completeRelease = resolve; });
+          Object.assign(window.colabState, { phase: "idle", managed: false, resolved_gpu: null, fallback_from: null });
+          return window.colabState;
+        default: return invoke(command, args);
+      }
+    };
+    for (const entry of ["card", "composer"]) {
+      const host = document.createElement("section");
+      host.className = "workflow-card";
+      host.style.position = "relative";
+      host.style.inset = "auto";
+      const element = document.createElement("header");
+      element.dataset.entry = entry;
+      host.append(element);
+      document.body.append(host);
+      mountComfyEnvironment(element, entry === "composer");
+    }
+  }, { cohort, status });
+  await page.waitForFunction(() => window.colabCalls.some(([action]) => action === "colab_status"));
+  return page;
+}
+
+async function imageFixture(cohort, autoOptimize = false) {
+  const page = await fixture(cohort, { phase: "ready", enabled: true, managed: cohort, resolved_gpu: "L4", tier: "pro" });
+  await page.locator('.canvas-workspace[aria-busy="false"]').waitFor();
+  await page.evaluate(async autoOptimize => {
+    const { colabEnvironment } = await import("/src/lib/comfyEnvironmentState.ts");
+    window.store.setState(state => ({
+      cloudAuth: { user_id: "owner", logged_in: true, cloud_available: true },
+      cloudEntitlement: {
+        user_id: "owner", tier: "pro", offline_state: "fresh", is_test_account: true,
+        balances: { daily: 100, sub: 0, topup: 0 },
+        policy: { can_use_byo: true, can_use_agent_runs: true, max_parallel_agent_runs: 3,
+          allowed_agent_skills: ["bowerbird-unified-agent"], agent_budget_options: ["unified-standard"] },
+      },
+      settings: { ...state.settings, h3_auto_optimize_prompt: autoOptimize },
+      openCloudAgentRun: () => {},
+    }));
+    await colabEnvironment.refresh();
+    colabEnvironment.select("colab");
+    window.imageIpc = [];
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      switch (command) {
+        case "comfy_video_environment":
+          window.imageIpc.push([command, args]);
+          return { phase: "ready", mode: args.mode, endpoint: args.endpoint, message: "本机环境已就绪" };
+        case "begin_generation_diagnostic": return "image-diagnostic";
+        case "codex_create_image":
+          window.imageIpc.push([command, args]);
+          return args.jobId;
+        case "cloud_agent_start":
+          window.imageIpc.push([command, args]);
+          return { runId: "image-optimization" };
+        case "cloud_agent_get":
+          return new Promise(resolve => {
+            window.finishImageOptimization = text => resolve({
+              runId: args.runId, status: "succeeded", snapshot: { run: {}, events: [
+                { type: "text.result", display_payload: { schemaVersion: 1, text } },
+              ] },
+            });
+          });
+        default: return invoke(command, args);
+      }
+    };
+  }, autoOptimize);
+  return page;
+}
+
+async function submitImage(page, entry) {
+  if (entry === "底部创作框") {
+    const composer = page.locator(".composer-glass");
+    await composer.getByRole("button", { name: "展开创作描述", exact: true }).click();
+    await composer.getByRole("button", { name: /选择图像模型/ }).click();
+    await page.locator('[data-model-key="minimax-h3-image"]').click();
+    await composer.locator(".ProseMirror").fill("画一只纸鹤");
+    await composer.locator(".generation-send-button").click();
+    return;
+  }
+  await page.evaluate(async () => {
+    const { newWorkflowNode } = await import("/src/lib/canvasWorkflow.ts");
+    const { canvasWorkflowController } = await import("/src/lib/canvasWorkflowRuntime.ts");
+    const controller = canvasWorkflowController("p");
+    await controller.load();
+    await controller.edit([{ ...newWorkflowNode("generation", 100, 120, "minimax-h3-image"), id: "colab-image", prompt: "画一只纸鹤" }]);
+  });
+  await page.locator('[data-workflow-card="colab-image"]').getByRole("button", { name: "运行此卡片", exact: true }).click();
+}
+
+async function imageSubmission(page) {
+  await page.waitForFunction(() => window.imageIpc.some(([command]) => command === "codex_create_image"));
+  const calls = await page.evaluate(() => window.imageIpc.filter(([command]) => command === "codex_create_image"));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1].provider, "minimax-h3-image");
+  return calls[0][1];
+}
+
+async function localImageDetections(page) {
+  return page.evaluate(() => window.imageIpc.filter(([command, args]) => command === "comfy_video_environment"
+    && args.action === "detect" && args.computeTarget !== "colab" && ["image", "edit"].includes(args.mode)));
+}
+
+async function clickStableColabOption(panel, name, waitForUpdate) {
+  const option = panel.getByRole("option", { name, exact: true });
+  const watch = await option.evaluateHandle(element => {
+    const changes = [];
+    const observer = new MutationObserver(records => changes.push(...records));
+    observer.observe(element.closest('[role="listbox"]'), { attributes: true, attributeFilter: ["style"] });
+    return { element, changes, observer };
+  });
+  try {
+    await waitForUpdate();
+    assert.deepEqual(await watch.evaluate(({ element, changes, observer }) => ({
+      attached: element.isConnected,
+      styleChanged: changes.length + observer.takeRecords().length > 0,
+    })), { attached: true, styleChanged: false });
+    await option.click();
+  } finally {
+    await watch.evaluate(({ observer }) => observer.disconnect());
+    await watch.dispose();
+  }
+}
+
+try {
+  await test("关闭态保持本机弹窗及键盘焦点，并拦截新提交", async () => {
+    const page = await fixture(false, { enabled: true });
+    try {
+      const entry = page.locator('[data-entry="card"] button');
+      await entry.click();
+      const panel = page.getByRole("dialog", { name: "本地部署工作流环境设置" });
+      await panel.getByRole("button", { name: "安装", exact: true }).waitFor();
+      assert.equal(await panel.getByRole("radiogroup").count(), 0);
+      await panel.press("Escape");
+      assert.equal(await entry.evaluate(button => document.activeElement === button), true);
+      const blocked = await page.evaluate(async () => {
+        const { comfyVideo } = await import("/src/lib/comfyVideo.ts");
+        return comfyVideo("start", "p", "id", { computeTarget: "colab" }).catch(error => error.message);
+      });
+      assert.match(blocked, /尚未开放/);
+      assert.deepEqual(await page.evaluate(() => [...new Set(window.colabCalls.map(([action]) => action))]), ["colab_status"]);
+    } finally { await page.close(); }
+  });
+
+  await test("键盘切源、Google 登录与解绑、Free 拦截", async () => {
+    const page = await fixture(true);
+    try {
+      await page.locator('[data-entry="card"] button').click();
+      const panel = page.getByRole("dialog", { name: "本地部署工作流环境设置" });
+      const local = panel.getByRole("radio", { name: "本机显卡" });
+      const remote = panel.getByRole("radio", { name: "Google Colab（云端）" });
+      await local.press("End");
+      assert.equal(await remote.getAttribute("aria-checked"), "true");
+      await remote.press("Home");
+      assert.equal(await local.getAttribute("aria-checked"), "true");
+      await local.press("ArrowRight");
+      await panel.getByRole("button", { name: "登录 Google" }).click();
+      await panel.getByRole("button", { name: "取消授权" }).waitFor();
+      await page.evaluate(() => window.completeAuthorization());
+      await panel.getByText("Colab Free", { exact: true }).waitFor();
+      assert.equal(await panel.getByRole("button", { name: "启动", exact: true }).count(), 0);
+      await panel.getByRole("button", { name: "升级 Colab" }).click();
+      assert.equal(await page.evaluate(() => window.colabCalls.some(([action]) => action === "plugin:shell|open")), true);
+      await panel.getByRole("button", { name: "解除 Google 绑定" }).click();
+      await panel.getByRole("button", { name: "登录 Google" }).waitFor();
+    } finally { await page.close(); }
+  });
+
+  await test("冷启动可取消，热实例显示实际卡、降级、计时和释放", async () => {
+    const page = await fixture(true, { phase: "idle", tier: "pro_plus", eligible_gpus: ["G4", "A100", "L4"] });
+    try {
+      await page.locator('[data-entry="composer"] button').click();
+      const panel = page.getByRole("dialog", { name: "本地部署工作流环境设置" });
+      await panel.getByRole("radio", { name: /Google Colab/ }).click();
+      const gpu = panel.getByLabel("GPU 规格");
+      await gpu.press("Enter");
+      await clickStableColabOption(panel, "A100", async () => {
+        const polls = await page.evaluate(() => window.colabCalls.filter(([action]) => action === "colab_status").length);
+        await page.waitForFunction(count => window.colabCalls.filter(([action]) => action === "colab_status").length >= count + 2, polls);
+      });
+      await panel.getByRole("button", { name: "启动", exact: true }).click();
+      await page.waitForFunction(() => !!window.cancelCreate);
+      await page.evaluate(() => Object.assign(window.colabState, { phase: "bootstrapping", managed: true,
+        bootstrap_progress: { phase: "downloading", mode: "frames", completedBytes: 2, totalBytes: 10 } }));
+      await panel.getByRole("progressbar", { name: "Colab 环境准备进度" }).waitFor();
+      await panel.getByRole("button", { name: "取消启动" }).click();
+      await panel.getByText("Colab 操作已取消，可以重新开始。").waitFor();
+      assert.deepEqual(await page.evaluate(() => window.colabCalls.find(([action]) => action === "colab_create_runtime")[1]),
+        { selection: { mode: "pinned", gpu: "A100" }, mode: "frames" });
+      await page.evaluate(() => Object.assign(window.colabState, { managed: true, phase: "ready",
+        resolved_gpu: "L4", fallback_from: "A100", started_at: new Date(Date.now() - 61000).toISOString() }));
+      await panel.getByText("A100 暂无库存，已自动切换至 L4。").waitFor();
+      assert.match(await panel.locator("time").innerText(), /^01:\d\d$/);
+      await panel.getByLabel("空闲自动释放").press("End");
+      await clickStableColabOption(panel, "60 分钟", async () => {
+        const first = await panel.locator("time").innerText();
+        await page.waitForFunction(previous => document.querySelector("dialog[open] time")?.textContent !== previous, first);
+      });
+      await page.waitForFunction(() => window.colabState.idle_minutes === 60);
+      await panel.press("Escape");
+      const badge = page.locator('[data-entry="card"] button');
+      assert.match(await badge.innerText(), /Colab · L4/);
+      await badge.click();
+      await panel.getByRole("button", { name: "释放显卡" }).click();
+      await panel.getByRole("button", { name: "正在释放…" }).waitFor();
+      await page.evaluate(() => window.completeRelease());
+      await panel.getByRole("button", { name: "启动", exact: true }).waitFor();
+    } finally { await page.close(); }
+  });
+
+  await test("关闭态仅允许原账号释放留存实例，切号清理后恢复本机面板", async () => {
+    const page = await fixture(false, { enabled: false, phase: "failed", managed: true, error: "release_unconfirmed" });
+    try {
+      await page.locator('[data-entry="card"] button').click();
+      const panel = page.getByRole("dialog", { name: "本地部署工作流环境设置" });
+      await panel.getByRole("radio", { name: /Google Colab/ }).click();
+      assert.equal(await panel.getByRole("button", { name: "启动", exact: true }).count(), 0);
+      await page.evaluate(() => {
+        window.colabState.error = "account_changed";
+        window.store.setState({ cloudAuth: { user_id: "other", logged_in: true } });
+      });
+      await panel.getByRole("radio", { name: /Google Colab/ }).click();
+      await panel.getByText(/请登录原 Bowerbird 账号/).waitFor();
+      assert.equal(await panel.getByRole("button", { name: "释放显卡" }).count(), 0);
+      await page.evaluate(() => {
+        window.colabState.error = "release_unconfirmed";
+        window.store.setState({ cloudAuth: { user_id: "owner", logged_in: true } });
+      });
+      await panel.getByRole("radio", { name: /Google Colab/ }).click();
+      await panel.getByRole("button", { name: "释放显卡" }).click();
+      await page.evaluate(() => window.completeRelease());
+      await page.getByRole("dialog", { name: "本地部署工作流环境设置" }).getByRole("button", { name: "安装", exact: true }).waitFor();
+      assert.equal(await page.getByRole("radiogroup", { name: "算力来源" }).count(), 0);
+    } finally { await page.close(); }
+  });
+
+  for (const entry of ["底部创作框", "工作流图片卡"]) {
+    for (const cohort of [true, false]) {
+      await test(`${entry}的 H3 图片采用${cohort ? "已就绪的 Colab 算力" : "关闭态下的本机算力"}`, async () => {
+        const page = await imageFixture(cohort);
+        try {
+          await submitImage(page, entry);
+          const request = await imageSubmission(page);
+          if (cohort) {
+            assert.equal(request.computeTarget, "colab");
+            assert.deepEqual(await localImageDetections(page), []);
+          } else {
+            assert.equal(Object.hasOwn(request, "computeTarget"), false);
+          }
+        } finally { await page.close(); }
+      });
+    }
+  }
+
+  await test("H3 图片 AUTO 优化期间切回本机，生图仍沿用冻结的 Colab 算力", async () => {
+    const page = await imageFixture(true, true);
+    try {
+      await submitImage(page, "工作流图片卡");
+      await page.waitForFunction(() => !!window.finishImageOptimization);
+      assert.deepEqual(await localImageDetections(page), []);
+      const optimized = "折痕清晰的白色纸鹤，置于浅灰背景中央。";
+      const switched = await page.evaluate(async optimized => {
+        const { colabEnvironment, selectedH3ComputeTarget } = await import("/src/lib/comfyEnvironmentState.ts");
+        const { canvasWorkflowController } = await import("/src/lib/canvasWorkflowRuntime.ts");
+        const frozen = canvasWorkflowController("p").document.run.steps["colab-image"].comfyAutoGeneration.imageInput.computeTarget;
+        colabEnvironment.select("local");
+        const selected = selectedH3ComputeTarget();
+        window.finishImageOptimization(optimized);
+        return { frozen, selected };
+      }, optimized);
+      assert.deepEqual(switched, { frozen: "colab", selected: "local" });
+      const request = await imageSubmission(page);
+      assert.equal(request.computeTarget, "colab");
+      assert.equal(request.prompt, optimized);
+    } finally { await page.close(); }
+  });
+} finally {
+  await browser.close();
+  await server.close();
+}

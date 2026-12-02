@@ -4,6 +4,7 @@ import { check,type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { useStore } from "../store";
 import { api } from "./api";
+import { colabPrepareRestart } from "./comfyVideo";
 import type { GenJobSummary } from "./types";
 import { hasRunningLocalGeneration } from "./canvasWorkflowRuntime";
 import { notify } from "./notify";
@@ -106,6 +107,9 @@ export const useAppUpdater = create<AppUpdaterState>((set, get) => ({
       // Startup recovery can still be hydrating the store when the user clicks.
       const queuedJobs = confirmed ? [] : await api.listGenJobs();
       if (!canProceed(queuedJobs)) return;
+      await colabPrepareRestart().catch(error => {
+        console.warn("[updater] Colab release before restart could not be confirmed", error);
+      });
       // Windows starts the passive NSIS installer and exits here; the installer
       // relaunches the app. Other desktop platforms return and need relaunch().
       if (phase === "ready") await update.install();

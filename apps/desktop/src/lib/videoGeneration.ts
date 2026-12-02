@@ -1,7 +1,7 @@
 import type { Asset } from "./types";
 import { isAudioPath } from "./audioMedia.ts";
 import { isTextPath } from "./textMedia.ts";
-import type { ComfyVideoOptions } from "./comfyVideo";
+import type { ComfyVideoOptions, ComputeTarget } from "./comfyVideo";
 
 export type GenerationMedia = "image" | "video";
 export interface VideoOptions {
@@ -15,6 +15,7 @@ export interface GenerationSettings {
   localVideo?: ComfyVideoOptions;
   videoChannel?: "jimeng" | "cloud";
   media?: GenerationMedia;
+  computeTarget?: ComputeTarget;
   videoOptions?: VideoOptions | null;
   ratio?: string | null;
   /** 图片生成张数（仅即梦 / Cloud 生图引擎支持；1–4）。 */

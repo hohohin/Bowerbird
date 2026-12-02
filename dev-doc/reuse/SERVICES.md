@@ -2,6 +2,16 @@
 
 [返回复用地图](../Bowerbird开发计划.md#复用地图)。入口按运行时标明，复用前核对当前源码和调用。发布与产品约定见 [PROJECT.md](../../PROJECT.md)。
 
+## Google Colab 桌面算力
+
+- **用途／关键词**：桌面 PKCE、Colab 官方 REST、GPU 生命周期、账号切换回收。
+- **入口**：[colab_auth.rs](../../apps/desktop/src-tauri/src/commands/colab_auth.rs) 负责环回授权、按 Bowerbird 用户隔离的系统凭据和原生令牌缓存。[colab_api.rs](../../apps/desktop/src-tauri/src/commands/colab_api.rs) 封装订阅、规格、创建、轮询和释放。[colab_runtime.rs](../../apps/desktop/src-tauri/src/commands/colab_runtime.rs) 持有运行时归属、GPU 选型、桥接和清理。
+- **桥接**：[colab_bridge.rs](../../apps/desktop/src-tauri/src/commands/colab_bridge.rs) 经同实例 Jupyter 取证后建立官方通道 B，只转发至虚拟机 `127.0.0.1:8188`。本机环回代理仅开放 ComfyUI 业务路由，调用需附当前会话的原生鉴权头。续期按原实例合并并发请求，写请求单次发送，提交状态未知时由调用方按原 `prompt_id` 查询。
+- **引导**：[colab_bootstrap.rs](../../apps/desktop/src-tauri/src/commands/colab_bootstrap.rs) 固定 ComfyUI 0.45.0，权重清单由 `comfy_setup::colab_model_artifacts` 按模式提取。原生调用方提供经授权的权重来源。Guest 按哈希隔离校验缓存，通过绑定本次引导的状态镜像回报进度。
+- **任务提交与恢复**：H3 视频 Record、图片 Ticket 默认使用 Local。Colab 新提交通过 `ColabState::new_task` 冻结原实例并持有活动守卫。恢复及取消通过 `original_task` 按任务原账号、实例和 `prompt_id` 查询。上传、下载共用 `bridge_client` 的 300 秒时限和桥接鉴权，视频进度 WebSocket 携带同一个头。
+- **重启与回收**：应用数据目录的 `colab-runtime-owner.json` 只保存原 Bowerbird 用户、实例 ID、请求 ID、规格。创建结果未定期间使用同字段的待核验收据。重启和更新安装前调用 `prepare_for_restart`，结束桥接与引导后尝试释放，确认原实例 GET 返回 404 再删除收据。默认关闭版可读取留存状态，具备原 OAuth 应用配置和原账号授权时可显式释放。
+- **边界／状态**：前端开关与 Rust 新提交准入均默认关闭。桥接鉴权头、访问令牌与代理令牌由 Rust 持有，刷新令牌保存在系统凭据库。真实 Colab GPU、固定修订的模型下发与推理由授权专项验收。
+
 ## 网页 Agent 只读代码快照
 
 - **用途／关键词**：代码分享、快照、GPT、Gemini、OAuth。

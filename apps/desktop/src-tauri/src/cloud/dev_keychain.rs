@@ -10,7 +10,7 @@ fn failure(message: impl Into<String>) -> keyring::Error {
 }
 
 impl DevKeychain {
-    fn request(&self, operation: &str, secret: Option<&[u8]>) -> keyring::Result<Vec<u8>> {
+    fn request(&self, operation: &str, colab_account: Option<&str>, secret: Option<&[u8]>) -> keyring::Result<Vec<u8>> {
         let app = std::env::current_exe().map_err(|_| failure("无法定位开发应用"))?;
         let helper = app.with_file_name("bowerbird-dev-keychain");
         // Authenticate the helper before sending any secret. Its certificate
@@ -45,8 +45,12 @@ impl DevKeychain {
                 "开发凭据辅助程序缺失或签名不匹配，请通过 tauri dev 重新启动",
             ));
         }
-        let mut child = Command::new(helper)
-            .arg(operation)
+        let mut request = Command::new(helper);
+        request.arg(operation);
+        if let Some(account) = colab_account {
+            request.args(["--colab-account", account]);
+        }
+        let mut child = request
             .stdin(if secret.is_some() {
                 Stdio::piped()
             } else {
@@ -77,15 +81,38 @@ impl DevKeychain {
 
 impl keyring::credential::CredentialApi for DevKeychain {
     fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
-        self.request("set", Some(secret)).map(|_| ())
+        self.request("set", None, Some(secret)).map(|_| ())
     }
     fn get_secret(&self) -> keyring::Result<Vec<u8>> {
-        self.request("get", None)
+        self.request("get", None, None)
     }
     fn delete_credential(&self) -> keyring::Result<()> {
-        self.request("delete", None).map(|_| ())
+        self.request("delete", None, None).map(|_| ())
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
+}
+
+pub(crate) struct ColabDevKeychain(String);
+
+impl ColabDevKeychain {
+    pub(crate) fn for_user(user: &str) -> keyring::Result<Self> {
+        let id = uuid::Uuid::parse_str(user).map_err(|_| failure("开发凭据账号无效"))?;
+        if id.is_nil() || id.to_string() != user { return Err(failure("开发凭据账号无效")); }
+        Ok(Self(user.into()))
+    }
+}
+
+impl keyring::credential::CredentialApi for ColabDevKeychain {
+    fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
+        DevKeychain.request("set", Some(&self.0), Some(secret)).map(|_| ())
+    }
+    fn get_secret(&self) -> keyring::Result<Vec<u8>> {
+        DevKeychain.request("get", Some(&self.0), None)
+    }
+    fn delete_credential(&self) -> keyring::Result<()> {
+        DevKeychain.request("delete", Some(&self.0), None).map(|_| ())
+    }
+    fn as_any(&self) -> &dyn std::any::Any { self }
 }

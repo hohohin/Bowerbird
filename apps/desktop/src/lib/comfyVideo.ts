@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import { COLAB_COMPUTE_ENABLED } from "./featureFlags";
+import { selectedH3ComputeTarget } from "./comfyEnvironmentState";
 import type { Asset, AuthSnapshot, EntitlementSnapshot } from "./types";
 
 export function hasComfyEntitlement(entitlement: EntitlementSnapshot | null) {
@@ -19,7 +21,9 @@ export const H3_VIDEO_MODES = [
 export type ComfyVideoMode = typeof H3_VIDEO_MODES[number]["value"];
 export const H3_R2V_LIMITS = { image: 9, video: 3, audio: 3 } as const;
 export const H3_R2V_REFERENCE_HINT = `用 <Picture 1>、<Video 1>、<Audio 1> 指代素材。音频先编视频原声，再编独立录音。${comfyAudioHint("r2v")}`;
+export type ComputeTarget = "local" | "colab";
 export interface ComfyVideoOptions {
+  computeTarget?: ComputeTarget;
   mode?: ComfyVideoMode;
   endpoint: string;
   seconds: number;
@@ -80,9 +84,67 @@ export function comfyVideoSize(options: ComfyVideoOptions, firstFrame?: { width?
 export interface ComfyVideoInput extends ComfyVideoOptions, H3VideoReferences { firstFrame: string; lastFrame?: string; audioAssetId?: string; prompt: string }
 export interface ComfyVideoProgress { label: string; value?: number | null; max?: number | null }
 export interface ComfyVideoStatus { status: "queued" | "running" | "offline" | "unknown" | "failed" | "done" | "cancelled"; originalService?: [string, ComfyVideoMode, (string | null)?]; message: string; asset?: Asset; progress?: ComfyVideoProgress | null; elapsedMs?: number | null }
-export function comfyVideo(action: "start" | "status" | "cancel", projectId: string, requestId: string, input?: ComfyVideoInput) {
+async function requireColabEnabled() {
+  if (!COLAB_COMPUTE_ENABLED) throw new Error("当前账号尚未开放 Google Colab 算力，请选择本机显卡。");
+  const status = await colabStatus();
+  if (!status.enabled) throw new Error("当前账号尚未开放 Google Colab 算力，请选择本机显卡。");
+  return status;
+}
+
+/** Check the native cohort as well as the renderer flag before any new Colab submission. */
+export async function requireColabReady() {
+  const status = await requireColabEnabled();
+  if (status.phase !== "ready") throw new Error("Colab 环境尚未就绪，请先打开环境设置。");
+}
+
+export async function comfyVideo(action: "start" | "status" | "cancel", projectId: string, requestId: string, input?: ComfyVideoInput) {
+  if (action === "start" && input?.computeTarget === "colab") await requireColabReady();
   return invoke<ComfyVideoStatus>("comfy_video", { action, projectId, requestId, input: input ?? null });
 }
+
+export type ColabGpu = "G4" | "A100" | "L4";
+export type ColabGpuSelection = { mode: "auto" } | { mode: "pinned"; gpu: ColabGpu };
+export type ColabTier = "free" | "pro" | "pro_plus";
+export type ColabIdleMinutes = 15 | 30 | 60;
+export interface ColabStatus {
+  enabled: boolean;
+  phase: "unauthenticated" | "idle" | "provisioning" | "bootstrapping" | "ready" | "stopping" | "failed";
+  requested_mode?: ColabGpuSelection | null;
+  resolved_gpu?: ColabGpu | null;
+  fallback_from?: ColabGpu | null;
+  started_at?: string | null;
+  last_activity?: string | null;
+  idle_minutes: ColabIdleMinutes;
+  tier?: ColabTier | null;
+  eligible_gpus: ColabGpu[];
+  bootstrap_progress?: {
+    phase: "checking" | "downloading" | "verifying" | "installing" | "starting" | "ready" | "failed" | "cancelled";
+    mode: ComfyEnvironmentMode;
+    completedBytes: number;
+    verifiedBytes: number;
+    totalBytes: number;
+    code?: string | null;
+  } | null;
+  managed: boolean;
+  authorization_pending: boolean;
+  error?: unknown;
+}
+
+export const colabStatus = () => invoke<ColabStatus>("colab_status");
+export async function colabStartAuthorization() {
+  await requireColabEnabled();
+  return invoke<void>("colab_start_authorization");
+}
+export const colabCancel = () => invoke<void>("colab_cancel");
+export async function colabCreateRuntime(selection: ColabGpuSelection, mode: ComfyEnvironmentMode) {
+  await requireColabEnabled();
+  return invoke<ColabStatus>("colab_create_runtime", { selection, mode });
+}
+export const colabReleaseRuntime = () => invoke<ColabStatus>("colab_release_runtime");
+export const colabUnlink = () => invoke<ColabStatus>("colab_unlink");
+export const colabSetIdleMinutes = (minutes: ColabIdleMinutes) => invoke<void>("colab_set_idle_minutes", { minutes });
+export const colabPrepareRestart = () => invoke<void>("colab_prepare_restart");
+
 export async function copyComfyDiagnostic(report: string) {
   const log = await invoke<string>("comfy_video_log_tail").catch(() => "");
   await navigator.clipboard.writeText(report + (log || ""));
@@ -110,10 +172,16 @@ export function comfyEnvironmentReady(environment?: ComfyEnvironment) {
 }
 // Multiple visible cards share a read-only detection request; installation is singleton in native code.
 const detections = new Map<string, Promise<ComfyEnvironment>>();
-export function comfyEnvironment(action: "detect" | "status" | "prepare" | "recover" | "install" | "cancel" | "select_existing" | "start_existing" | "driver", endpoint: string, directory?: string, existingDirectory?: string, mode: ComfyEnvironmentMode = "frames") {
-  const key = JSON.stringify([endpoint, directory, existingDirectory, mode]);
+export function comfyEnvironment(action: "detect" | "status" | "prepare" | "recover" | "install" | "cancel" | "select_existing" | "start_existing" | "driver", endpoint: string, directory?: string, existingDirectory?: string, mode: ComfyEnvironmentMode = "frames", target?: ComputeTarget) {
+  // Caller without an explicit target is preflighting a new video task.
+  // The Local panel always passes Local, and recovery only uses its native record.
+  const remote = action === "detect" && (target ?? selectedH3ComputeTarget()) === "colab";
+  const key = JSON.stringify([endpoint, directory, existingDirectory, mode, remote]);
   if (action === "detect" && detections.has(key)) return detections.get(key)!;
-  const request = invoke<ComfyEnvironment>("comfy_video_environment", { action, endpoint, directory: directory ?? null, existingDirectory: existingDirectory ?? null, mode });
+  const args = { action, endpoint, directory: directory ?? null, existingDirectory: existingDirectory ?? null, mode };
+  const request = remote
+    ? requireColabReady().then(() => invoke<ComfyEnvironment>("comfy_video_environment", { ...args, computeTarget: "colab" }))
+    : invoke<ComfyEnvironment>("comfy_video_environment", args);
   if (action === "detect") {
     detections.set(key, request);
     void request.finally(() => detections.delete(key)).catch(() => {});

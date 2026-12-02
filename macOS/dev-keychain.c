@@ -9,7 +9,18 @@
 #ifndef KEYCHAIN_SERVICE
 #define KEYCHAIN_SERVICE "com.bowerbird.desktop"
 #endif
-static const char *account = "supabase-refresh-token";
+static const char *cloud_account = "supabase-refresh-token";
+
+static int valid_colab_account(const char *account) {
+    if (strlen(account) != 36 || !strcmp(account, "00000000-0000-0000-0000-000000000000")) return 0;
+    for (unsigned int i = 0; i < 36; i++) {
+        const char c = account[i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (c != '-') return 0;
+        } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
+    }
+    return 1;
+}
 
 // Only a live Bowerbird parent signed by our own certificate may use the bridge.
 static OSStatus validate_parent(void) {
@@ -52,26 +63,36 @@ static OSStatus validate_parent(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2 || argc > 3 || (argc == 3 && strcmp(argv[2], "--no-ui"))) return 2;
+    if (argc < 2 || argc > 5) return 2;
     const int read = !strcmp(argv[1], "get");
     const int write = !strcmp(argv[1], "set");
     const int remove = !strcmp(argv[1], "delete");
     if (!read && !write && !remove) return 2;
+    const char *service = KEYCHAIN_SERVICE;
+    const char *account = cloud_account;
+    int option = 2;
+    if (argc >= 4 && !strcmp(argv[2], "--colab-account")) {
+        if (!valid_colab_account(argv[3])) return 2;
+        service = "com.bowerbird.desktop.colab";
+        account = argv[3];
+        option = 4;
+    }
+    if (argc != option && (argc != option + 1 || strcmp(argv[option], "--no-ui"))) return 2;
     OSStatus status = validate_parent();
     if (status) { fprintf(stderr, "Keychain caller rejected (%d)\n", (int)status); return 4; }
-    if (argc == 3) SecKeychainSetUserInteractionAllowed(false);
+    if (argc == option + 1) SecKeychainSetUserInteractionAllowed(false);
 #ifdef KEYCHAIN_TEST_NO_UI
     SecKeychainSetUserInteractionAllowed(false);
 #endif
 
-    // Match keyring's User domain. Never accept a service/account from the caller.
+    // Match keyring's User domain. Only Colab permits a validated profile UUID.
     SecKeychainRef keychain = NULL;
     status = SecKeychainCopyDomainDefault(kSecPreferencesDomainUser, &keychain);
     if (status) { fprintf(stderr, "Keychain unavailable (%d)\n", (int)status); return 1; }
     SecKeychainItemRef item = NULL;
     UInt32 length = 0;
     void *data = NULL;
-    status = SecKeychainFindGenericPassword(keychain, (UInt32)strlen(KEYCHAIN_SERVICE), KEYCHAIN_SERVICE,
+    status = SecKeychainFindGenericPassword(keychain, (UInt32)strlen(service), service,
         (UInt32)strlen(account), account, read ? &length : NULL, read ? &data : NULL, &item);
     if (read && !status) {
         if (fwrite(data, 1, length, stdout) != length) status = errSecIO;
@@ -81,7 +102,7 @@ int main(int argc, char **argv) {
         size_t size = fread(secret, 1, sizeof(secret), stdin);
         if (ferror(stdin) || size == 0 || size == sizeof(secret)) status = errSecParam;
         else if (item) status = SecKeychainItemModifyAttributesAndData(item, NULL, (UInt32)size, secret);
-        else status = SecKeychainAddGenericPassword(keychain, (UInt32)strlen(KEYCHAIN_SERVICE), KEYCHAIN_SERVICE,
+        else status = SecKeychainAddGenericPassword(keychain, (UInt32)strlen(service), service,
             (UInt32)strlen(account), account, (UInt32)size, secret, NULL);
         volatile unsigned char *clear = secret;
         for (size_t i = 0; i < sizeof(secret); i++) clear[i] = 0;

@@ -65,6 +65,37 @@
 .comfy-environment-actions button { flex: 1; min-height: 36px; border: 1px solid var(--bb-line); border-radius: 7px; background: var(--bb-surface-2); }
 .comfy-environment-actions > :last-child button { background: var(--bb-blue); color: white; border-color: transparent; }
 .comfy-environment-actions button:disabled { opacity: .45; cursor: not-allowed; pointer-events: none; }
+.comfy-colab-sources { display: grid; grid-template-columns: .8fr 1.2fr; margin-bottom: 16px; border: 1px solid var(--bb-line); }
+.comfy-colab-sources button { position: relative; min-width: 0; min-height: 36px; line-height: 1.4; padding: 5px 6px; color: var(--bb-muted); }
+.comfy-colab-sources button + button { border-left: 1px solid var(--bb-line); }
+.comfy-colab-sources button[aria-checked="true"] { background: var(--bb-surface-2); color: var(--bb-blue); font-weight: 600; }
+.comfy-colab-sources button[aria-checked="true"]::after,
+.comfy-colab-actions .primary::after { content: ""; position: absolute; right: 3px; bottom: 3px; width: 3px; height: 3px; background: currentColor; }
+.comfy-colab-panel .comfy-colab-actions { flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.comfy-colab-actions > button { flex: 1 1 auto; padding: 6px 8px; border-radius: 5px; }
+.comfy-colab-actions > button:hover { color: var(--bb-blue); }
+.comfy-colab-actions .primary { position: relative; color: var(--bb-blue); font-weight: 600; }
+.comfy-colab-actions .release { color: var(--bb-danger-strong); }
+.comfy-colab-form { display: grid; grid-template-columns: 86px minmax(0, 1fr); align-items: center; gap: 10px 8px; }
+.comfy-colab-form label { color: var(--bb-muted); }
+.comfy-colab-form small { grid-column: 2; text-align: right; }
+.comfy-colab-account { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.comfy-colab-account strong { font-weight: 500; }
+.comfy-colab-runtime { padding: 8px 0 10px; border-block: 1px solid var(--bb-line); margin-bottom: 12px; }
+.comfy-colab-runtime-line { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.comfy-colab-runtime-line > strong { color: var(--bb-blue); font-weight: 600; }
+.comfy-colab-runtime-line > span { color: var(--bb-muted); font-variant-numeric: tabular-nums; }
+.comfy-colab-runtime p { margin: 6px 0 0; }
+.comfy-colab-warning { color: var(--bb-warning); }
+.comfy-colab-stage { height: 2px; background: var(--bb-line); margin-block: 10px; }
+.comfy-colab-stage::before { content: ""; display: block; width: 26px; height: 2px; background: var(--bb-blue); animation: comfy-colab-pending 1.6s ease-in-out infinite alternate; }
+@keyframes comfy-colab-pending { to { transform: translateX(36px); } }
+@media (prefers-reduced-motion: reduce) { .comfy-colab-stage::before { animation: none; } }
+.workflow-card > header button.comfy-environment-dot.is-colab,
+.h3-image-model-controls button.comfy-environment-dot.is-colab { width: auto; min-width: 28px; }
+button.comfy-environment-dot.is-colab > span.comfy-colab-badge {
+  width: auto; height: auto; margin: 0; border-radius: 0; background: transparent; color: var(--bb-blue); white-space: nowrap; font-size: 12px;
+}
 
 /* Adapted from dylanharriscameron / ancient-falcon-18 (Uiverse), MIT.
    https://uiverse.io/dylanharriscameron/ancient-falcon-18

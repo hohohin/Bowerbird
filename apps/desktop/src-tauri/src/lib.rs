@@ -445,6 +445,8 @@ pub fn run() {
             commands::voice::start_maintenance(paths.clone());
             app.manage(cloud_client);
             app.manage(auth_client);
+            app.manage(commands::colab_runtime::ColabState::restore(app.handle()));
+            commands::colab_runtime::start_watch(app.handle());
             app.manage(entitlement_service);
             let orientation_app = app.handle().clone();
             let orientation_paths = paths.clone();
@@ -615,6 +617,14 @@ pub fn run() {
             commands::agent_ds::agent_ds_workflow_generation_response,
             commands::agent_ds::agent_ds_workflow_feedback,
             commands::cloud::cloud_auth_snapshot,
+            commands::colab_runtime::colab_status,
+            commands::colab_runtime::colab_start_authorization,
+            commands::colab_runtime::colab_cancel,
+            commands::colab_runtime::colab_create_runtime,
+            commands::colab_runtime::colab_release_runtime,
+            commands::colab_runtime::colab_unlink,
+            commands::colab_runtime::colab_set_idle_minutes,
+            commands::colab_runtime::colab_prepare_restart,
             commands::cloud::cloud_start_email_login,
             commands::cloud::cloud_start_wechat_login,
             commands::cloud::cloud_restore_session,
@@ -876,7 +886,7 @@ pub fn run() {
             commands::codex::codex_generate_prompt_for_asset,
             commands::codex::codex_describe_asset,
             commands::codex::cancel_codex_describe,
-            commands::codex::codex_create_image,
+            commands::codex::codex_create_image_ipc,
             commands::codex::begin_generation_diagnostic,
             commands::codex::finish_generation_diagnostic,
             commands::codex::generation_diagnostics,
@@ -949,6 +959,9 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, _event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = &_event {
+                commands::colab_runtime::intercept_exit(_app, api, *code);
+            }
             if matches!(&_event, tauri::RunEvent::Exit) {
                 commands::voice::shutdown();
                 commands::voice_setup::shutdown();

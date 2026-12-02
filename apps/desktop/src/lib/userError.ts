@@ -20,7 +20,7 @@ export function hasGenerationFailureReason(error?: string | null): boolean {
 }
 // English product names, keys and file formats can be useful in a Chinese instruction.
 // Everything else (including unfamiliar upstream prose) uses the caller's action-specific fallback.
-const DISPLAY_WORDS = /^(?:Bowerbird|Bcoin|Pro|Studio|Cloud|Codex|ChatGPT|ComfyUI|Jev|Jimeng|Dreamina|Seedream|Seedance|GPT|OpenAI|Agent|CLI|API|DSH|MCP|FFmpeg|Python|tar|x64|Windows|macOS|Mac|Apple|Intel|NVIDIA|AMD|GPU|CPU|RAM|H3|F\d{1,2}|Ctrl|Control|Alt|Shift|Command|Cmd|Option|Esc|Escape|Enter|Tab|Space|Backspace|Delete|PNG|JPE?G|WebP|GIF|AVIF|HEIC|SVG|PDF|PSD|MP4|MOV|WebM|MKV|MP3|WAV|ZIP|JSON|UTF|Markdown|Word|DOCX|XLSX|CSV|GB|MB|MiB|KB|TB|px|fps|\d{3,4}p|x)$/i;
+const DISPLAY_WORDS = /^(?:Bowerbird|Bcoin|Colab|Google|G4|A100|L4|T4|Free|Pro|Studio|Cloud|Codex|ChatGPT|ComfyUI|Jev|Jimeng|Dreamina|Seedream|Seedance|GPT|OpenAI|Agent|CLI|API|DSH|MCP|FFmpeg|Python|tar|x64|Windows|macOS|Mac|Apple|Intel|NVIDIA|AMD|GPU|CPU|RAM|H3|F\d{1,2}|Ctrl|Control|Alt|Shift|Command|Cmd|Option|Esc|Escape|Enter|Tab|Space|Backspace|Delete|PNG|JPE?G|WebP|GIF|AVIF|HEIC|SVG|PDF|PSD|MP4|MOV|WebM|MKV|MP3|WAV|ZIP|JSON|UTF|Markdown|Word|DOCX|XLSX|CSV|GB|MB|MiB|KB|TB|px|fps|\d{3,4}p|x)$/i;
 
 function clearChineseMessage(message: string): boolean {
   return /[\u3400-\u9fff]/.test(message) && message.length <= 240
@@ -67,6 +67,41 @@ export function cloudChatEndedMessage(error: unknown): string | null {
   if (!raw.startsWith("chat_no_reply: ")) return null;
   const message = raw.slice("chat_no_reply: ".length);
   return clearChineseMessage(message.replace(/HTTP ([45]\d{2})/, "状态码 $1")) ? message : ended;
+}
+
+const colabMessages: Record<string, string> = {
+  disabled: "当前账号尚未开放 Google Colab 算力，请选择本机显卡。",
+  no_account: "请先登录 Bowerbird，再连接 Google 账号。",
+  account_changed: "账号已切换。请登录原 Bowerbird 账号，确认释放原 Colab 实例。",
+  busy: "Colab 正在处理另一项操作，请等当前操作完成。",
+  configuration: "当前 Colab 配置暂不可用，请检查所选规格或更新 Bowerbird 后重试。",
+  credentials: "无法读取 Google 授权，请解锁系统凭据库后重试。",
+  authentication_required: "请登录 Google 账号或重新授权后重试。",
+  oauth_denied: "Google 授权已拒绝。可点击「登录 Google」重新授权。",
+  cancelled: "Colab 操作已取消，可以重新开始。",
+  timeout: "Colab 响应超时，请先确认原实例状态后重试。",
+  transport: "暂时无法连接 Colab，请检查网络后重试。",
+  invalid_response: "Colab 环境准备未完成，请核对进度，释放原显卡后重试。",
+  free_tier: "Colab Free 无法启动 GPU。请升级至 Colab Pro 或 Pro+。",
+  unknown_tier: "无法确认 Colab 订阅档位，请检查 Google 账号的订阅状态。",
+  no_eligible_gpu: "当前账号没有符合要求的 GPU 规格，请核对订阅资格或选择自动选卡。",
+  no_runtimes: "合格显卡暂无库存，请稍后重试或改用本机显卡。",
+  resource_exhausted: "Colab 算力额度不足或服务繁忙，请检查账号额度后重试。",
+  ownership_unconfirmed: "原 Colab 实例的归属尚未确认，请使用原账号重试核对。",
+  allocation_mismatch: "Colab 分配的显卡规格不符或显存不足，请释放后重试。",
+  release_unconfirmed: "尚未确认 Colab 显卡已释放，请用原账号重试释放。",
+  runtime_released: "原 Colab 实例已释放，无法继续取回。可以重新生成。",
+};
+export function colabErrorMessage(error: unknown, pinnedGpu?: string, fallback = "Colab 操作未完成，请稍后重试。"): string {
+  const code = errorText(error).trim().replace(/^Error:\s*/i, "");
+  if (code === "no_runtimes" && pinnedGpu) return pinnedGpu + " 暂无库存，请选择其它规格或稍后重试。";
+  if (Object.prototype.hasOwnProperty.call(colabMessages, code)) return colabMessages[code];
+  const envelope = typeof error === "object" && error !== null ? error as { http?: number; rpc?: number } : undefined;
+  if (envelope?.http === 401 || envelope?.rpc === 16) return colabMessages.authentication_required;
+  if (envelope?.http === 403 || envelope?.rpc === 7) return "Google 拒绝了此操作，请检查当前账号的 Colab 权限。";
+  if (envelope?.http === 429 || envelope?.rpc === 8) return colabMessages.resource_exhausted;
+  if (envelope?.http === 408 || envelope?.rpc === 4) return colabMessages.timeout;
+  return userErrorMessage(error, fallback);
 }
 
 /** Presentation only: never replace raw errors used for recovery, branching or diagnostics. */

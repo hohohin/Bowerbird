@@ -487,11 +487,12 @@ pub(crate) async fn recover_submitted_job(
     update_creative_job_status(&app, &db, &job, "querying", public_id.as_deref());
     let cloud = app.state::<crate::cloud::CloudClient>().inner().clone();
     let auth = app.state::<crate::cloud::AuthClient>().inner().clone();
+    let colab = app.state::<crate::commands::colab_runtime::ColabState>();
     let recovered = tokio::select! {
         biased;
         _ = &mut cancel_rx => {
             if local_image {
-                if let Err(error) = crate::codex::h3_image::cancel(&submit_id,&auth).await {
+                if let Err(error) = crate::codex::h3_image::cancel(&submit_id,&auth,&colab).await {
                     let message=error.to_string();
                     let _ = Task::mark_failed(&db,&job.id,&message);
                     update_creative_job_status(&app,&db,&job,"failed",public_id.as_deref());
@@ -507,7 +508,7 @@ pub(crate) async fn recover_submitted_job(
         result = async {
             if local_image {
                 crate::commands::comfy_video::account(&auth, &app.state::<crate::cloud::EntitlementService>()).await?;
-                crate::codex::h3_image::recover(&submit_id, &auth).await
+                crate::codex::h3_image::recover(&submit_id, &auth, &colab).await
             } else { crate::codex::bowerbird_cloud::recover_cloud_generation(&cloud, &auth, &submit_id).await }
         } => result,
     };

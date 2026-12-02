@@ -6,7 +6,9 @@ import { H3_R2V_INPUT_PORTS, H3_VIDEO_AUDIO_PORT, workflowInputValues, type Canv
   type H3ImageGenerationInput, type WorkflowNode, type WorkflowRun, type WorkflowStep, type WorkflowValue } from "./canvasWorkflow";
 import type { compileAgentPrompt, compileGenerationPrompt } from "./canvasWorkflow";
 import { canUseComfyVideo, comfyEnvironment, comfyEnvironmentReady, comfyVideo, comfyVideoElapsed, comfyVideoMode,
-  DEFAULT_COMFY_VIDEO, H3_IMAGE_ENDPOINT, h3R2VInputError, type ComfyVideoInput, type ComfyVideoStatus, type ComfyVideoMode } from "./comfyVideo";
+  DEFAULT_COMFY_VIDEO, H3_IMAGE_ENDPOINT, h3R2VInputError, requireColabReady, type ComfyVideoInput, type ComfyVideoStatus, type ComfyVideoMode } from "./comfyVideo";
+import { selectedH3ComputeTarget } from "./comfyEnvironmentState";
+import { H3_IMAGE } from "./genProviders";
 import { h3OptimizationInstruction, prepareH3ImageOptimizationSource } from "./h3PromptOptimization";
 import type { Asset, CanvasNode, ProjectCanvasSnapshot } from "./types";
 import { activeVoiceProvider, voiceApi, voiceJobDetail, voiceScope } from "./voice";
@@ -30,6 +32,7 @@ type CardRun = { runId: string; node: WorkflowNode; halted: Halted };
 export type WorkflowImageSessionInput = {
   prompt: string; rawPrompt: string; references: Asset[]; ratio: string | null; visualProfileId: string | null;
   referenceNodeIds: (string | null)[]; generationRunInput?: WorkflowStep["generationRunInput"];
+  computeTarget?: H3ImageGenerationInput["computeTarget"];
 };
 
 /** The controller retains ownership of workflow writes, locks and cancellation. */
@@ -258,12 +261,18 @@ export async function runWorkflowComfyVideo(host: WorkflowCardExecution, runId: 
         throw new Error("上次提交状态未知，请核对本机 ComfyUI 队列");
       }
       if (!input) throw new Error("缺少本地视频输入");
-      host.progress(runId, id, "正在准备本机环境…");
-      const endpoint = await prepare(input.endpoint, comfyVideoMode(input));
-      if (!endpoint || halted()) return;
-      input = { ...input, endpoint };
+      const remote = input.computeTarget === "colab";
+      if (remote) {
+        await requireColabReady();
+        if (halted()) return;
+      } else {
+        host.progress(runId, id, "正在准备本机环境…");
+        const endpoint = await prepare(input.endpoint, comfyVideoMode(input));
+        if (!endpoint || halted()) return;
+        input = { ...input, endpoint };
+      }
       jobId = crypto.randomUUID();
-      await host.step(runId, id, { status: "running", jobId, dispatchAt: Date.now(), error: undefined, detail: "正在提交本机视频工作流",
+      await host.step(runId, id, { status: "running", jobId, dispatchAt: Date.now(), error: undefined, detail: remote ? "正在提交 Colab 视频工作流" : "正在提交本机视频工作流",
         generationRunInput: generationRunInput ?? step.generationRunInput });
       if (halted()) return;
       if (start && !start.current()) { await host.stopBeforeDispatch(runId); return; }
@@ -441,7 +450,8 @@ export async function executeComfyVideoCard(host: WorkflowCardExecution, executi
   const localPrompt = mode === "reference" && audio.length && !prompt.includes("<Audio 1>") ? `${prompt}\n<Audio 1>` : prompt;
   if (!prompt || localPrompt.length > 16000) throw new Error("请填写 1–16000 字提示词");
   if (!Number.isFinite(options.seconds) || options.seconds < 1 || options.seconds > 15) throw new Error("视频时长需为 1–15 秒");
-  const input: ComfyVideoInput = { ...options, firstFrame: mode === "text" || mode === "r2v" ? "" : first[0], lastFrame: mode === "frames" ? last[0] : undefined, prompt: localPrompt,
+  const computeTarget = !step.jobId && (options.computeTarget ?? selectedH3ComputeTarget());
+  const input: ComfyVideoInput = { ...options, ...(computeTarget === "colab" ? { computeTarget } : {}), firstFrame: mode === "text" || mode === "r2v" ? "" : first[0], lastFrame: mode === "frames" ? last[0] : undefined, prompt: localPrompt,
     ...(mode === "r2v" ? { referenceImages, referenceVideos, referenceAudios } : audio.length ? { audioAssetId: audio[0] } : {}) };
   if (step.comfyAutoGeneration) await host.runComfyAutoGeneration(runId, node, halted, input, start, linkedText, generationRunInput);
   else await runWorkflowComfyVideo(host, runId, node, halted, input, start, generationRunInput);
@@ -466,6 +476,7 @@ export async function executeGenerationCard(host: WorkflowCardExecution, input: 
   if (sessionOutput) {
     if (!step.jobId) {
       if (step.status !== "pending") throw new Error("无法确认上次提交状态，请检查任务中心");
+      const computeTarget = provider === H3_IMAGE && selectedH3ComputeTarget() === "colab" ? "colab" : undefined;
       const origins = new Map<string, string>();
       for (const [port, bindings] of Object.entries(connectedNode.inputs)) for (const [index, binding] of bindings.entries()) {
         const sourceId = binding.assetNodeId ?? binding.canvasNodeId;
@@ -480,12 +491,20 @@ export async function executeGenerationCard(host: WorkflowCardExecution, input: 
       }
       // Explicit null keeps a reference in the request and history without projecting a canvas node.
       const referenceNodeIds = orderedAssets.map(asset => origins.get(asset.id) ?? null);
-      if (step.comfyAutoGeneration) {
-        if (prompt.length > 16000) throw new Error("自动优化支持 1–16000 字提示词");
-        const environment = await comfyEnvironment("detect", H3_IMAGE_ENDPOINT, undefined, undefined, orderedAssets.length ? "edit" : "image");
+      if (step.comfyAutoGeneration && prompt.length > 16000) throw new Error("自动优化支持 1–16000 字提示词");
+      if (computeTarget === "colab") {
+        await requireColabReady();
+        if (halted()) return;
+      } else if (step.comfyAutoGeneration) {
+        const environment = await comfyEnvironment("detect", H3_IMAGE_ENDPOINT, undefined, undefined, orderedAssets.length ? "edit" : "image", "local");
         if (halted()) return;
         if (!comfyEnvironmentReady(environment)) throw new WorkflowNodeError(environment.message || "本地 H3 图片环境尚未就绪。", node);
-        const imageInput = { assetIds, referenceNodeIds, ratio, visualProfileId, promptParts: generated?.promptParts };
+      }
+      if (step.comfyAutoGeneration) {
+        const imageInput: H3ImageGenerationInput = {
+          assetIds, referenceNodeIds, ratio, visualProfileId, promptParts: generated?.promptParts,
+          ...(computeTarget ? { computeTarget } : {}),
+        };
         const input = { prompt: node.prompt, referenceCount: orderedAssets.length, ratio: ratio?.trim() || "auto" };
         const source = prepareH3ImageOptimizationSource(input.prompt.trim() ? input.prompt : prompt, input.referenceCount, imageInput.promptParts?.references);
         await host.step(runId, id, { generationRunInput, comfyAutoGeneration: { imageInput },
@@ -493,7 +512,7 @@ export async function executeGenerationCard(host: WorkflowCardExecution, input: 
             inputBindings: JSON.stringify([node.inputs, node.promptReferences]) } });
         if (!halted()) await host.runComfyAutoImage(runId, node, halted, imageInput, start);
       } else {
-        await host.runWorkflowImageSession(runId, node, halted, { prompt, rawPrompt: prompt, references: orderedAssets, ratio, visualProfileId, referenceNodeIds, generationRunInput });
+        await host.runWorkflowImageSession(runId, node, halted, { prompt, rawPrompt: prompt, references: orderedAssets, ratio, visualProfileId, referenceNodeIds, generationRunInput, computeTarget });
       }
     } else {
       await host.runWorkflowImageSession(runId, node, halted);

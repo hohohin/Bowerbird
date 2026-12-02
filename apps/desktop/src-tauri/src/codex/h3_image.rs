@@ -5,7 +5,11 @@ use super::{
 };
 use crate::{
     cloud::AuthClient,
-    commands::comfy_memory,
+    commands::{
+        colab_runtime::{self, Activity, ColabState, ComputeTarget, TaskAccess},
+        comfy_memory,
+    },
+    db::Database,
     commands::comfy_video::{client, endpoint, json_response, upload_image_path},
     error::{AppError, AppResult},
 };
@@ -14,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{io::AsyncWriteExt, sync::mpsc};
@@ -139,11 +144,24 @@ pub async fn check(http: &reqwest::Client, base: &str, edit: bool) -> AppResult<
     Ok(())
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SubmissionPhase {
+    Planned,
+    Armed,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Ticket {
     endpoint: String,
     owner: String,
     id: uuid::Uuid,
+    #[serde(default)]
+    compute_target: ComputeTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    colab_runtime_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    submission: Option<SubmissionPhase>,
 }
 impl Ticket {
     pub fn new(endpoint: String, owner: String) -> Self {
@@ -151,11 +169,37 @@ impl Ticket {
             endpoint,
             owner,
             id: uuid::Uuid::new_v4(),
+            compute_target: ComputeTarget::Local,
+            colab_runtime_id: None,
+            submission: None,
         }
     }
+    pub(crate) fn new_colab(owner: String, colab: &ColabState) -> AppResult<Self> {
+        let (access, _activity) = colab.new_task(&owner).map_err(colab_runtime::task_error)?;
+        let mut ticket = Self::new(String::new(), owner);
+        ticket.compute_target = ComputeTarget::Colab;
+        ticket.colab_runtime_id = Some(access.attempt.runtime_id);
+        ticket.submission = Some(SubmissionPhase::Planned);
+        Ok(ticket)
+    }
+
     pub fn encode(&self) -> AppResult<String> {
         Ok(serde_json::to_string(self)?)
     }
+    async fn original_connection(&self, colab: &ColabState)
+        -> AppResult<(String, reqwest::Client, Option<Activity>)>
+    {
+        match self.compute_target {
+            ComputeTarget::Local => Ok((endpoint(&self.endpoint)?, client()?, None)),
+            ComputeTarget::Colab => match colab.original_task(&self.owner, self.colab_runtime_id.as_deref()).await? {
+                TaskAccess::Ready(access, activity) => {
+                    Ok((endpoint(&access.endpoint)?, colab_runtime::bridge_client(&access)?, Some(activity)))
+                }
+                TaskAccess::Released => Err(err(colab_runtime::RUNTIME_RELEASED)),
+            },
+        }
+    }
+
     fn check_owner(&self, auth: &AuthClient) -> AppResult<()> {
         if auth.snapshot().user_id.as_deref() != Some(self.owner.as_str()) {
             return Err(err("请使用提交任务时的账号取回 H3 图片"));
@@ -167,6 +211,30 @@ impl Ticket {
 pub struct Provider {
     pub ticket: Ticket,
     pub auth: AuthClient,
+    pub colab: ColabState,
+    pub(crate) submission_job: Option<(Arc<Database>, String)>,
+}
+
+impl Provider {
+    fn arm_submission(&self) -> AppResult<()> {
+        let (db, job_id) = self.submission_job.as_ref()
+            .ok_or_else(|| err("未找到 Colab 任务的持久化记录。"))?;
+        if self.ticket.submission != Some(SubmissionPhase::Planned) {
+            return Err(err("Colab 任务可能已提交，请取回原任务。"));
+        }
+        let mut armed = self.ticket.clone();
+        armed.submission = Some(SubmissionPhase::Armed);
+        let updated = db.conn.lock().unwrap().execute(
+            "UPDATE task_queue SET payload=json_set(payload,'$.submit_id',?1)
+             WHERE id=?2 AND kind='generation' AND status='running' AND provider=?3
+             AND json_extract(payload,'$.submit_id')=?4",
+            rusqlite::params![armed.encode()?, job_id, KEY, self.ticket.encode()?],
+        )?;
+        if updated != 1 {
+            return Err(err("Colab 任务可能已提交或已停止，请查看原任务。"));
+        }
+        Ok(())
+    }
 }
 #[async_trait]
 impl GenProvider for Provider {
@@ -190,11 +258,27 @@ impl GenProvider for Provider {
         _: Option<String>,
     ) -> AppResult<GenOutcome> {
         let started = Instant::now();
-        let base = endpoint(&self.ticket.endpoint)?;
+        let remote = self.ticket.compute_target == ComputeTarget::Colab;
+        self.ticket.check_owner(&self.auth)?;
+        let (base, http, _activity) = if remote {
+            let (access, activity) = self.colab.new_task(&self.ticket.owner).map_err(colab_runtime::task_error)?;
+            if self.ticket.colab_runtime_id.as_deref() != Some(access.attempt.runtime_id.as_str()) {
+                return Err(err("Colab 实例已切换，请重新提交生成。"));
+            }
+            if self.ticket.submission != Some(SubmissionPhase::Planned) {
+                return Err(err("Colab 任务可能已提交，请取回原任务。"));
+            }
+            (endpoint(&access.endpoint)?, colab_runtime::bridge_client(&access)?, Some(activity))
+        } else {
+            (endpoint(&self.ticket.endpoint)?, client()?, None)
+        };
         let id = self.ticket.id.to_string();
-        let http = client()?;
         if req.reference_images.len() > 50 {
             return Err(err("图片编辑最多支持 50 张参考图"));
+        }
+        if remote {
+            check(&http, &base, !req.reference_images.is_empty()).await
+                .map_err(|_| err("Colab 当前环境缺少图片节点或模型，请释放显卡后从 H3 图片重新启动。"))?;
         }
         let mut refs = Vec::new();
         let mut first = None;
@@ -209,9 +293,10 @@ impl GenProvider for Provider {
         let seed = u64::from_le_bytes(self.ticket.id.as_bytes()[..8].try_into().unwrap()) >> 11;
         let graph = graph(&req.instruction, &refs, size, seed, &id)?;
         self.ticket.check_owner(&self.auth)?;
-        let mut cache = comfy_memory::before_submit(&http, &base, UNET).await;
+        let mut cache = if remote { None } else { Some(comfy_memory::before_submit(&http, &base, UNET).await) };
         self.ticket.check_owner(&self.auth)?;
-        cache.submitted(UNET);
+        if remote { self.arm_submission()?; }
+        if let Some(cache) = &mut cache { cache.submitted(UNET); }
         let response = json_response(
             http.post(format!("{base}/prompt"))
                 .timeout(Duration::from_secs(25))
@@ -222,6 +307,7 @@ impl GenProvider for Provider {
         let response = match response {
             Ok(response) => response,
             Err(error) => {
+                if remote { return Err(err("Colab 图片提交结果待核对，请继续取回原任务。")); }
                 if let Some(guidance) = comfy_memory::host_buffer_guidance(&base, &error.to_string()).await {
                     return Err(err(guidance));
                 }
@@ -232,7 +318,7 @@ impl GenProvider for Provider {
             return Err(err("服务未确认指定的任务编号，请检查 ComfyUI 版本"));
         }
         let _ = tx.send(Chunk::Submit { submit_id: id.clone() }).await;
-        let (source_images, temp_dir) = retrieve(&self.ticket, &self.auth).await?;
+        let (source_images, temp_dir) = retrieve(&self.ticket, &self.auth, &http, &base).await?;
         Ok(GenOutcome {
             text: String::new(),
             session_id: Some(id.clone()),
@@ -246,19 +332,27 @@ impl GenProvider for Provider {
 pub fn verify_owner(encoded: &str, auth: &AuthClient) -> AppResult<()> {
     serde_json::from_str::<Ticket>(encoded)?.check_owner(auth)
 }
-pub async fn recover(encoded: &str, auth: &AuthClient) -> AppResult<(Vec<PathBuf>, PathBuf)> {
-    retrieve(&serde_json::from_str(encoded)?, auth).await
+pub async fn recover(encoded: &str, auth: &AuthClient, colab: &ColabState) -> AppResult<(Vec<PathBuf>, PathBuf)> {
+    let ticket: Ticket = serde_json::from_str(encoded)?;
+    ticket.check_owner(auth)?;
+    if ticket.compute_target == ComputeTarget::Colab && ticket.submission != Some(SubmissionPhase::Armed) {
+        return Err(err("重启前尚未提交到 Colab，可以重新生成。"));
+    }
+    let (base, http, _activity) = ticket.original_connection(colab).await?;
+    retrieve(&ticket, auth, &http, &base).await
 }
 pub fn session(encoded: &str) -> Option<String> {
     serde_json::from_str::<Ticket>(encoded)
         .ok()
         .map(|t| t.id.to_string())
 }
-pub async fn cancel(encoded: &str, auth: &AuthClient) -> AppResult<()> {
+pub async fn cancel(encoded: &str, auth: &AuthClient, colab: &ColabState) -> AppResult<()> {
     let ticket: Ticket = serde_json::from_str(encoded)?;
     ticket.check_owner(auth)?;
-    let base = endpoint(&ticket.endpoint)?;
-    let http = client()?;
+    let remote = ticket.compute_target == ComputeTarget::Colab;
+    if remote && ticket.submission == Some(SubmissionPhase::Planned) { return Ok(()); }
+    let (base, http, _activity) = ticket.original_connection(colab).await?;
+    ticket.check_owner(auth)?;
     let response = json_response(http.post(format!("{base}/api/jobs/{}/cancel", ticket.id))
         .timeout(Duration::from_secs(8))).await?;
     if response["cancelled"] != true {
@@ -274,7 +368,11 @@ pub async fn cancel(encoded: &str, auth: &AuthClient) -> AppResult<()> {
         if !queued { return Ok(()); }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    Err(err("本机图片任务仍在停止中，尚未确认停止，请稍后检查原任务状态"))
+    Err(err(if remote {
+        "Colab 图片任务仍在停止中，请稍后检查原任务状态。"
+    } else {
+        "本机图片任务仍在停止中，尚未确认停止，请稍后检查原任务状态"
+    }))
 }
 async fn query_status(http: &reqwest::Client, url: String) -> AppResult<Value> {
     for attempt in 1..=3 {
@@ -285,14 +383,13 @@ async fn query_status(http: &reqwest::Client, url: String) -> AppResult<Value> {
     }
     unreachable!()
 }
-async fn retrieve(ticket: &Ticket, auth: &AuthClient) -> AppResult<(Vec<PathBuf>, PathBuf)> {
-    let http = client()?;
-    let base = endpoint(&ticket.endpoint)?;
+async fn retrieve(ticket: &Ticket, auth: &AuthClient, http: &reqwest::Client, base: &str) -> AppResult<(Vec<PathBuf>, PathBuf)> {
+    let remote = ticket.compute_target == ComputeTarget::Colab;
     let id = ticket.id.to_string();
     let mut misses = 0;
     loop {
         ticket.check_owner(auth)?;
-        let history = query_status(&http, format!("{base}/history/{id}")).await?;
+        let history = query_status(http, format!("{base}/history/{id}")).await?;
         let result = &history[&id];
         if result["status"]["status_str"] == "error" {
             let reason = result["status"]["messages"]
@@ -301,7 +398,8 @@ async fn retrieve(ticket: &Ticket, auth: &AuthClient) -> AppResult<(Vec<PathBuf>
                 .flatten()
                 .find_map(|m| m[1]["exception_message"].as_str())
                 .unwrap_or("任务中断");
-            if let Some(guidance) = comfy_memory::host_buffer_guidance(&base, reason).await {
+            if remote { return Err(err(format!("Colab H3 图片生成失败：{reason}"))); }
+            if let Some(guidance) = comfy_memory::host_buffer_guidance(base, reason).await {
                 return Err(err(guidance));
             }
             return Err(err(format!("本机 H3 图片生成失败：{reason}")));
@@ -347,7 +445,7 @@ async fn retrieve(ticket: &Ticket, auth: &AuthClient) -> AppResult<(Vec<PathBuf>
             ticket.check_owner(auth)?;
             return Ok((vec![path], temp.keep()));
         }
-        let queue = query_status(&http, format!("{base}/queue")).await?;
+        let queue = query_status(http, format!("{base}/queue")).await?;
         if ["queue_running", "queue_pending"].iter().any(|key| {
             queue[*key]
                 .as_array()
@@ -358,7 +456,11 @@ async fn retrieve(ticket: &Ticket, auth: &AuthClient) -> AppResult<(Vec<PathBuf>
             misses += 1;
         }
         if misses >= 3 {
-            return Err(err("未找到原 H3 图片任务，请确认 ComfyUI 仍保留该任务记录"));
+            return Err(err(if remote {
+                "原 Colab 实例暂未找到这项图片任务，请核对原任务状态后再决定是否重新生成。"
+            } else {
+                "未找到原 H3 图片任务，请确认 ComfyUI 仍保留该任务记录"
+            }));
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
@@ -375,6 +477,52 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         Arc,
     };
+
+    #[tokio::test]
+    async fn legacy_ticket_is_local_and_colab_recovery_never_uses_saved_port() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let id = uuid::Uuid::new_v4();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let mut ticket: Ticket = serde_json::from_value(json!({"endpoint":endpoint,"id":id,"owner":"test-user"})).unwrap();
+        assert_eq!(ticket.compute_target, ComputeTarget::Local);
+        assert_eq!(ticket.colab_runtime_id, None);
+        ticket.compute_target = ComputeTarget::Colab;
+        ticket.colab_runtime_id = Some("bb-colab-fixture-id".into());
+        ticket.submission = Some(SubmissionPhase::Armed);
+        ticket.owner = uuid::Uuid::new_v4().to_string();
+        let auth = AuthClient::with_test_session(crate::cloud::CloudClient::new(crate::cloud::config::CloudConfig::default()).unwrap());
+        auth.set_test_user(&ticket.owner);
+        let state = ColabState::default();
+        let encoded = ticket.encode().unwrap();
+        for failure in [recover(&encoded, &auth, &state).await.err(), cancel(&encoded, &auth, &state).await.err()] {
+            assert!(failure.unwrap().to_string().contains(colab_runtime::RUNTIME_RELEASED));
+        }
+        assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
+    }
+
+    #[test]
+    fn colab_image_submission_can_be_armed_only_once() {
+        let db = Arc::new(Database::open_in_memory().unwrap());
+        db.migrate().unwrap();
+        let mut ticket = Ticket::new(String::new(), "test-user".into());
+        ticket.compute_target = ComputeTarget::Colab;
+        ticket.colab_runtime_id = Some("bb-colab-fixture-id".into());
+        ticket.submission = Some(SubmissionPhase::Planned);
+        let encoded = ticket.encode().unwrap();
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO task_queue(id,kind,payload,status,created_at,provider) VALUES ('fixture','generation',?1,'running',0,?2)",
+            rusqlite::params![json!({"submit_id":encoded}).to_string(), KEY],
+        ).unwrap();
+        let auth = AuthClient::with_test_session(crate::cloud::CloudClient::new(crate::cloud::config::CloudConfig::default()).unwrap());
+        let provider = Provider { ticket, auth, colab: ColabState::default(), submission_job: Some((db.clone(), "fixture".into())) };
+        provider.arm_submission().unwrap();
+        assert!(provider.arm_submission().is_err());
+        let armed: String = db.conn.lock().unwrap().query_row("SELECT json_extract(payload,'$.submit_id') FROM task_queue WHERE id='fixture'", [], |row| row.get(0)).unwrap();
+        let armed: Ticket = serde_json::from_str(&armed).unwrap();
+        assert!(armed.submission == Some(SubmissionPhase::Armed));
+        assert_eq!(armed.id, provider.ticket.id);
+        assert_eq!(armed.colab_runtime_id, provider.ticket.colab_runtime_id);
+    }
 
     #[test]
     fn official_graph_preserves_order_and_edit_defaults() {
@@ -425,7 +573,7 @@ mod tests {
             }}));
         let server = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
         let auth = AuthClient::with_test_session(crate::cloud::CloudClient::new(crate::cloud::config::CloudConfig::default()).unwrap());
-        cancel(&encoded, &auth).await.unwrap();
+        cancel(&encoded, &auth, &ColabState::default()).await.unwrap();
         assert_eq!(polls.load(Ordering::SeqCst), 3);
         server.abort();
     }
@@ -462,6 +610,8 @@ mod tests {
         let provider = Provider {
             ticket,
             auth: auth.clone(),
+            colab: ColabState::default(),
+            submission_job: None,
         };
         let (tx, _rx) = mpsc::channel(8);
         let req = CodexRequest {
@@ -479,11 +629,11 @@ mod tests {
             (2, 3)
         );
         std::fs::remove_dir_all(got.temp_dir.unwrap()).unwrap();
-        let (paths, dir) = recover(&encoded, &auth).await.unwrap();
+        let (paths, dir) = recover(&encoded, &auth, &ColabState::default()).await.unwrap();
         assert_eq!(image::image_dimensions(&paths[0]).unwrap(), (2, 3));
         std::fs::remove_dir_all(dir).unwrap();
         auth.set_test_user("other");
-        assert!(recover(&encoded, &auth).await.is_err());
+        assert!(recover(&encoded, &auth, &ColabState::default()).await.is_err());
         assert_eq!(submissions.load(Ordering::SeqCst), 1);
         task.abort();
     }

@@ -590,8 +590,21 @@ fn reference_legend(names: &[Option<String>]) -> Option<String> {
     ))
 }
 
-#[tauri::command]
-pub async fn codex_create_image(
+use super::colab_runtime::{self, ColabState, ComputeTarget};
+
+// The native video-replication caller retains its existing Local signature.
+// Both entry points share the same generation implementation and IPC name.
+macro_rules! define_create_image {
+    ($target:ident; $( $arg:ident: $ty:ty, )* $body:block) => {
+        pub async fn codex_create_image($($arg: $ty),*) -> Result<String, AppError> {
+            codex_create_image_ipc($($arg,)* None).await
+        }
+
+        #[tauri::command(rename = "codex_create_image")]
+        pub async fn codex_create_image_ipc($($arg: $ty,)* $target: Option<ComputeTarget>) -> Result<String, AppError> $body
+    };
+}
+define_create_image! { compute_target;
     app: AppHandle,
     db: State<'_, Arc<Database>>,
     paths: State<'_, Arc<LibraryPaths>>,
@@ -635,7 +648,15 @@ pub async fn codex_create_image(
     retry_anchor_node_id: Option<String>,
     internal_agent: Option<bool>,
     diagnostic_id: Option<String>,
-) -> Result<String, AppError> {
+{
+    let colab = app.state::<ColabState>();
+    let compute_target = compute_target.unwrap_or_default();
+    if compute_target == ComputeTarget::Colab {
+        colab.require_enabled(&auth_client).map_err(colab_runtime::task_error)?;
+        if provider.as_deref() != Some(h3_image::KEY) {
+            return Err(AppError::Other("Google Colab 仅用于 H3 图片。".into()));
+        }
+    }
     // Record receipt before validation. These rows never enter the execution queue.
     let dreamina_model = settings.get().dreamina_model_version;
     let diagnostic_job_id = job_id.clone();
@@ -1059,13 +1080,23 @@ pub async fn codex_create_image(
         .then(|| (cloud_client.inner().clone(), auth_client.inner().clone()));
     let mut image_ticket = None;
     let p: Box<dyn crate::codex::GenProvider> = if let Some(owner) = image_owner {
-        let endpoint = tokio::select! {
-            _ = &mut cancel_rx => return Err(AppError::Codex("已取消".into())),
-            result = super::comfy_setup::prepare_image(&app, !req.reference_images.is_empty()) => result?,
+        let remote = compute_target == ComputeTarget::Colab;
+        let ticket = if remote {
+            h3_image::Ticket::new_colab(owner, &colab)?
+        } else {
+            let endpoint = tokio::select! {
+                _ = &mut cancel_rx => return Err(AppError::Codex("已取消".into())),
+                result = super::comfy_setup::prepare_image(&app, !req.reference_images.is_empty()) => result?,
+            };
+            h3_image::Ticket::new(endpoint, owner)
         };
-        let ticket = h3_image::Ticket::new(endpoint, owner);
         image_ticket = Some(ticket.encode()?);
-        Box::new(h3_image::Provider { ticket, auth: auth_client.inner().clone() })
+        Box::new(h3_image::Provider {
+            ticket,
+            auth: auth_client.inner().clone(),
+            colab: colab.inner().clone(),
+            submission_job: remote.then(|| (db.inner().clone(), job_id.clone())),
+        })
     } else if let Some((key, model)) = web_model {
         Box::new(crate::codex::jimeng_web::Provider { app: app.clone(), key, model })
     } else { resolve_gen_provider(provider.as_deref(), cloud_context, Some(&dreamina_model))? };
@@ -1203,8 +1234,12 @@ pub async fn codex_create_image(
             tokio::select! {
                 biased;
                 _ = &mut cancel_rx => {
-                    if let Some(ticket) = &image_ticket {
-                        h3_image::cancel(ticket, &auth_client).await?;
+                    if let Some(initial) = &image_ticket {
+                        let armed = if compute_target == ComputeTarget::Colab {
+                            crate::core::task_queue::Task::by_id(&db, &job_id)?
+                                .and_then(|task| task.gen_job()).and_then(|job| job.submit_id)
+                        } else { None };
+                        h3_image::cancel(armed.as_deref().unwrap_or(initial), &auth_client, &colab).await?;
                     }
                     Err(AppError::Codex("已取消".into()))
                 },
@@ -1327,6 +1362,7 @@ pub async fn codex_create_image(
     Ok(job_id)
     }).await
 }
+}
 
 #[tauri::command]
 pub fn begin_generation_diagnostic(db: State<'_, Arc<Database>>, request: serde_json::Value) -> Result<String, AppError> {
@@ -1356,14 +1392,14 @@ pub async fn cancel_codex_create(
 ) -> Result<(), AppError> {
     // The owner settles the turn only if it actually entered the execution queue.
     if GenerationGuard::cancel(&job_id, turn_key.as_deref()) { return Ok(()); }
-    if let Some(job) = cancel_persisted_h3_job(&db, &auth_client, &job_id, turn_key.as_deref()).await? {
+    if let Some(job) = cancel_persisted_h3_job(&db, &auth_client, &app.state::<ColabState>(), &job_id, turn_key.as_deref()).await? {
         crate::core::generation_worker::update_creative_job_status(&app, &db, &job, "cancelled", h3_image::session(job.submit_id.as_deref().unwrap()).as_deref());
         let _ = app.emit("codex://chunk", serde_json::json!({"kind":"error", "job_id":job.id, "turn_key":job.turn_key, "message":"已取消"}));
     }
     Ok(())
 }
 
-async fn cancel_persisted_h3_job(db: &Database, auth: &crate::cloud::AuthClient, job_id: &str, turn_key: Option<&str>) -> Result<Option<crate::core::task_queue::GenJob>, AppError> {
+async fn cancel_persisted_h3_job(db: &Database, auth: &crate::cloud::AuthClient, colab: &ColabState, job_id: &str, turn_key: Option<&str>) -> Result<Option<crate::core::task_queue::GenJob>, AppError> {
     use crate::core::task_queue::Task;
     let Some(job) = Task::by_id(db, job_id)?.filter(|task| task.status == "running").and_then(|task| task.gen_job()).filter(|job| {
         job.provider == h3_image::KEY
@@ -1372,7 +1408,7 @@ async fn cancel_persisted_h3_job(db: &Database, auth: &crate::cloud::AuthClient,
     // Own this job while awaiting confirmation, so a new turn cannot replace it.
     let (_guard, _cancel_rx) = GenerationGuard::register(&job.id, job.turn_key.as_deref())?;
     let ticket = job.submit_id.as_deref().ok_or_else(|| AppError::Other("原 H3 图片任务缺少编号，请检查原任务状态".into()))?;
-    h3_image::cancel(ticket, auth).await?;
+    h3_image::cancel(ticket, auth, colab).await?;
     Task::mark_cancelled(db, &job.id)?;
     Ok(Some(job))
 }
@@ -1902,19 +1938,19 @@ mod generation_task_tests {
         job.turn_key = Some("current".into()); job.submit_id = Some(ticket);
         Task::upsert_gen_job(&db, &job).unwrap();
 
-        assert!(super::cancel_persisted_h3_job(&db, &auth, &job.id, Some("older")).await.unwrap().is_none());
+        assert!(super::cancel_persisted_h3_job(&db, &auth, &super::ColabState::default(), &job.id, Some("older")).await.unwrap().is_none());
         auth.set_test_user("other");
-        assert!(super::cancel_persisted_h3_job(&db, &auth, &job.id, Some("current")).await.is_err());
+        assert!(super::cancel_persisted_h3_job(&db, &auth, &super::ColabState::default(), &job.id, Some("current")).await.is_err());
         assert_eq!(count.load(Ordering::SeqCst), 0);
         auth.set_test_user("test-user");
-        assert!(super::cancel_persisted_h3_job(&db, &auth, &job.id, Some("current")).await.is_err());
+        assert!(super::cancel_persisted_h3_job(&db, &auth, &super::ColabState::default(), &job.id, Some("current")).await.is_err());
         assert_eq!(Task::by_id(&db, &job.id).unwrap().unwrap().status, "running");
         accepted.store(true, Ordering::SeqCst);
-        assert!(super::cancel_persisted_h3_job(&db, &auth, &job.id, Some("current")).await.unwrap().is_some());
+        assert!(super::cancel_persisted_h3_job(&db, &auth, &super::ColabState::default(), &job.id, Some("current")).await.unwrap().is_some());
         assert_eq!(Task::by_id(&db, &job.id).unwrap().unwrap().status, "cancelled");
-        assert!(super::cancel_persisted_h3_job(&db, &auth, &job.id, None).await.unwrap().is_none());
+        assert!(super::cancel_persisted_h3_job(&db, &auth, &super::ColabState::default(), &job.id, None).await.unwrap().is_none());
         let cloud = running_job("cloud-cancel-keeps-existing-behavior"); Task::upsert_gen_job(&db, &cloud).unwrap();
-        assert!(super::cancel_persisted_h3_job(&db, &auth, &cloud.id, None).await.unwrap().is_none());
+        assert!(super::cancel_persisted_h3_job(&db, &auth, &super::ColabState::default(), &cloud.id, None).await.unwrap().is_none());
         assert_eq!(count.load(Ordering::SeqCst), 2);
         server.abort();
     }

@@ -2537,7 +2537,8 @@ export class CanvasWorkflowController {
       }
       const result = await this.host.getState().startGeneration(input.prompt, input.references, input.ratio, workflowGenerationProvider(node),
         input.rawPrompt, undefined, undefined, undefined, input.visualProfileId,
-        { projectId: this.projectId, threadId: run.threadId, referenceNodeIds: input.referenceNodeIds }, true, undefined, { jobId, turnKey });
+        { projectId: this.projectId, threadId: run.threadId, referenceNodeIds: input.referenceNodeIds }, true,
+        isH3ImageCard(node) && input.computeTarget ? { computeTarget: input.computeTarget } : undefined, { jobId, turnKey });
       if (!result.accepted) throw new Error(result.error || "生成任务未提交");
     } else if (step.generationSubmission !== "submitted") {
       const submitted = turnKey && await api.agentDsWorkflowGenerationJob(jobId, turnKey);
