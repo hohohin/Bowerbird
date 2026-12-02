@@ -122,6 +122,26 @@ fn modelscope_url(item: &Download) -> Option<String> {
     };
     Some(format!("https://modelscope.cn/models/{repo}/resolve/{revision}/{path}"))
 }
+fn huggingface_colab_url(item: &Download) -> Option<String> {
+    let path = item.file.strip_prefix("models/")?;
+    let (repo, revision, path) = if IMAGE_DOWNLOADS.iter().any(|known| known.file == item.file) {
+        ("Comfy-Org/MiniMax-H3-Image", "0bb149f51e3156ed4b90dd45d5620346bfe1df8f", path)
+    } else if DOWNLOADS.iter().any(|known| known.file == item.file) {
+        match path.strip_prefix("loras/") {
+            Some(name @ "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors") => (
+                "lightx2v/Minimax-h3-Turbo",
+                "a29e57d195f80ead07c89f89e55ecf2911e893c5",
+                name,
+            ),
+            None => ("Comfy-Org/MiniMax-H3", "4b53a35191437de05370da548e59aeabe2a5a09a", path),
+            _ => return None,
+        }
+    } else {
+        return None;
+    };
+    Some(format!("https://huggingface.co/{repo}/resolve/{revision}/{path}"))
+}
+
 pub(crate) fn colab_model_sources(mode: Mode) -> super::colab_api::Result<super::colab_bootstrap::ModelSources> {
     use super::{colab_api::ColabError, colab_bootstrap::ModelSources};
     let catalog = if mode.image() { IMAGE_DOWNLOADS } else { DOWNLOADS };
@@ -129,7 +149,7 @@ pub(crate) fn colab_model_sources(mode: Mode) -> super::colab_api::Result<super:
     let sources = artifacts.into_iter().map(|artifact| {
         let item = catalog.iter().find(|item| item.file == artifact.relative_path)
             .ok_or(ColabError::Configuration)?;
-        let url = modelscope_url(item).and_then(|url| reqwest::Url::parse(&url).ok())
+        let url = huggingface_colab_url(item).and_then(|url| reqwest::Url::parse(&url).ok())
             .ok_or(ColabError::Configuration)?;
         Ok((artifact, url))
     }).collect::<super::colab_api::Result<Vec<_>>>()?;
@@ -1094,11 +1114,12 @@ pub async fn comfy_video_environment(app: AppHandle, auth: State<'_, AuthClient>
     if compute_target == Some(super::colab_runtime::ComputeTarget::Colab) {
         use super::colab_runtime::{self, ColabState};
         let colab = app.state::<ColabState>();
-        colab.require_enabled(&auth).map_err(colab_runtime::task_error)?;
+        colab.require_enabled(&auth, &entitlement).map_err(colab_runtime::task_error)?;
         if !matches!(action.as_str(), "detect" | "status") {
             return Err(err("请在 Google Colab 环境面板中管理显卡。"));
         }
         let owner = comfy_video::account(&auth, &entitlement).await?;
+        colab.require_enabled(&auth, &entitlement).map_err(colab_runtime::task_error)?;
         let (access, _activity) = colab.new_task(&owner).map_err(colab_runtime::task_error)?;
         let client = colab_runtime::bridge_client(&access)?;
         let message = mode.check(&client, &access.endpoint).await;
@@ -1317,6 +1338,38 @@ mod tests {
     use super::*;
     use axum::{Router, routing::get, http::{HeaderMap, StatusCode}, response::IntoResponse};
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn colab_model_sources_pin_all_six_modes_to_verified_huggingface_artifacts() {
+        for (mode, catalog, indices) in [
+            (Mode::Frames, DOWNLOADS, &[1, 2, 4, 3, 5][..]),
+            (Mode::Reference, DOWNLOADS, &[6, 2, 4, 3]),
+            (Mode::Text, DOWNLOADS, &[1, 2, 4, 3, 5]),
+            (Mode::R2v, DOWNLOADS, &[6, 2, 4, 3]),
+            (Mode::Image, IMAGE_DOWNLOADS, &[1, 2, 3]),
+            (Mode::Edit, IMAGE_DOWNLOADS, &[1, 2, 3]),
+        ] {
+            let sources = colab_model_sources(mode).unwrap();
+            let entries = sources.entries();
+            assert_eq!(entries.len(), indices.len(), "{mode:?}");
+            for ((artifact, url), &index) in entries.iter().zip(indices) {
+                let item = &catalog[index];
+                assert_eq!((artifact.relative_path, artifact.size, artifact.sha256), (item.file, item.size, item.sha));
+                let path = item.file.strip_prefix("models/").unwrap();
+                let (repo, revision, path) = if mode.image() {
+                    ("Comfy-Org/MiniMax-H3-Image", "0bb149f51e3156ed4b90dd45d5620346bfe1df8f", path)
+                } else if index == 5 {
+                    ("lightx2v/Minimax-h3-Turbo", "a29e57d195f80ead07c89f89e55ecf2911e893c5", path.strip_prefix("loras/").unwrap())
+                } else {
+                    ("Comfy-Org/MiniMax-H3", "4b53a35191437de05370da548e59aeabe2a5a09a", path)
+                };
+                assert_eq!(url.as_str(), format!("https://huggingface.co/{repo}/resolve/{revision}/{path}"));
+                let commit = url.path_segments().unwrap().nth(3).unwrap();
+                assert_eq!(commit.len(), 40);
+                assert!(commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            }
+        }
+    }
 
     #[cfg(windows)]
     #[test]

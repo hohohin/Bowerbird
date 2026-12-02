@@ -135,6 +135,11 @@ fn parse_report<T: serde::de::DeserializeOwned>(
 pub(crate) struct ModelSources(Vec<(ModelArtifact, Url)>);
 
 impl ModelSources {
+    #[cfg(test)]
+    pub(crate) fn entries(&self) -> &[(ModelArtifact, Url)] {
+        &self.0
+    }
+
     /// The native caller supplies URLs from an authorized distribution policy.
     /// A source is tied to a complete artifact, including its hash and size.
     pub(crate) fn approved(entries: Vec<(ModelArtifact, Url)>) -> Result<Self, BootstrapError> {

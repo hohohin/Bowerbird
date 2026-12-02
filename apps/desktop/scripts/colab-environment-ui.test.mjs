@@ -12,31 +12,27 @@ const origin = "http://" + host + ":" + port;
 const server = await createServer({
   root, cacheDir: ".tmp/colab-environment-ui/vite",
   server: { host, port, strictPort: true, hmr: false, watch: null },
-  plugins: [{
-    name: "colab-test-cohort", enforce: "pre",
-    transform(code, id) {
-      if (id.split("?")[0].endsWith("/src/lib/featureFlags.ts")) {
-        assert.match(code, /COLAB_COMPUTE_ENABLED = false/);
-        return code.replace("COLAB_COMPUTE_ENABLED = false", "COLAB_COMPUTE_ENABLED = globalThis.__testColabCohort === true");
-      }
-    },
-  }],
 });
 await server.listen();
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 
-async function fixture(cohort, status = {}) {
+async function fixture(cohort, status = {}, { loggedIn = true } = {}) {
   const page = await browser.newPage();
   page.setDefaultTimeout(12_000);
   await page.route("**/*", request => request.request().url().startsWith(origin + "/") ? request.continue() : request.abort());
-  await page.addInitScript(value => { globalThis.__testColabCohort = value; }, cohort);
   await page.goto(origin + "/scripts/fixtures/canvas-reference/preview.html");
-  await page.evaluate(async ({ cohort, status }) => {
+  await page.evaluate(async ({ cohort, status, loggedIn }) => {
     const { mountComfyEnvironment } = await import("/scripts/fixtures/canvas-reference/mountComfyEnvironment.tsx");
     const blank = { enabled: cohort, phase: "unauthenticated", eligible_gpus: [], idle_minutes: 15, managed: false, authorization_pending: false };
     window.colabState = { ...blank, ...status };
     window.colabCalls = [];
-    window.store.setState({ cloudAuth: { user_id: "owner", logged_in: true } });
+    window.store.setState({
+      cloudAuth: loggedIn ? { user_id: "owner", logged_in: true } : { logged_in: false },
+      cloudEntitlement: {
+        user_id: "owner", tier: "pro", is_test_account: cohort, offline_state: "fresh",
+        balances: { daily: 100, sub: 0, topup: 0 }, policy: { can_use_byo: true },
+      },
+    });
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
       if (command.startsWith("colab_") || command === "plugin:shell|open") window.colabCalls.push([command, args]);
@@ -80,13 +76,13 @@ async function fixture(cohort, status = {}) {
       document.body.append(host);
       mountComfyEnvironment(element, entry === "composer");
     }
-  }, { cohort, status });
+  }, { cohort, status, loggedIn });
   await page.waitForFunction(() => window.colabCalls.some(([action]) => action === "colab_status"));
   return page;
 }
 
 async function imageFixture(cohort, autoOptimize = false) {
-  const page = await fixture(cohort, { phase: "ready", enabled: true, managed: cohort, resolved_gpu: "L4", tier: "pro" });
+  const page = await fixture(cohort, { phase: "ready", managed: cohort, resolved_gpu: "L4", tier: "pro" });
   await page.locator('.canvas-workspace[aria-busy="false"]').waitFor();
   await page.evaluate(async autoOptimize => {
     const { colabEnvironment } = await import("/src/lib/comfyEnvironmentState.ts");
@@ -186,15 +182,23 @@ async function clickStableColabOption(panel, name, waitForUpdate) {
   }
 }
 
+async function assertNoColabPolling(page) {
+  const count = () => page.evaluate(() => window.colabCalls.filter(([action]) => action === "colab_status").length);
+  const calls = await count();
+  await page.waitForTimeout(2200);
+  assert.equal(await count(), calls);
+}
+
 try {
   await test("关闭态保持本机弹窗及键盘焦点，并拦截新提交", async () => {
-    const page = await fixture(false, { enabled: true });
+    const page = await fixture(true, { enabled: false });
     try {
       const entry = page.locator('[data-entry="card"] button');
       await entry.click();
       const panel = page.getByRole("dialog", { name: "本地部署工作流环境设置" });
       await panel.getByRole("button", { name: "安装", exact: true }).waitFor();
       assert.equal(await panel.getByRole("radiogroup").count(), 0);
+      await assertNoColabPolling(page);
       await panel.press("Escape");
       assert.equal(await entry.evaluate(button => document.activeElement === button), true);
       const blocked = await page.evaluate(async () => {
@@ -203,6 +207,52 @@ try {
       });
       assert.match(blocked, /尚未开放/);
       assert.deepEqual(await page.evaluate(() => [...new Set(window.colabCalls.map(([action]) => action))]), ["colab_status"]);
+    } finally { await page.close(); }
+  });
+
+  await test("登录、在线权益刷新和取消测试资格会自动同步 Colab 选项", async () => {
+    const page = await fixture(false, {}, { loggedIn: false });
+    try {
+      await page.locator('[data-entry="card"] button').click();
+      const panel = page.getByRole("dialog", { name: "本地部署工作流环境设置" });
+      const remote = panel.getByRole("radio", { name: /Google Colab/ });
+      await panel.getByRole("button", { name: "安装", exact: true }).waitFor();
+      assert.equal(await remote.count(), 0);
+
+      // Even a stale enabled status cannot expose Colab to the renderer's non-test account.
+      await page.evaluate(() => {
+        window.colabState.enabled = true;
+        window.store.setState(state => ({
+          cloudAuth: { user_id: "owner", logged_in: true },
+          cloudEntitlement: { ...state.cloudEntitlement, is_test_account: false, offline_state: "fresh" },
+        }));
+      });
+      await assertNoColabPolling(page);
+      assert.equal(await remote.count(), 0);
+      await page.evaluate(() => {
+        window.colabState.enabled = false;
+        window.store.setState(state => ({ cloudEntitlement: { ...state.cloudEntitlement, is_test_account: true, offline_state: "grace" } }));
+      });
+      assert.equal(await remote.count(), 0);
+
+      await page.evaluate(() => {
+        window.store.setState(state => ({ cloudEntitlement: { ...state.cloudEntitlement, is_test_account: true, offline_state: "fresh" } }));
+      });
+      await assertNoColabPolling(page);
+      assert.equal(await remote.count(), 0);
+      await page.evaluate(() => {
+        window.colabState.enabled = true;
+        window.store.setState(state => ({ cloudEntitlement: { ...state.cloudEntitlement, issued_at: "2026-12-02T00:00:00Z" } }));
+      });
+      await remote.click();
+      await panel.getByRole("button", { name: "登录 Google" }).waitFor();
+      await page.evaluate(() => {
+        window.colabState.enabled = false;
+        window.store.setState(state => ({ cloudEntitlement: { ...state.cloudEntitlement, is_test_account: false, offline_state: "fresh" } }));
+      });
+      await remote.waitFor({ state: "hidden" });
+      await panel.getByRole("button", { name: "安装", exact: true }).waitFor();
+      await assertNoColabPolling(page);
     } finally { await page.close(); }
   });
 

@@ -16,8 +16,8 @@ import tarfile
 import tempfile
 import time
 from contextlib import contextmanager
-from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
+from urllib.parse import urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 CHUNK = 4 * 1024 * 1024
 ARCHIVE_LIMIT = 40 * 1024 * 1024
@@ -42,6 +42,55 @@ class Failure(Exception):
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise Failure("model_source_unavailable")
+
+
+def allowed_model_url(url):
+    if not isinstance(url, str) or "#" in url or any(ord(char) <= 32 or ord(char) == 127 for char in url):
+        return False
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        if (parsed.scheme != "https" or not host or host.endswith(".")
+                or parsed.port is not None or parsed.username is not None
+                or parsed.password is not None or parsed.netloc.lower() != host):
+            return False
+    except ValueError:
+        return False
+    return host == "huggingface.co" or host.endswith((".huggingface.co", ".hf.co"))
+
+
+class ModelRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        hops = getattr(req, "model_redirect_hops", 0)
+        if code not in (301, 302, 303, 307, 308) or hops >= 5:
+            raise Failure("model_source_unavailable")
+        if "#" in newurl:
+            raise Failure("invalid_model_source")
+        try:
+            target = urljoin(req.full_url, newurl)
+        except ValueError:
+            raise Failure("invalid_model_source") from None
+        if not allowed_model_url(target):
+            raise Failure("invalid_model_source")
+        redirect = Request(target, method="GET")
+        redirect.model_redirect_hops = hops + 1
+        return redirect
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        try:
+            location = headers.get("Location")
+            if not location:
+                raise Failure("model_source_unavailable")
+            redirect = self.redirect_request(req, fp, code, msg, headers, location)
+        finally:
+            fp.close()
+        return self.parent.open(redirect, timeout=req.timeout)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def model_opener():
+    return build_opener(ProxyHandler({}), ModelRedirect())
 
 
 @contextmanager
@@ -332,13 +381,13 @@ def bootstrap(config, source):
             except OSError:
                 raise Failure("guest_port_in_use") from None
         opener = build_opener(ProxyHandler({}), NoRedirect())
+        models = model_opener()
 
         def open_source(url):
-            parsed = urlsplit(url)
-            if parsed.scheme != "https" or parsed.username is not None or parsed.fragment or not parsed.hostname:
+            if not allowed_model_url(url):
                 raise Failure("invalid_model_source")
             try:
-                return opener.open(url, timeout=8)
+                return models.open(Request(url, headers={}), timeout=30)
             except (OSError, ValueError):
                 raise Failure("model_source_unavailable") from None
 

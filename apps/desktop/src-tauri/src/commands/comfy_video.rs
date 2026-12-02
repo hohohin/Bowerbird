@@ -694,7 +694,7 @@ pub async fn comfy_video(app: AppHandle, db: State<'_, Arc<Database>>, paths: St
     action: String, project_id: String, request_id: String, input: Option<Input>) -> AppResult<Status> {
     let colab = app.state::<ColabState>();
     if action == "start" && input.as_ref().is_some_and(|input| input.compute_target == ComputeTarget::Colab) {
-        colab.require_enabled(&auth).map_err(colab_runtime::task_error)?;
+        colab.require_enabled(&auth, &entitlement).map_err(colab_runtime::task_error)?;
     }
     let account = account(&auth,&entitlement).await?;
     let request = uuid::Uuid::parse_str(&request_id).map_err(|_| error("任务身份无效"))?.to_string();
@@ -723,6 +723,7 @@ pub async fn comfy_video(app: AppHandle, db: State<'_, Arc<Database>>, paths: St
         let (installation, colab_runtime_id) = match compute_target {
             ComputeTarget::Local => (super::comfy_setup::registered_installation(&base), None),
             ComputeTarget::Colab => {
+                colab.require_enabled(&auth, &entitlement).map_err(colab_runtime::task_error)?;
                 let task = colab.new_task(&account).map_err(colab_runtime::task_error)?;
                 let id = task.0.attempt.runtime_id.clone();
                 if input.colab_runtime_id.as_deref().is_some_and(|requested| requested != id) {
@@ -788,6 +789,9 @@ pub async fn comfy_video(app: AppHandle, db: State<'_, Arc<Database>>, paths: St
         };
         // Let a committed POST settle before starting queue cancellation. Its response has a deadline.
         if stop.has_changed().unwrap_or(true) { return Ok(interrupted()); }
+        if remote {
+            colab.require_enabled(&auth, &entitlement).map_err(colab_runtime::task_error)?;
+        }
         submit_prompt(&http,&path,&mut record,&request,prompt,&owner).await?;
     }
     let mut result = tokio::select! {

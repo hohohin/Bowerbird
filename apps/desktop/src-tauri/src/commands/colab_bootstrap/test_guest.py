@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from urllib.request import Request
 
 import guest
 
@@ -15,6 +16,65 @@ RESERVE = 10_000_000_000
 def asset(data, name="fixture.safetensors"):
     return {"relative_path": f"models/diffusion_models/{name}",
             "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+class ModelSourceTests(unittest.TestCase):
+    def test_model_url_allowlist(self):
+        for url in (
+            "https://huggingface.co/Comfy-Org/model/resolve/pin/file",
+            "https://Hub.HuggingFace.CO/file",
+            "https://us.aws.cdn.hf.co/file",
+            "https://cdn-lfs-us-1.hf.co/file",
+            "https://cas-bridge.xethub.hf.co/file?X-Amz-Signature=fixture",
+        ):
+            with self.subTest(url=url):
+                self.assertTrue(guest.allowed_model_url(url))
+        for url in (
+            None, "//huggingface.co/file", "http://huggingface.co/file",
+            "https://huggingface.co:443/file", "https://huggingface.co:8443/file",
+            "https://huggingface.co:/file", "https://huggingface.co:bad/file",
+            "https://@huggingface.co/file", "https://user:password@huggingface.co/file",
+            "https://huggingface.co/#fragment", "https://huggingface.co/#",
+            "https://huggingface.co./file", "https://cdn.hf.co./file",
+            "https://huggingface.co.evil.com/file", "https://cdn.hf.co.evil.com/file",
+            "https://not-huggingface.co/file", "https://not-hf.co/file", "https://hf.co/file",
+            "https://127.0.0.1/file", "https://[::1]/file", "https://localhost/file",
+            "https://modelscope.cn/models/file", "https://hugg\ningface.co/file",
+        ):
+            with self.subTest(url=url):
+                self.assertFalse(guest.allowed_model_url(url))
+
+    def test_redirect_allows_only_known_statuses_and_drops_all_headers(self):
+        redirect = guest.ModelRedirect()
+        request = Request("https://huggingface.co/folder/file", headers={
+            "Authorization": "fixture", "Cookie": "fixture", "X-Other": "fixture",
+        })
+        request.add_unredirected_header("Proxy-Authorization", "fixture")
+        for code in (301, 302, 303, 307, 308):
+            with self.subTest(code=code):
+                next_request = redirect.redirect_request(
+                    request, None, code, "", {}, "//cas-bridge.xethub.hf.co/file?sig=fixture")
+                self.assertEqual(next_request.full_url, "https://cas-bridge.xethub.hf.co/file?sig=fixture")
+                self.assertEqual(next_request.get_method(), "GET")
+                self.assertEqual(next_request.header_items(), [])
+        with self.assertRaisesRegex(guest.Failure, "model_source_unavailable"):
+            redirect.redirect_request(request, None, 304, "", {}, "/file")
+
+    def test_redirect_rejects_invalid_targets_and_limits_total_hops(self):
+        redirect = guest.ModelRedirect()
+        request = Request("https://huggingface.co/folder/file")
+        for target in (
+            "https://huggingface.co.evil.com/file", "http://huggingface.co/file",
+            "file:///tmp/file", "//127.0.0.1/file", "/file#fragment", "/file#", "//[::1",
+        ):
+            with self.subTest(target=target):
+                with self.assertRaisesRegex(guest.Failure, "invalid_model_source"):
+                    redirect.redirect_request(request, None, 302, "", {}, target)
+        for hop in range(5):
+            request = redirect.redirect_request(request, None, 302, "", {}, f"file-{hop}")
+            self.assertEqual(request.full_url, f"https://huggingface.co/folder/file-{hop}")
+        with self.assertRaisesRegex(guest.Failure, "model_source_unavailable"):
+            redirect.redirect_request(request, None, 302, "", {}, "https://us.aws.cdn.hf.co/final")
 
 
 class GuestTests(unittest.TestCase):

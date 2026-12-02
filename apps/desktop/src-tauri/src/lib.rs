@@ -446,8 +446,8 @@ pub fn run() {
             app.manage(cloud_client);
             app.manage(auth_client);
             app.manage(commands::colab_runtime::ColabState::restore(app.handle()));
-            commands::colab_runtime::start_watch(app.handle());
             app.manage(entitlement_service);
+            commands::colab_runtime::start_watch(app.handle());
             let orientation_app = app.handle().clone();
             let orientation_paths = paths.clone();
             let orientation_db = db.clone();

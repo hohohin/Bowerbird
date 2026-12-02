@@ -192,6 +192,19 @@ impl EntitlementService {
         }
     }
 
+    pub fn is_online_verified_test_account(&self, user_id: &str, now: DateTime<Utc>) -> bool {
+        let snapshot = self.snapshot.read().unwrap();
+        *self.online_trusted.read().unwrap()
+            && snapshot.as_ref().is_some_and(|value| {
+                value.user_id == user_id && value.is_test_account
+                    && if value.signature_version <= 0 {
+                        Self::evaluate_online(value, now) == OfflineState::Fresh
+                    } else {
+                        Self::evaluate(value, now) == OfflineState::Fresh
+                    }
+            })
+    }
+
     pub async fn sync(&self, auth: &AuthClient) -> AppResult<EntitlementSnapshot> {
         let user_id = auth.snapshot().user_id
             .ok_or_else(|| AppError::Cloud("请先登录 Bowerbird 账号".into()))?;
@@ -233,8 +246,9 @@ impl EntitlementService {
             Self::evaluate(&snapshot, Utc::now())
         });
         auth.with_current_user(&user_id, || {
+            let mut cached = self.snapshot.write().unwrap();
             self.persist(&snapshot)?;
-            *self.snapshot.write().unwrap() = Some(snapshot.clone());
+            *cached = Some(snapshot.clone());
             *self.online_trusted.write().unwrap() = true;
             Ok(())
         })?;
@@ -309,7 +323,8 @@ impl EntitlementService {
     }
 
     pub fn clear(&self) -> AppResult<()> {
-        *self.snapshot.write().unwrap() = None;
+        let mut cached = self.snapshot.write().unwrap();
+        *cached = None;
         *self.online_trusted.write().unwrap() = false;
         match std::fs::remove_file(&self.cache_path) {
             Ok(()) => Ok(()),
@@ -506,7 +521,7 @@ mod tests {
     async fn sync_keeps_the_original_account_and_never_caches_a_late_response() {
         use crate::cloud::{AuthClient, CloudClient, config::CloudConfig};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        for scenario in ["normal", "wrong-subject", "switched"] {
+        for scenario in ["normal", "non-test", "wrong-subject", "switched"] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let cloud = CloudClient::new(CloudConfig {
                 supabase_url: Some(format!("http://{}", listener.local_addr().unwrap())),
@@ -522,6 +537,7 @@ mod tests {
                 socket.read(&mut request).await.unwrap();
                 let mut response = signed(Utc::now());
                 response.user_id = if scenario == "wrong-subject" { "other-user" } else { "test-user" }.into();
+                response.is_test_account = scenario != "non-test";
                 response.balances_milli = Some(super::MilliCreditBalance { daily: 946, sub: 0, topup: 0 });
                 response.recent_transactions.push(super::CreditTransaction {
                     kind: "hold".into(), amount: -1, amount_milli: Some(-54), service: Some("library_video_shot_analysis".into()),
@@ -536,13 +552,19 @@ mod tests {
                 socket.write_all(body.as_bytes()).await.unwrap();
             };
             let (result, _) = tokio::join!(service.sync(&auth), server);
-            if scenario == "normal" {
+            if matches!(scenario, "normal" | "non-test") {
                 let online = result.unwrap();
                 assert_eq!(online.user_id, "test-user");
+                assert_eq!(online.offline_state, Some(OfflineState::Fresh));
+                assert_eq!(service.is_online_verified_test_account("test-user", online.issued_at), scenario == "normal");
+                assert!(!service.is_online_verified_test_account("other-user", online.issued_at));
+                assert!(!service.is_online_verified_test_account("test-user", online.grace_until + Duration::seconds(1)));
                 assert_eq!(online.balances_milli.unwrap().daily, 946);
                 assert_eq!(online.recent_transactions[0].amount_milli, Some(-54));
                 let reopened = EntitlementService::new(service.cloud.clone(), cache.clone());
+                assert!(!reopened.is_online_verified_test_account("test-user", online.issued_at));
                 let reopened = reopened.snapshot.read().unwrap();
+                assert_eq!(reopened.as_ref().unwrap().is_test_account, scenario == "normal");
                 assert!(reopened.as_ref().unwrap().balances_milli.is_none());
                 assert!(reopened.as_ref().unwrap().recent_transactions.is_empty());
                 assert!(cache.exists());
@@ -550,6 +572,8 @@ mod tests {
                 drop(listener);
                 // A failed refresh for B may never fall back to A's fresh Pro cache.
                 assert_eq!(service.current_or_sync(&auth).await.tier, "free");
+                service.clear().unwrap();
+                assert!(!service.is_online_verified_test_account("test-user", online.issued_at));
             } else {
                 assert!(result.is_err(), "{scenario}");
                 assert!(!cache.exists(), "{scenario}");

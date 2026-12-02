@@ -4,7 +4,7 @@ use super::{
     GenProvider,
 };
 use crate::{
-    cloud::AuthClient,
+    cloud::{AuthClient, EntitlementService},
     commands::{
         colab_runtime::{self, Activity, ColabState, ComputeTarget, TaskAccess},
         comfy_memory,
@@ -22,6 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{io::AsyncWriteExt, sync::mpsc};
+use tauri::{AppHandle, Manager};
 
 pub const KEY: &str = "minimax-h3-image";
 const UNET: &str = "minimax_h3_image_pruned_int8_convrot.safetensors";
@@ -212,10 +213,19 @@ pub struct Provider {
     pub ticket: Ticket,
     pub auth: AuthClient,
     pub colab: ColabState,
+    pub(crate) colab_app: Option<AppHandle>,
     pub(crate) submission_job: Option<(Arc<Database>, String)>,
 }
 
 impl Provider {
+    fn require_colab_enabled(&self) -> AppResult<()> {
+        let app = self.colab_app.as_ref().ok_or_else(|| colab_runtime::task_error(
+            crate::commands::colab_api::ColabError::Disabled,
+        ))?;
+        self.colab.require_enabled(&self.auth, &app.state::<EntitlementService>())
+            .map_err(colab_runtime::task_error)
+    }
+
     fn arm_submission(&self) -> AppResult<()> {
         let (db, job_id) = self.submission_job.as_ref()
             .ok_or_else(|| err("未找到 Colab 任务的持久化记录。"))?;
@@ -261,6 +271,7 @@ impl GenProvider for Provider {
         let remote = self.ticket.compute_target == ComputeTarget::Colab;
         self.ticket.check_owner(&self.auth)?;
         let (base, http, _activity) = if remote {
+            self.require_colab_enabled()?;
             let (access, activity) = self.colab.new_task(&self.ticket.owner).map_err(colab_runtime::task_error)?;
             if self.ticket.colab_runtime_id.as_deref() != Some(access.attempt.runtime_id.as_str()) {
                 return Err(err("Colab 实例已切换，请重新提交生成。"));
@@ -295,7 +306,10 @@ impl GenProvider for Provider {
         self.ticket.check_owner(&self.auth)?;
         let mut cache = if remote { None } else { Some(comfy_memory::before_submit(&http, &base, UNET).await) };
         self.ticket.check_owner(&self.auth)?;
-        if remote { self.arm_submission()?; }
+        if remote {
+            self.require_colab_enabled()?;
+            self.arm_submission()?;
+        }
         if let Some(cache) = &mut cache { cache.submitted(UNET); }
         let response = json_response(
             http.post(format!("{base}/prompt"))
@@ -514,7 +528,7 @@ mod tests {
             rusqlite::params![json!({"submit_id":encoded}).to_string(), KEY],
         ).unwrap();
         let auth = AuthClient::with_test_session(crate::cloud::CloudClient::new(crate::cloud::config::CloudConfig::default()).unwrap());
-        let provider = Provider { ticket, auth, colab: ColabState::default(), submission_job: Some((db.clone(), "fixture".into())) };
+        let provider = Provider { ticket, auth, colab: ColabState::default(), colab_app: None, submission_job: Some((db.clone(), "fixture".into())) };
         provider.arm_submission().unwrap();
         assert!(provider.arm_submission().is_err());
         let armed: String = db.conn.lock().unwrap().query_row("SELECT json_extract(payload,'$.submit_id') FROM task_queue WHERE id='fixture'", [], |row| row.get(0)).unwrap();
@@ -611,6 +625,7 @@ mod tests {
             ticket,
             auth: auth.clone(),
             colab: ColabState::default(),
+            colab_app: None,
             submission_job: None,
         };
         let (tx, _rx) = mpsc::channel(8);

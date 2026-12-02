@@ -239,6 +239,7 @@ const initialColab: ColabSnapshot = { target: "local", gpu: "auto", error: "", c
 const colabListeners = new Set<Listener>();
 let colabSnapshot = initialColab;
 let colabScope = "";
+let colabEligibilityKey = "";
 let colabVersion = 0;
 let colabRead: Promise<unknown> | undefined;
 let colabTimer: number | undefined;
@@ -249,18 +250,35 @@ function publishColab(patch: Partial<ColabSnapshot>) {
   for (const listener of colabListeners) listener();
 }
 
-function reconcileColabAccount() {
-  const scope = accountScope(useStore.getState());
-  if (scope === colabScope) return;
+function colabAccountEligible(state = useStore.getState()) {
+  const { cloudAuth, cloudEntitlement } = state;
+  return cloudAuth?.logged_in === true
+    && !!cloudAuth.user_id
+    && cloudEntitlement?.user_id === cloudAuth.user_id
+    && cloudEntitlement?.is_test_account === true
+    && cloudEntitlement?.offline_state === "fresh";
+}
+
+function reconcileColabAccount(state = useStore.getState()) {
+  const scope = accountScope(state);
+  const entitlement = state.cloudEntitlement;
+  const eligibilityKey = JSON.stringify([entitlement?.user_id, entitlement?.is_test_account, entitlement?.offline_state]);
+  if (scope === colabScope && eligibilityKey === colabEligibilityKey) return false;
+  const sameAccount = scope === colabScope;
   colabScope = scope;
+  colabEligibilityKey = eligibilityKey;
   colabVersion++;
   colabRead = undefined;
-  colabSnapshot = initialColab;
+  const { status, target } = colabSnapshot;
+  colabSnapshot = sameAccount && status?.managed
+    ? { ...initialColab, target, status: { ...status, enabled: false } }
+    : initialColab;
   for (const listener of colabListeners) listener();
+  return true;
 }
 
 function colabCanStart(status = colabSnapshot.status) {
-  return COLAB_COMPUTE_ENABLED && status?.enabled === true;
+  return COLAB_COMPUTE_ENABLED && colabAccountEligible() && status?.enabled === true;
 }
 
 export function selectedH3ComputeTarget(): ComputeTarget {
@@ -293,18 +311,28 @@ async function refreshColab() {
 }
 
 function subscribeColab(listener: Listener) {
-  if (!colabListeners.size) {
-    unsubscribeColabAccount = useStore.subscribe(() => {
-      const before = colabScope;
-      reconcileColabAccount();
-      if (before !== colabScope) void refreshColab();
+  const first = !colabListeners.size;
+  if (first) {
+    unsubscribeColabAccount = useStore.subscribe((state, previous) => {
+      if (reconcileColabAccount(state)) {
+        void refreshColab();
+      } else if (COLAB_COMPUTE_ENABLED && colabAccountEligible(state)
+          && state.cloudEntitlement?.issued_at !== previous.cloudEntitlement?.issued_at) {
+        // A fresh disk snapshot and an online refresh can have the same eligibility fields.
+        const version = colabVersion;
+        if (colabRead) {
+          void colabRead.then(() => {
+            if (version === colabVersion && colabListeners.size) void refreshColab();
+          });
+        } else void refreshColab();
+      }
     });
     colabTimer = window.setInterval(() => {
-      if (COLAB_COMPUTE_ENABLED || colabSnapshot.status?.managed) void refreshColab();
+      if (colabCanStart() || colabSnapshot.status?.managed) void refreshColab();
     }, 1000);
   }
   colabListeners.add(listener);
-  if (!colabSnapshot.status) void refreshColab();
+  if (first || !colabSnapshot.status) void refreshColab();
   return () => {
     colabListeners.delete(listener);
     if (colabListeners.size) return;

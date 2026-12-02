@@ -87,7 +87,7 @@ export interface ComfyVideoStatus { status: "queued" | "running" | "offline" | "
 async function requireColabEnabled() {
   if (!COLAB_COMPUTE_ENABLED) throw new Error("当前账号尚未开放 Google Colab 算力，请选择本机显卡。");
   const status = await colabStatus();
-  if (!status.enabled) throw new Error("当前账号尚未开放 Google Colab 算力，请选择本机显卡。");
+  if (status.enabled !== true) throw new Error("当前账号尚未开放 Google Colab 算力，请选择本机显卡。");
   return status;
 }
 

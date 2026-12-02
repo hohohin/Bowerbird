@@ -29,4 +29,5 @@ export const WORKFLOW_SKILL_ENABLED = false;
 export const WORKFLOW_PLANNER_ENABLED = false;
 export const WORKFLOW_TEMPLATE_LIBRARY_ENABLED = false;
 
-export const COLAB_COMPUTE_ENABLED = false;
+// 前端总紧急开关。账号准入由 Rust 在线核验 entitlement.is_test_account 和 OAuth 客户端配置，并由前端账号态共同把关。
+export const COLAB_COMPUTE_ENABLED = true;

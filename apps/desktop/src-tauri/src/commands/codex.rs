@@ -652,7 +652,7 @@ define_create_image! { compute_target;
     let colab = app.state::<ColabState>();
     let compute_target = compute_target.unwrap_or_default();
     if compute_target == ComputeTarget::Colab {
-        colab.require_enabled(&auth_client).map_err(colab_runtime::task_error)?;
+        colab.require_enabled(&auth_client, &entitlement).map_err(colab_runtime::task_error)?;
         if provider.as_deref() != Some(h3_image::KEY) {
             return Err(AppError::Other("Google Colab 仅用于 H3 图片。".into()));
         }
@@ -1082,6 +1082,7 @@ define_create_image! { compute_target;
     let p: Box<dyn crate::codex::GenProvider> = if let Some(owner) = image_owner {
         let remote = compute_target == ComputeTarget::Colab;
         let ticket = if remote {
+            colab.require_enabled(&auth_client, &entitlement).map_err(colab_runtime::task_error)?;
             h3_image::Ticket::new_colab(owner, &colab)?
         } else {
             let endpoint = tokio::select! {
@@ -1095,6 +1096,7 @@ define_create_image! { compute_target;
             ticket,
             auth: auth_client.inner().clone(),
             colab: colab.inner().clone(),
+            colab_app: remote.then(|| app.clone()),
             submission_job: remote.then(|| (db.inner().clone(), job_id.clone())),
         })
     } else if let Some((key, model)) = web_model {

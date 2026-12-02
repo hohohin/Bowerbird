@@ -1,4 +1,4 @@
-//! Account-bound Colab lifecycle. Phase 1 registers an explicitly closed state.
+//! Account-bound Colab lifecycle with native cohort admission.
 
 use std::{
     fs,
@@ -30,7 +30,7 @@ use super::{
     },
     comfy_setup::Mode,
 };
-use crate::{cloud::AuthClient, error::{AppError, AppResult}};
+use crate::{cloud::{AuthClient, EntitlementService}, error::{AppError, AppResult}};
 use super::comfy_video;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -311,68 +311,100 @@ pub(crate) struct Core {
 
 #[derive(Clone, Default)]
 pub struct ColabState {
+    inner: Arc<Mutex<ColabStateInner>>,
+}
+
+type OAuthConfig = (String, String, Option<String>);
+
+fn colab_oauth_config() -> Option<OAuthConfig> {
+    fn configured(key: &str, build_value: Option<&str>) -> Option<String> {
+        let value = match std::env::var(key) {
+            Ok(value) => value,
+            Err(std::env::VarError::NotPresent) => build_value?.to_owned(),
+            Err(std::env::VarError::NotUnicode(_)) => return None,
+        };
+        let value = value.trim();
+        (!value.is_empty()).then(|| value.to_owned())
+    }
+    Some((
+        configured("BOWERBIRD_COLAB_OAUTH_CLIENT_ID", option_env!("BOWERBIRD_COLAB_OAUTH_CLIENT_ID"))?,
+        configured("BOWERBIRD_COLAB_OAUTH_CLIENT_SECRET", option_env!("BOWERBIRD_COLAB_OAUTH_CLIENT_SECRET"))?,
+        configured("BOWERBIRD_COLAB_QUOTA_PROJECT", option_env!("BOWERBIRD_COLAB_QUOTA_PROJECT")),
+    ))
+}
+
+struct ColabStateInner {
+    receipt_path: Option<PathBuf>,
     enabled_for: Option<Account>,
     lifecycle: Option<Arc<Core>>,
     inaccessible: Option<OwnerReceipt>,
     receipt_error: bool,
+    oauth_config: fn() -> Option<OAuthConfig>,
+}
+
+impl Default for ColabStateInner {
+    fn default() -> Self {
+        Self {
+            receipt_path: None,
+            enabled_for: None,
+            lifecycle: None,
+            inaccessible: None,
+            receipt_error: false,
+            oauth_config: colab_oauth_config,
+        }
+    }
+}
+
+impl ColabStateInner {
+    fn reconcile_cohort(&mut self, owner: Option<&Account>, is_eligible: bool) {
+        self.enabled_for = None;
+        let Some(owner) = owner.filter(|_| is_eligible && !self.receipt_error) else { return };
+        let Some(config) = (self.oauth_config)() else { return };
+        if self.lifecycle.is_none() && self.initialize_core(config).is_err() {
+            return;
+        }
+        self.enabled_for = Some(owner.clone());
+    }
+
+    fn initialize_core(&mut self, config: OAuthConfig) -> Result<Arc<Core>> {
+        let path = self.receipt_path.clone().ok_or(ColabError::Configuration)?;
+        let store = ReceiptStore(path);
+        let saved = store.load().map_err(|_| {
+            self.receipt_error = true;
+            ColabError::OwnershipUnconfirmed
+        })?;
+        if self.inaccessible.is_some() && saved.is_none() {
+            return Err(ColabError::OwnershipUnconfirmed);
+        }
+        self.inaccessible = saved.as_ref().map(|(receipt, _)| receipt.clone());
+        let core = Arc::new(ColabState::configured_core(store, saved, config)?);
+        self.lifecycle = Some(core.clone());
+        self.inaccessible = None;
+        Ok(core)
+    }
 }
 
 impl ColabState {
-    // Native cohort policy supplies the same OAuth application configuration used for
-    // release-only recovery. The renderer cannot construct either state.
-    #[allow(dead_code)]
-    pub(crate) fn for_verified_cohort(
-        app: &tauri::AppHandle,
-        verified_owner: &str,
-        client_id: String,
-        client_secret: String,
-        quota_project: Option<String>,
-    ) -> Result<Self> {
-        let store = Self::receipt_store(app)?;
-        let saved = store.load().map_err(|_| ColabError::OwnershipUnconfirmed)?;
-        Ok(Self {
-            enabled_for: Some(Account::parse(verified_owner)?),
-            lifecycle: Some(Arc::new(Self::configured_core(store, saved, client_id, client_secret, quota_project)?)),
-            ..Self::default()
-        })
-    }
-
-    fn receipt_store(app: &tauri::AppHandle) -> Result<ReceiptStore> {
-        app.path().app_data_dir()
-            .map(|dir| ReceiptStore(dir.join("colab-runtime-owner.json")))
-            .map_err(|_| ColabError::Configuration)
-    }
-
     pub(crate) fn restore(app: &tauri::AppHandle) -> Self {
-        let loaded = Self::receipt_store(app).and_then(|store| {
-            let receipt = store.load().map_err(|_| ColabError::OwnershipUnconfirmed)?;
-            Ok((store, receipt))
-        });
-        let (store, (receipt, owned)) = match loaded {
-            Ok((_, None)) => return Self::default(),
-            Ok((store, Some(receipt))) => (store, receipt),
-            Err(_) => return Self { receipt_error: true, ..Self::default() },
-        };
-        // Release-only recovery can be configured independently of the cohort gate.
-        // Read process configuration only when there is an original runtime receipt.
-        let configured = (|| {
-            let id = std::env::var("BOWERBIRD_COLAB_OAUTH_CLIENT_ID").ok()?;
-            let secret = std::env::var("BOWERBIRD_COLAB_OAUTH_CLIENT_SECRET").ok()?;
-            let quota = std::env::var("BOWERBIRD_COLAB_QUOTA_PROJECT").ok();
-            Self::configured_core(store, Some((receipt.clone(), owned)), id, secret, quota).ok()
-        })();
-        match configured {
-            Some(core) => Self { lifecycle: Some(Arc::new(core)), ..Self::default() },
-            None => Self { inaccessible: Some(receipt), ..Self::default() },
+        let mut inner = ColabStateInner::default();
+        if let Ok(dir) = app.path().app_data_dir() {
+            let path = dir.join("colab-runtime-owner.json");
+            let store = ReceiptStore(path.clone());
+            inner.receipt_path = Some(path);
+            match store.load() {
+                Ok(saved) => inner.inaccessible = saved.map(|(receipt, _)| receipt),
+                Err(_) => inner.receipt_error = true,
+            }
+        } else {
+            inner.receipt_error = true;
         }
+        Self { inner: Arc::new(Mutex::new(inner)) }
     }
 
     fn configured_core(
         store: ReceiptStore,
         saved: Option<(OwnerReceipt, bool)>,
-        client_id: String,
-        client_secret: String,
-        quota: Option<String>,
+        (client_id, client_secret, quota): OAuthConfig,
     ) -> Result<Core> {
         let http = colab_api::http_client()?;
         let auth = Auth::new(Arc::new(GoogleOAuth::new(http.clone(), client_id, client_secret)?), Arc::new(SystemVault));
@@ -387,37 +419,71 @@ impl ColabState {
         Ok(core)
     }
 
-    pub(crate) fn core(&self) -> Result<&Arc<Core>> {
-        self.lifecycle.as_ref().filter(|_| self.enabled_for.is_some()).ok_or(ColabError::Disabled)
+    pub(crate) fn sync_cohort(&self, cloud: &AuthClient, entitlement: &EntitlementService) {
+        let mut inner = self.inner.lock().unwrap();
+        let owner = current(cloud);
+        let is_eligible = owner.as_ref().is_some_and(|owner| {
+            entitlement.is_online_verified_test_account(owner.as_str(), Utc::now())
+        });
+        inner.reconcile_cohort(owner.as_ref(), is_eligible);
     }
 
-    fn core_for(&self, owner: &Account) -> Result<&Arc<Core>> {
-        self.core().and_then(|core| if self.enabled_for.as_ref() == Some(owner) { Ok(core) } else { Err(ColabError::Disabled) })
+    #[cfg(test)]
+    fn reconcile_cohort(&self, owner: Option<&Account>, is_eligible: bool) {
+        self.inner.lock().unwrap().reconcile_cohort(owner, is_eligible);
     }
 
-    pub(crate) fn require_enabled(&self, cloud: &AuthClient) -> Result<()> {
+    fn lifecycle(&self) -> Option<Arc<Core>> {
+        self.inner.lock().unwrap().lifecycle.clone()
+    }
+
+    fn is_enabled(&self) -> bool {
+        self.inner.lock().unwrap().enabled_for.is_some()
+    }
+
+    pub(crate) fn core(&self) -> Result<Arc<Core>> {
+        let inner = self.inner.lock().unwrap();
+        inner.lifecycle.clone().filter(|_| inner.enabled_for.is_some()).ok_or(ColabError::Disabled)
+    }
+
+    fn core_for(&self, owner: &Account) -> Result<Arc<Core>> {
+        let inner = self.inner.lock().unwrap();
+        inner.lifecycle.clone().filter(|_| inner.enabled_for.as_ref() == Some(owner)).ok_or(ColabError::Disabled)
+    }
+
+    pub(crate) fn require_enabled(&self, cloud: &AuthClient, entitlement: &EntitlementService) -> Result<()> {
+        self.sync_cohort(cloud, entitlement);
         self.core()?;
         let owner = current(cloud).ok_or(ColabError::NoAccount)?;
         self.core_for(&owner)?;
         Ok(())
     }
 
-    fn release_core(&self) -> Result<&Arc<Core>> {
-        self.lifecycle.as_ref().ok_or(if self.inaccessible.is_some() || self.receipt_error {
-            ColabError::ReleaseUnconfirmed
-        } else {
-            ColabError::Disabled
-        })
+    fn release_core(&self) -> Result<Arc<Core>> {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(core) = &inner.lifecycle {
+            return Ok(core.clone());
+        }
+        if inner.receipt_error {
+            return Err(ColabError::ReleaseUnconfirmed);
+        }
+        if inner.inaccessible.is_none() {
+            return Err(ColabError::Disabled);
+        }
+        // An explicit recovery or release can restore a saved owner without admitting new jobs.
+        let config = (inner.oauth_config)().ok_or(ColabError::ReleaseUnconfirmed)?;
+        inner.initialize_core(config).map_err(|_| ColabError::ReleaseUnconfirmed)
     }
 
     fn status(&self, owner: Option<&Account>) -> ColabStatus {
-        if let Some(core) = &self.lifecycle {
+        let inner = self.inner.lock().unwrap();
+        if let Some(core) = &inner.lifecycle {
             let mut status = core.status(owner);
-            status.enabled = self.enabled_for.as_ref().is_some_and(|enabled| Some(enabled) == owner);
+            status.enabled = inner.enabled_for.as_ref().is_some_and(|enabled| Some(enabled) == owner);
             return status;
         }
         let mut status = ColabStatus::new(false);
-        if let Some(receipt) = &self.inaccessible {
+        if let Some(receipt) = &inner.inaccessible {
             status.managed = true;
             status.phase = Phase::Failed;
             status.error = Some(if owner.is_some_and(|owner| owner.as_str() == receipt.owner) {
@@ -425,7 +491,7 @@ impl ColabState {
             } else {
                 ColabError::AccountChanged
             });
-        } else if self.receipt_error {
+        } else if inner.receipt_error {
             status.phase = Phase::Failed;
             status.error = Some(ColabError::OwnershipUnconfirmed);
         }
@@ -1702,24 +1768,19 @@ fn current(cloud: &AuthClient) -> Option<Account> {
 }
 
 pub(crate) fn start_watch(app: &tauri::AppHandle) {
-    let Some(state) = app.try_state::<ColabState>() else {
-        return;
-    };
-    let Ok(core) = state.core().cloned() else {
-        return;
-    };
-    let Some(cloud) = app
-        .try_state::<AuthClient>()
-        .map(|cloud| cloud.inner().clone())
-    else {
-        return;
-    };
+    let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        let state = app.state::<ColabState>();
+        let cloud = app.state::<AuthClient>();
+        let entitlement = app.state::<EntitlementService>();
         let mut tick = tokio::time::interval(Duration::from_secs(2));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
-            let _ = core.tick(current(&cloud).as_ref()).await;
+            state.sync_cohort(&cloud, &entitlement);
+            if let Some(core) = state.lifecycle() {
+                let _ = core.tick(current(&cloud).as_ref()).await;
+            }
         }
     });
 }
@@ -1733,7 +1794,9 @@ pub(crate) fn intercept_exit(
     let Some(state) = app.try_state::<ColabState>() else {
         return;
     };
-    let Ok(core) = state.release_core().cloned() else {
+    if !state.is_enabled() { return; }
+    state.sync_cohort(&app.state::<AuthClient>(), &app.state::<EntitlementService>());
+    let Ok(core) = state.core() else {
         return;
     };
     {
@@ -1741,9 +1804,6 @@ pub(crate) fn intercept_exit(
         if session.exit_complete || (session.tracked.is_none() && session.cancel.is_none()) {
             return;
         }
-        // In the closed state the user may release a receipt explicitly using its
-        // original account. Closing the app itself does not make a network request.
-        if state.enabled_for.is_none() { return; }
         api.prevent_exit();
         if session.exit_pending {
             return;
@@ -1780,7 +1840,9 @@ pub(crate) fn intercept_exit(
 pub async fn colab_status(
     state: State<'_, ColabState>,
     cloud: State<'_, AuthClient>,
+    entitlement: State<'_, EntitlementService>,
 ) -> Result<ColabStatus> {
+    state.sync_cohort(&cloud, &entitlement);
     let owner = current(&cloud);
     if let Some(owner) = owner.as_ref() {
         if let Ok(core) = state.core_for(owner) { core.status_capabilities(owner).await; }
@@ -1793,12 +1855,17 @@ pub async fn colab_start_authorization(
     app: tauri::AppHandle,
     state: State<'_, ColabState>,
     cloud: State<'_, AuthClient>,
+    entitlement: State<'_, EntitlementService>,
 ) -> Result<()> {
+    state.sync_cohort(&cloud, &entitlement);
     state.core()?;
     let owner = current(&cloud).ok_or(ColabError::NoAccount)?;
     let core = state.core_for(&owner)?;
     core.authorize(&app, &cloud, &owner).await?;
-    core.status_capabilities(&owner).await;
+    state.sync_cohort(&cloud, &entitlement);
+    if state.core_for(&owner).is_ok() {
+        core.status_capabilities(&owner).await;
+    }
     Ok(())
 }
 
@@ -1806,7 +1873,9 @@ pub async fn colab_start_authorization(
 pub async fn colab_cancel(
     state: State<'_, ColabState>,
     cloud: State<'_, AuthClient>,
+    entitlement: State<'_, EntitlementService>,
 ) -> Result<()> {
+    state.sync_cohort(&cloud, &entitlement);
     state.core()?;
     let owner = current(&cloud).ok_or(ColabError::NoAccount)?;
     let core = state.core_for(&owner)?;
@@ -1832,17 +1901,24 @@ pub async fn colab_cancel(
 pub async fn colab_create_runtime(
     state: State<'_, ColabState>,
     cloud: State<'_, AuthClient>,
+    entitlement: State<'_, EntitlementService>,
     selection: GpuSelection,
     mode: Option<Mode>,
 ) -> Result<ColabStatus> {
+    state.sync_cohort(&cloud, &entitlement);
     state.core()?;
     let owner = current(&cloud).ok_or(ColabError::NoAccount)?;
     let core = state.core_for(&owner)?;
     let mode = mode.unwrap_or_default();
     let sources = super::comfy_setup::colab_model_sources(mode)?;
-    let is_current = || current(&cloud).as_ref() == Some(&owner);
+    let is_current = || {
+        state.sync_cohort(&cloud, &entitlement);
+        current(&cloud).as_ref() == Some(&owner) && state.core_for(&owner).is_ok()
+    };
     core.create(&owner, selection, is_current).await?;
     if !is_current() {
+        let _lock = core.action.lock().await;
+        core.release_locked(&owner, false).await?;
         return Err(ColabError::AccountChanged);
     }
     if let Err(error) = core.start_environment(&owner, mode, sources).await {
@@ -1858,8 +1934,13 @@ pub async fn colab_create_runtime(
 pub async fn colab_release_runtime(
     state: State<'_, ColabState>,
     cloud: State<'_, AuthClient>,
+    entitlement: State<'_, EntitlementService>,
 ) -> Result<ColabStatus> {
+    state.sync_cohort(&cloud, &entitlement);
     let owner = current(&cloud).ok_or(ColabError::NoAccount)?;
+    if state.status(Some(&owner)).error == Some(ColabError::AccountChanged) {
+        return Err(ColabError::AccountChanged);
+    }
     let core = state.release_core()?;
     if state.core_for(&owner).is_err() && !core.status(Some(&owner)).managed {
         return Ok(state.status(Some(&owner)));
@@ -1872,7 +1953,9 @@ pub async fn colab_release_runtime(
 pub async fn colab_unlink(
     state: State<'_, ColabState>,
     cloud: State<'_, AuthClient>,
+    entitlement: State<'_, EntitlementService>,
 ) -> Result<ColabStatus> {
+    state.sync_cohort(&cloud, &entitlement);
     state.core()?;
     let owner = current(&cloud).ok_or(ColabError::NoAccount)?;
     let core = state.core_for(&owner)?;
@@ -1884,10 +1967,12 @@ pub async fn colab_unlink(
 pub async fn colab_set_idle_minutes(
     state: State<'_, ColabState>,
     cloud: State<'_, AuthClient>,
+    entitlement: State<'_, EntitlementService>,
     minutes: u8,
 ) -> Result<()> {
-    let core = state.release_core()?;
-    core.set_idle(&current(&cloud).ok_or(ColabError::NoAccount)?, minutes)
+    state.sync_cohort(&cloud, &entitlement);
+    let owner = current(&cloud).ok_or(ColabError::NoAccount)?;
+    state.core_for(&owner)?.set_idle(&owner, minutes)
 }
 
 pub(crate) async fn prepare_for_restart(app: &tauri::AppHandle) {
@@ -1897,7 +1982,7 @@ pub(crate) async fn prepare_for_restart(app: &tauri::AppHandle) {
 }
 
 async fn prepare_restart(app: &tauri::AppHandle) -> Result<()> {
-    if let Some(core) = app.try_state::<ColabState>().and_then(|state| state.core().ok().cloned()) {
+    if let Some(core) = app.try_state::<ColabState>().and_then(|state| state.core().ok()) {
         core.prepare_restart(Duration::from_secs(15)).await?;
     }
     Ok(())
@@ -2098,6 +2183,59 @@ mod tests {
         (Arc::new(core), api, old, new)
     }
 
+    fn fixture_oauth_config() -> Option<OAuthConfig> {
+        Some(("fixture.apps.googleusercontent.com".into(), "fixture-secret".into(), None))
+    }
+
+    #[test]
+    fn colab_cohort_stays_closed_until_online_admission_and_config() {
+        use crate::cloud::{config::CloudConfig, CloudClient};
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("entitlement.json");
+        let cloud = CloudClient::new(CloudConfig::default()).unwrap();
+        let auth = AuthClient::with_test_session(cloud.clone());
+        let owner = account();
+        auth.set_test_user(owner.as_str());
+        let now = Utc::now();
+        let mut cache = EntitlementService::new(cloud.clone(), cache_path.clone()).current(now);
+        cache.user_id = owner.as_str().to_owned();
+        cache.is_test_account = true;
+        cache.refresh_after = now + chrono::Duration::hours(1);
+        fs::write(&cache_path, serde_json::to_vec(&cache).unwrap()).unwrap();
+        let entitlement = EntitlementService::new(cloud, cache_path);
+        assert!(entitlement.current(now).is_test_account);
+
+        let state = ColabState::default();
+        let shared = state.clone();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.receipt_path = Some(dir.path().join("colab-runtime-owner.json"));
+            inner.oauth_config = fixture_oauth_config;
+        }
+        state.reconcile_cohort(None, false);
+        state.reconcile_cohort(Some(&owner), false);
+        assert!(!shared.status(Some(&owner)).enabled);
+        assert!(shared.lifecycle().is_none());
+        state.sync_cohort(&auth, &entitlement);
+        assert!(!shared.status(Some(&owner)).enabled);
+        assert!(shared.lifecycle().is_none());
+
+        state.inner.lock().unwrap().oauth_config = || None;
+        state.reconcile_cohort(Some(&owner), true);
+        assert!(!shared.status(Some(&owner)).enabled);
+        assert!(shared.lifecycle().is_none());
+
+        state.inner.lock().unwrap().oauth_config = fixture_oauth_config;
+        state.reconcile_cohort(Some(&owner), true);
+        assert!(shared.status(Some(&owner)).enabled);
+        let core = shared.core_for(&owner).unwrap();
+        state.reconcile_cohort(Some(&owner), false);
+        assert!(!shared.status(Some(&owner)).enabled);
+        assert!(Arc::ptr_eq(&core, &shared.release_core().unwrap()));
+        state.reconcile_cohort(Some(&owner), true);
+        assert!(Arc::ptr_eq(&core, &shared.core_for(&owner).unwrap()));
+    }
+
     #[tokio::test]
     async fn colab_owner_receipt_survives_restart_and_closed_state_releases_only_original() {
         let dir = tempfile::tempdir().unwrap();
@@ -2117,12 +2255,25 @@ mod tests {
         assert!(owned);
         restored.restore_receipt(receipt, owned).unwrap();
         restored.receipt = Some(store);
-        let state = ColabState { lifecycle: Some(Arc::new(restored)), ..ColabState::default() };
+        let state = ColabState::default();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.lifecycle = Some(Arc::new(restored));
+            inner.oauth_config = fixture_oauth_config;
+        }
         let calls = api.calls.lock().unwrap().len();
+        state.reconcile_cohort(Some(&owner), true);
+        assert!(state.status(Some(&owner)).enabled);
+        let original = state.core_for(&owner).unwrap();
+        state.clone().reconcile_cohort(Some(&other), false);
+        assert!(!state.status(Some(&other)).enabled);
+        assert!(state.status(Some(&other)).managed);
+        assert_eq!(state.new_task(other.as_str()).err(), Some(ColabError::Disabled));
         assert!(!state.status(Some(&owner)).enabled);
         assert!(state.status(Some(&owner)).managed);
         assert_eq!(state.new_task(owner.as_str()).err(), Some(ColabError::Disabled));
         let cleanup = state.release_core().unwrap();
+        assert!(Arc::ptr_eq(&original, &cleanup));
         assert_eq!(cleanup.release_for_current(&other, false, || true).await.err(), Some(ColabError::AccountChanged));
         assert_eq!(api.calls.lock().unwrap().len(), calls);
         cleanup.release_for_current(&owner, false, || true).await.unwrap();
