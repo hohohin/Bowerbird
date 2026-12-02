@@ -32,8 +32,10 @@ export function getVideoAnalysisCapabilities() {
   return invoke<{ available: boolean; billingMode?: "actual_token_1_6x" | null }>("video_analysis_capabilities");
 }
 
-export function quoteVideoAnalysis(assetId: string) {
-  return invoke<VideoAnalysisQuote>("video_analysis_quote", { assetId });
+export function quoteVideoAnalysis(assetId: string, options?: { reuseCachedCapabilities?: boolean }) {
+  return invoke<VideoAnalysisQuote>("video_analysis_quote", options?.reuseCachedCapabilities === true
+    ? { assetId, reuseCachedCapabilities: true }
+    : { assetId });
 }
 
 export function getVideoAnalysisProgress(assetId: string) {

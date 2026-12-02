@@ -17,6 +17,7 @@ use std::{
     collections::{hash_map::Entry, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -27,6 +28,11 @@ const SEGMENT_MS: u64 = 7_200_000;
 const MAX_DESCRIPTION_CHARS: usize = 80_000;
 type ActiveKey = (PathBuf, String);
 static ACTIVE: LazyLock<Mutex<HashMap<ActiveKey, bool>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+const CAPABILITIES_TTL: Duration = Duration::from_secs(60);
+type CapabilitiesKey = (String, String);
+type CapabilitiesCache = HashMap<CapabilitiesKey, (Instant, transport::Capabilities)>;
+static CAPABILITIES_CACHE: LazyLock<Mutex<CapabilitiesCache>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 struct Activity(ActiveKey);
@@ -215,19 +221,46 @@ fn ensure_current(db: &Database, asset_id: &str, path: &Path, record: &Record) -
     Ok(())
 }
 
-async fn local_info(db: Arc<Database>, asset_id: String) -> AppResult<(PathBuf, String, u64)> {
-    let (path, version) = tokio::task::spawn_blocking(move || {
+async fn local_source(db: Arc<Database>, asset_id: String) -> AppResult<(PathBuf, String)> {
+    tokio::task::spawn_blocking(move || {
         let path = source(&db, &asset_id, SourceUsage::VideoAnalysis)?;
         let version = source_version(&path)?;
         Ok::<_, AppError>((path, version))
     })
     .await
-    .map_err(|_| invalid("无法读取视频原件"))??;
-    let duration_ms = transport::quote_duration(&path).await?;
-    if source_version(&path)? != version {
-        return Err(invalid("读取期间视频已变化，请重新获取报价"));
+    .map_err(|_| invalid("无法读取视频原件"))?
+}
+
+fn cached_capabilities(key: &CapabilitiesKey, reuse: bool) -> Option<transport::Capabilities> {
+    if !reuse {
+        return None;
     }
-    Ok((path, version, duration_ms))
+    CAPABILITIES_CACHE
+        .lock()
+        .unwrap()
+        .get(key)
+        .filter(|(fetched, caps)| fetched.elapsed() < CAPABILITIES_TTL && caps.available)
+        .map(|(_, caps)| caps.clone())
+}
+
+fn cache_capabilities(key: CapabilitiesKey, caps: &transport::Capabilities) {
+    let mut cache = CAPABILITIES_CACHE.lock().unwrap();
+    cache.retain(|_, (fetched, _)| fetched.elapsed() < CAPABILITIES_TTL);
+    if caps.available {
+        cache.insert(key, (Instant::now(), caps.clone()));
+    } else {
+        cache.remove(&key);
+    }
+}
+
+async fn quote_capabilities(service: &Service<'_>, reuse: bool) -> AppResult<transport::Capabilities> {
+    let key = (service.endpoint()?, service.owner.to_owned());
+    if let Some(caps) = cached_capabilities(&key, reuse) {
+        return Ok(caps);
+    }
+    let caps = service.capabilities().await?;
+    cache_capabilities(key, &caps);
+    Ok(caps)
 }
 
 #[tauri::command]
@@ -238,13 +271,14 @@ pub async fn video_analysis_capabilities(
     let Some(owner) = auth.snapshot().user_id else {
         return Ok(transport::Capabilities::closed());
     };
-    Service {
+    let service = Service {
         cloud: &cloud,
         auth: &auth,
         owner: &owner,
-    }
-    .capabilities()
-    .await.inspect_err(|error| tracing::warn!(%error, "video analysis capability lookup failed"))
+    };
+    quote_capabilities(&service, false)
+        .await
+        .inspect_err(|error| tracing::warn!(%error, "video analysis capability lookup failed"))
 }
 
 #[tauri::command]
@@ -253,36 +287,55 @@ pub async fn video_analysis_quote(
     cloud: State<'_, CloudClient>,
     auth: State<'_, AuthClient>,
     asset_id: String,
+    reuse_cached_capabilities: Option<bool>,
 ) -> AppResult<Quote> {
-    analysis_quote(&db, &cloud, &auth, &asset_id).await
-        .inspect_err(|error| tracing::warn!(%asset_id, %error, "video analysis quote failed"))
+    analysis_quote(
+        &db,
+        &cloud,
+        &auth,
+        &asset_id,
+        reuse_cached_capabilities.unwrap_or(false),
+    )
+    .await
+    .inspect_err(|error| tracing::warn!(%asset_id, %error, "video analysis quote failed"))
 }
 
-async fn analysis_quote(db: &Arc<Database>, cloud: &CloudClient, auth: &AuthClient, asset_id: &str) -> AppResult<Quote> {
-    let (_, version, duration_ms) = local_info(db.clone(), asset_id.to_owned()).await?;
+async fn analysis_quote(
+    db: &Arc<Database>,
+    cloud: &CloudClient,
+    auth: &AuthClient,
+    asset_id: &str,
+    reuse_cached_capabilities: bool,
+) -> AppResult<Quote> {
+    let (path, version) = local_source(db.clone(), asset_id.to_owned()).await?;
     let owner = auth.snapshot().user_id;
     let existing = load(db, asset_id)?.filter(|record| record.version == version);
     if existing.as_ref().is_some_and(|record| record.terminal) {
         return Err(invalid("原画面分析任务已结束，请先核对云端任务和账本"));
     }
-    let pending = existing.filter(Record::unfinished_admission);
-    if pending
-        .as_ref()
-        .is_some_and(|record| Some(record.owner.as_str()) != owner.as_deref())
-    {
+    let pending = existing.as_ref().filter(|record| record.unfinished_admission());
+    if pending.is_some_and(|record| Some(record.owner.as_str()) != owner.as_deref()) {
         return Err(invalid("此视频有待恢复的分析，请登录原账号"));
     }
     let complete = current_description(db, asset_id)?.is_some();
-    let (credits, pricing_version, billing_mode) = match (pending.as_ref(), owner) {
+    let duration_ms = if let Some(record) = &existing {
+        record.duration_ms
+    } else {
+        let duration_ms = transport::quote_duration(&path).await?;
+        if source_version(&path)? != version {
+            return Err(invalid("读取期间视频已变化，请重新获取报价"));
+        }
+        duration_ms
+    };
+    let (credits, pricing_version, billing_mode) = match (pending, owner) {
         (Some(record), _) => (Some(record.credits), Some(record.pricing_version), record.billing_mode.clone()),
         (None, Some(owner)) if !complete => {
-            let caps = Service {
+            let service = Service {
                 cloud,
                 auth,
                 owner: &owner,
-            }
-            .capabilities()
-            .await?;
+            };
+            let caps = quote_capabilities(&service, reuse_cached_capabilities).await?;
             (
                 caps.credits_per_hour
                     .and_then(|rate| price(duration_ms, rate)),
@@ -727,6 +780,86 @@ fn merge_descriptions(parts: &[String], duration_ms: u64) -> AppResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloud::config::CloudConfig;
+
+    #[tokio::test]
+    async fn video_analysis_capabilities_cache_respects_endpoint_owner_ttl_and_opt_in() {
+        let cloud = CloudClient::new(CloudConfig {
+            supabase_url: Some("https://video-analysis.example.test".into()),
+            supabase_publishable_key: Some("fixture".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let auth = AuthClient::new(cloud.clone());
+        let service = Service { cloud: &cloud, auth: &auth, owner: "cache-owner" };
+        let key = (service.endpoint().unwrap(), service.owner.to_owned());
+        let mut caps = transport::Capabilities::closed();
+        caps.available = true;
+        caps.credits_per_hour = Some(3);
+        caps.pricing_version = Some(2);
+        cache_capabilities(key.clone(), &caps);
+
+        // The fixture has no login, so only a cache hit can succeed.
+        assert_eq!(quote_capabilities(&service, true).await.unwrap().credits_per_hour, Some(3));
+        assert!(quote_capabilities(&service, false).await.is_err());
+        assert!(cached_capabilities(&(key.0.clone(), "other-owner".into()), true).is_none());
+        assert!(cached_capabilities(&("https://other.example.test".into(), key.1.clone()), true).is_none());
+
+        CAPABILITIES_CACHE.lock().unwrap().get_mut(&key).unwrap().0 = Instant::now() - CAPABILITIES_TTL;
+        assert!(quote_capabilities(&service, true).await.is_err());
+
+        cache_capabilities(key.clone(), &caps);
+        cache_capabilities(key.clone(), &transport::Capabilities::closed());
+        assert!(cached_capabilities(&key, true).is_none());
+    }
+
+    #[tokio::test]
+    async fn video_analysis_quote_reuses_saved_duration_for_current_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("video.mp4");
+        // ffprobe cannot read this fixture, but its saved analysis is valid for the current version.
+        std::fs::write(&path, b"original video fixture").unwrap();
+        let db = Arc::new(Database::open_in_memory().unwrap());
+        db.migrate().unwrap();
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO assets(id,name,ext,store_path,created_at) VALUES('video','fixture','mp4',?1,1)",
+            [path.to_str().unwrap()],
+        ).unwrap();
+        let (_, source_hash, stamp) = snapshot_source(&db, "video", SourceUsage::VideoAnalysis).unwrap();
+        let version = source_version(&path).unwrap();
+        let record = Record {
+            schema_version: 1,
+            plan_version: 1,
+            source_hash,
+            version: version.clone(),
+            stamp,
+            registration: registration(&db, "video").unwrap(),
+            owner: "saved-owner".into(),
+            duration_ms: SEGMENT_MS + 500,
+            credits: 7,
+            pricing_version: 2,
+            billing_mode: None,
+            actual_milli: None,
+            parent_key: "saved-job".into(),
+            status: Status::Completed,
+            current: true,
+            text: "已保存的画面描述".into(),
+            descriptions: vec!["第一段".into(), "第二段".into()],
+            pending: None,
+            error: None,
+            terminal: false,
+            price_changed: false,
+        };
+        save(&db, "video", &path, &record).unwrap();
+        let cloud = CloudClient::new(CloudConfig::default()).unwrap();
+        let auth = AuthClient::new(cloud.clone());
+        let quote = analysis_quote(&db, &cloud, &auth, "video", false).await.unwrap();
+        assert_eq!(quote.source_hash, version);
+        assert_eq!(quote.duration_ms, record.duration_ms);
+        assert_eq!(quote.segment_count, 2);
+        assert!(!quote.charge_required);
+        assert!(!quote.cloud_pending);
+    }
 
     #[test]
     fn video_analysis_split_and_quote_round_entire_timeline_once() {

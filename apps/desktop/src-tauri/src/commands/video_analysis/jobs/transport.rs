@@ -11,10 +11,10 @@ use uuid::Uuid;
 const MAX_BYTES: u64 = 32_000_000;
 const MEDIA_NAME: &str = "visual-input.mp4";
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Capabilities {
-    available: bool,
+    pub(super) available: bool,
     pub(super) credits_per_hour: Option<i64>,
     pub(super) pricing_version: Option<i64>,
     pub(super) billing_mode: Option<String>,
@@ -74,12 +74,15 @@ pub(crate) struct Service<'a> {
 }
 
 impl Service<'_> {
-    pub(crate) async fn request(&self, body: Value) -> AppResult<(StatusCode, Value)> {
-        let endpoint = self
-            .cloud
+    pub(super) fn endpoint(&self) -> AppResult<String> {
+        self.cloud
             .config()
             .endpoint("understand-proxy")
-            .ok_or_else(|| invalid("当前构建未配置 Bowerbird Cloud"))?;
+            .ok_or_else(|| invalid("当前构建未配置 Bowerbird Cloud"))
+    }
+
+    pub(crate) async fn request(&self, body: Value) -> AppResult<(StatusCode, Value)> {
+        let endpoint = self.endpoint()?;
         let response = self
             .auth
             .send_authorized_for_user(
