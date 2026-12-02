@@ -1,0 +1,15 @@
+[
+{"stage":"gpu_live_start","gpu":"A100"},
+{"stage":"gpu_handoff","ok":true,"cpu_released":true,"same_oauth_grant":true,"http_status":200},
+{"stage":"gpu_inventory_start","gpu":"A100","run_id":"29069491-f235-4629-8b53-19d22c966ef2","first_reading_seconds":75,"work_window_seconds":120,"release_readback_seconds":24},
+{"stage":"usage_checkpoint_wait","checkpoint":"before","expected_sessions":0,"checkpoint_opened_at":"2026-11-30T20:58:38.633775+00:00"},
+{"stage":"usage_checkpoint","checkpoint":"before","measurement_source":"google_colab_resources","balance_cu":"redacted","cu_per_hour":0,"active_sessions":0,"captured_at":"2026-11-30T20:58:51.231375+00:00"},
+{"stage":"gpu_specs","ok":true,"gpu":"A100","selected_shape":"standard","automatically_selected":true},
+{"stage":"gpu_runtime_limit","ok":true,"account_runtimes":0},
+{"stage":"create_operation","ok":false,"code":"GRPC_9","http_status":null},
+{"stage":"unconfirmed_runtime_readback","candidate_visible":false},
+{"stage":"cleanup","ok":false,"code":"CREATION_OR_OWNERSHIP_UNCONFIRMED"},
+{"stage":"gpu_inventory_final","ok":false,"gpu":"A100","released":false,"code":"GRPC_9"},
+{"stage":"create_operation","ok":false,"code":"GRPC_9","http_status":null},
+{"stage":"gpu_live_final","ok":false,"evidence_writable":true}
+]

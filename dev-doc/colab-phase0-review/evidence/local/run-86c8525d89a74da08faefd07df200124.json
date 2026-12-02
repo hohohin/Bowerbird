@@ -1,0 +1,44 @@
+{
+  "scope": "local-stock-comfyui-synthetic",
+  "workflow": [
+    "EmptyImage",
+    "SaveImage"
+  ],
+  "port": "redacted",
+  "comfyui_version": "0.45.0",
+  "cpu_only": true,
+  "websocket_upgrade": 101,
+  "prompt_post_attempts": 1,
+  "prompt_http_status": 200,
+  "prompt_id": "prompt-4",
+  "ws_events": [
+    "execution_start",
+    "execution_cached",
+    "progress_state",
+    "executing",
+    "progress_state",
+    "progress_state",
+    "executing",
+    "executed",
+    "progress_state",
+    "execution_success"
+  ],
+  "ws_finished_nodes": [
+    "1",
+    "2"
+  ],
+  "ws_legacy_progress_count": 0,
+  "history_http_status": 200,
+  "view_http_status": 200,
+  "png_file": "phase0-no-weights_00001_.png",
+  "png_bytes": 357,
+  "png_size": [
+    64,
+    32
+  ],
+  "png_sha256": "e216e76e18aa304d6bc085c37ff0e0d0707022721bcf971de43aac44b75d47c4",
+  "png_matches_disk": true,
+  "synthetic_pixels_verified": true,
+  "child_exit_code": 1,
+  "listener_closed": true
+}

@@ -1,0 +1,34 @@
+{
+  "scope": "local-stock-comfyui-synthetic",
+  "workflow": [
+    "EmptyImage",
+    "SaveImage"
+  ],
+  "port": "redacted",
+  "comfyui_version": "0.45.0",
+  "cpu_only": true,
+  "websocket_upgrade": 101,
+  "prompt_post_attempts": 1,
+  "prompt_http_status": 200,
+  "prompt_id": "prompt-3",
+  "ws_events": [
+    "execution_start",
+    "execution_cached",
+    "progress_state",
+    "executing",
+    "progress_state",
+    "progress_state",
+    "executing",
+    "executed",
+    "progress_state",
+    "execution_success"
+  ],
+  "ws_finished_nodes": [
+    "1",
+    "2"
+  ],
+  "ws_legacy_progress_count": 0,
+  "history_http_status": 200,
+  "child_exit_code": 1,
+  "listener_closed": true
+}

@@ -1,0 +1,6 @@
+[
+{"stage":"dependency","ok":true},
+{"stage":"oauth_callback_waiting"},
+{"stage":"live_interrupted","ok":false,"code":"OPERATOR_INTERRUPTED"},
+{"stage":"live_final","ok":false,"cpu_attempted":false,"cpu_cleanup":"not_started"}
+]

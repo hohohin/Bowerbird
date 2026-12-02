@@ -1,0 +1,25 @@
+{
+  "before": {
+    "source": "google_colab_resources",
+    "captured_at": "2026-11-30T20:53:13.379Z",
+    "balance_cu": "redacted",
+    "cu_per_hour": 0,
+    "active_sessions": 0
+  },
+  "active": {
+    "source": "google_colab_resources",
+    "captured_at": "2026-11-30T20:57:12.5607617Z",
+    "balance_cu": "redacted",
+    "cu_per_hour": 0.08,
+    "active_sessions": 1,
+    "consumed_since_before_cu": 0
+  },
+  "after": {
+    "source": "google_colab_resources",
+    "captured_at": "2026-11-30T20:58:37.3574720Z",
+    "balance_cu": "redacted",
+    "cu_per_hour": 0,
+    "active_sessions": 0,
+    "consumed_since_before_cu": 0
+  }
+}

@@ -1,0 +1,96 @@
+{
+  "schemaVersion": 1,
+  "evidence": [
+    {
+      "id": "P0/a100",
+      "kind": "gpu",
+      "file": "live-b8070f867337428a8d7fb85e10e8203c.ndjson",
+      "expect": "no_allocation_confirmed"
+    },
+    {
+      "id": "P0/a100-metering",
+      "kind": "metering",
+      "file": "usage-b8070f867337428a8d7fb85e10e8203c.json",
+      "expect": "idle_after_recorded"
+    },
+    {
+      "id": "P0/a100-history",
+      "kind": "history-read",
+      "file": "a100-history.ndjson",
+      "expect": "operation_history_not_attributable"
+    },
+    {
+      "id": "P0/a100-third",
+      "kind": "gpu-supplement",
+      "file": "live-3d70af5617034d7baca15e404728be58.ndjson",
+      "expect": "no_allocation_confirmed_no_runtimes"
+    },
+    {
+      "id": "P0/a100-third-metering",
+      "kind": "metering",
+      "file": "usage-3d70af5617034d7baca15e404728be58.json",
+      "expect": "idle_after_recorded"
+    },
+    {
+      "id": "P0/l4",
+      "kind": "gpu",
+      "file": "live-ac39939fa35d4f2c8c7fd79eb9d4c5ab.ndjson",
+      "expect": "hardware_verified_and_released"
+    },
+    {
+      "id": "P0/l4-metering",
+      "kind": "metering",
+      "file": "usage-ac39939fa35d4f2c8c7fd79eb9d4c5ab.json",
+      "expect": "idle_after_recorded"
+    },
+    {
+      "id": "P1/free",
+      "kind": "external-free",
+      "file": "external-31b8568228b349a08c62955a263963e3.ndjson",
+      "expect": "free_read_matrix_verified"
+    },
+    {
+      "id": "P1/paid-control",
+      "kind": "external-paid-control",
+      "file": "external-06255f9e480645c59d0b3008d5cbd10b.ndjson",
+      "expect": "paid_account_control"
+    },
+    {
+      "id": "P2/cpu",
+      "kind": "long",
+      "file": "live-e3b52fd42e974a3a91434a94c3b0fcda.ndjson",
+      "expect": "dual_expiry_in_flight_verified_and_released"
+    },
+    {
+      "id": "P2/cpu-metering",
+      "kind": "metering",
+      "file": "usage-e3b52fd42e974a3a91434a94c3b0fcda.json",
+      "expect": "four_checkpoints_with_idle_after"
+    },
+    {
+      "id": "P2/l4",
+      "kind": "gpu",
+      "file": "live-96b585275455429eba018e09adcd35b5.ndjson",
+      "expect": "no_allocation_confirmed"
+    },
+    {
+      "id": "P2/l4-metering",
+      "kind": "metering",
+      "file": "usage-96b585275455429eba018e09adcd35b5.json",
+      "expect": "idle_after_recorded"
+    },
+    {
+      "id": "P2/l4-recovery",
+      "kind": "gpu-supplement",
+      "file": "live-5f1884ae724a4d37b657e57af0ffd243.ndjson",
+      "expect": "no_allocation_confirmed_no_runtimes"
+    },
+    {
+      "id": "P2/l4-recovery-metering",
+      "kind": "metering",
+      "file": "usage-5f1884ae724a4d37b657e57af0ffd243.json",
+      "expect": "idle_after_recorded"
+    }
+  ],
+  "pending": []
+}

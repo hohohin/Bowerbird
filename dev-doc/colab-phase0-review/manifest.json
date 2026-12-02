@@ -1,0 +1,2283 @@
+{
+  "schemaVersion": 1,
+  "sourceCount": 160,
+  "sourceDirectoryCount": 21,
+  "uniqueSourceExports": 130,
+  "counts": {
+    "live-receipt": 17,
+    "metering": 11,
+    "ui-receipt": 2,
+    "local-receipt": 3,
+    "diagnostic-receipt": 2,
+    "external-receipt": 2,
+    "round-source": 12,
+    "stable": 26,
+    "candidate": 14,
+    "qa-source": 8,
+    "local-source": 2,
+    "history": 61
+  },
+  "entries": [
+    {
+      "origin": "main",
+      "scope": "live-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/live-08d2c099ca0446d080d2e388bdcf1636.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/live/live-08d2c099ca0446d080d2e388bdcf1636.ndjson.json",
+      "sourceBytes": 2463,
+      "sourceSha256": "aa7c7df7e604503ddb77c93b07d7510789f806c2611d9a2282aa473ddd8b1e76",
+      "publishedSha256": "67360f416a75407bb8c1b5eecc94e55a5d7e14dfc86ecac08cdb3784455006df",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "A return 404; B WebSocket upgrade capability; runtime released"
+    },
+    {
+      "origin": "main",
+      "scope": "live-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/live-29069491f23546298b5319d22c966ef2.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/live/live-29069491f23546298b5319d22c966ef2.ndjson.json",
+      "sourceBytes": 1352,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "20f6f02d81455ffc96bf6c358948cbaa6e7f0d4f0c1295d46b81795a287e7ae5",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 1
+      },
+      "readerRedactedLines": 0,
+      "finding": "A100 LRO GRPC_9; candidate not visible; precise release unconfirmed in that run"
+    },
+    {
+      "origin": "main",
+      "scope": "live-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/live-3cd3a7d544ab46429e3f95f6ff5152e3.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/live/live-3cd3a7d544ab46429e3f95f6ff5152e3.ndjson.json",
+      "sourceBytes": 2011,
+      "sourceSha256": "0979e94e8d5ca6d73277c7eec212aa19ccb96e4756f96821ad9759b617338964",
+      "publishedSha256": "1f726f86c7df7ac34afc59a9aa6309a0f47b829ac6436a032f30450785b68b64",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "Public REST, Jupyter file and kernel work; A proxy 404; runtime released"
+    },
+    {
+      "origin": "main",
+      "scope": "live-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/live-476b29afb3c543209f6eddb91140d1c0.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/live/live-476b29afb3c543209f6eddb91140d1c0.ndjson.json",
+      "sourceBytes": 2721,
+      "sourceSha256": "bb4f56e58621545318ec9a09693c9b59f855a2a6f31bb7ecb93712332019f231",
+      "publishedSha256": "38f6d47dfe7dcf04feaa3e6749a614acca8bf0f92448e10ef1cee59f67a29897",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "B data-plane subchecks pass; aggregate runner error; runtime released"
+    },
+    {
+      "origin": "main",
+      "scope": "live-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/live-68786af8990a4cad95186bd2eb26aada.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/live/live-68786af8990a4cad95186bd2eb26aada.ndjson.json",
+      "sourceBytes": 2746,
+      "sourceSha256": "237f6cdc4b3039151ceeccfaf5ea3381ad3358b53e3d4fdd3cab522aa0c63c3c",
+      "publishedSha256": "520cf1fb4f066a80726dff7644634cc2f0a69f883bc9c942019d8e18dd27e7af",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "B synthetic HTTP and WebSocket forward verified; runtime released"
+    },
+    {
+      "origin": "main",
+      "scope": "live-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/live-69541bec5d234a3cabd18b07b710b8e9.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/live/live-69541bec5d234a3cabd18b07b710b8e9.ndjson.json",
+      "sourceBytes": 36,
+      "sourceSha256": "6224fb5182b7a61422adca49c60866266340d63ba82ca7118ff90129ea142680",
+      "publishedSha256": "cd7b9e986d8aeb1e01349bcb013330001c7f275ee94a828ec72e649fd25bbeba",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "Dependency stage only; no later result recorded"
+    },
+    {
+      "origin": "main",
+      "scope": "live-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/live-716b009d4b294ce6b9e1910b9a5fa03e.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/live/live-716b009d4b294ce6b9e1910b9a5fa03e.ndjson.json",
+      "sourceBytes": 238,
+      "sourceSha256": "bc847b958b94a03f0e8328780702fdfd7c5bea4edb118da45faf0c766abfb157",
+      "publishedSha256": "2ab699d34cbe0a08317fda27c81feedb5426a8829fbcdcc55f7ee56e99c78cbb",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "Operator interrupted OAuth; no CPU attempt"
+    },
+    {
+      "origin": "main",
+      "scope": "live-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/live-83cd3949f0c84ed4974cf1c3870337aa.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/live/live-83cd3949f0c84ed4974cf1c3870337aa.ndjson.json",
+      "sourceBytes": 253,
+      "sourceSha256": "4023080d6548e1d978bb99f256d55aa7f6a64966511c3ccc30b274e44b0bcc80",
+      "publishedSha256": "ea818673d3a4f4ddac544d1f542bd7e0e59d8793ca733ab54a2b5bcd33d3e2e2",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "OAuth callback timeout; no CPU attempt"
+    },
+    {
+      "origin": "main",
+      "scope": "live-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/live-8637620ea5a04a41876f5945458c6371.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/live/live-8637620ea5a04a41876f5945458c6371.ndjson.json",
+      "sourceBytes": 5885,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "4878f62dc60826078124f290c16d9362cb5d6b3428bcb64999404bb92093dfe5",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 3,
+        "evidence_added_cu_delta": 2
+      },
+      "readerRedactedLines": 0,
+      "finding": "First long run; transport/control failed; separate UI release evidence"
+    },
+    {
+      "origin": "main",
+      "scope": "live-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/live-98625b6d949241a8b9f5267e98cd8558.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/live/live-98625b6d949241a8b9f5267e98cd8558.ndjson.json",
+      "sourceBytes": 5257,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "8f9ef54b68bb4b44e1ed471a83e335c330ca37b61d8c5e2100fa1399b5f9cf35",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 3,
+        "evidence_added_cu_delta": 2,
+        "evidence_prompt_alias": 3
+      },
+      "readerRedactedLines": 0,
+      "finding": "Real cloud ComfyUI no-weight PNG protocol and CPU release verified"
+    },
+    {
+      "origin": "main",
+      "scope": "live-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/live-e806a097d2cb4585930eb7485e6055d5.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/live/live-e806a097d2cb4585930eb7485e6055d5.ndjson.json",
+      "sourceBytes": 6993,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "553975e89f21eb892b3e63df7a21630fde2d12cc88b4fe3abe1f6359e9127095",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 4,
+        "evidence_added_cu_delta": 3,
+        "evidence_prompt_alias": 3
+      },
+      "readerRedactedLines": 0,
+      "finding": "OAuth and proxy reattachment verified; original synthetic job did not finish; runtime released"
+    },
+    {
+      "origin": "main",
+      "scope": "metering",
+      "sourcePath": ".tmp/colab-phase0-qa/usage-29069491f23546298b5319d22c966ef2.json",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/metering/usage-29069491f23546298b5319d22c966ef2.json",
+      "sourceBytes": 378,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "e49de348531950e988c4db4a95f64a291253d020a3aedd64f6867ab3846a1b26",
+      "encoding": "json",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 2,
+        "evidence_added_cu_delta": 1
+      },
+      "readerRedactedLines": 0,
+      "finding": "Official A100 before and after idle readings"
+    },
+    {
+      "origin": "main",
+      "scope": "metering",
+      "sourcePath": ".tmp/colab-phase0-qa/usage-5a2f20cfe45f43d5b0505f607028ffb9.json",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/metering/usage-5a2f20cfe45f43d5b0505f607028ffb9.json",
+      "sourceBytes": 189,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "0b7a3bbd27feb7646ea2abf3d9da116345fea213272eddbc79943705224b8d2e",
+      "encoding": "json",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 1
+      },
+      "readerRedactedLines": 0,
+      "finding": "Before reading only; no success or charge inferred"
+    },
+    {
+      "origin": "main",
+      "scope": "metering",
+      "sourcePath": ".tmp/colab-phase0-qa/usage-8637620ea5a04a41876f5945458c6371.json",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/metering/usage-8637620ea5a04a41876f5945458c6371.json",
+      "sourceBytes": 575,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "015700728cf3dca5d17f9f51b28e34a69d4bb86d397aa0424b896d722aa087a1",
+      "encoding": "json",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 3,
+        "evidence_added_cu_delta": 2
+      },
+      "readerRedactedLines": 0,
+      "finding": "Before, active and mid; after is a separate UI release receipt"
+    },
+    {
+      "origin": "main",
+      "scope": "metering",
+      "sourcePath": ".tmp/colab-phase0-qa/usage-98625b6d949241a8b9f5267e98cd8558.json",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/metering/usage-98625b6d949241a8b9f5267e98cd8558.json",
+      "sourceBytes": 571,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "3c7c3402e0fd8b7c85f3ce6bbccb8e00b7decb1da470d98b642400c8439dbde3",
+      "encoding": "json",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 3,
+        "evidence_added_cu_delta": 2
+      },
+      "readerRedactedLines": 0,
+      "finding": "Official before, active and after readings for cloud ComfyUI"
+    },
+    {
+      "origin": "main",
+      "scope": "metering",
+      "sourcePath": ".tmp/colab-phase0-qa/usage-e806a097d2cb4585930eb7485e6055d5.json",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/metering/usage-e806a097d2cb4585930eb7485e6055d5.json",
+      "sourceBytes": 765,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "603fcbe29940e91f08ea2ecc2551f027e002dccf23e5c49e0ed1866b72699a08",
+      "encoding": "json",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 4,
+        "evidence_added_cu_delta": 3
+      },
+      "readerRedactedLines": 0,
+      "finding": "Official four readings for the second long CPU probe"
+    },
+    {
+      "origin": "main",
+      "scope": "ui-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/ui-gpu-inventory-2026-11-30.json",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/ui/ui-gpu-inventory-2026-11-30.json",
+      "sourceBytes": 2674,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "ad05cb095f845c4971589d7601e5eca38b766512634c3aa779968a5aa8056337",
+      "encoding": "json",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 4
+      },
+      "readerRedactedLines": 0,
+      "finding": "Browser evidence: A100 unavailable, L4 fell back to T4, G4 unobserved; no public API proof"
+    },
+    {
+      "origin": "main",
+      "scope": "ui-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/ui-release-8637620ea5a04a41876f5945458c6371.json",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/ui/ui-release-8637620ea5a04a41876f5945458c6371.json",
+      "sourceBytes": 362,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "eaecd210187c4c64ffa0e5ae09cce5e813843a6c065dd6325fbb0d16c71f977e",
+      "encoding": "json",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 2
+      },
+      "readerRedactedLines": 0,
+      "finding": "Official UI confirms zero sessions; separate from API 401"
+    },
+    {
+      "origin": "main",
+      "scope": "local-receipt",
+      "sourcePath": ".tmp/colab-phase0-comfy-native/run-0c6dfd79b8eb40aea89cad1941982f92/receipt.json",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/local/run-0c6dfd79b8eb40aea89cad1941982f92.json",
+      "sourceBytes": 737,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "98d349f005a8f88616c67cfc0f30593b307d1aba2cda4b95eb4d5aaea388fb40",
+      "encoding": "json",
+      "privacyReplacements": {
+        "evidence_local_port": 1,
+        "evidence_prompt_alias": 1
+      },
+      "readerRedactedLines": 0,
+      "finding": "Local real ComfyUI returned history; no validated view or PNG in this first attempt"
+    },
+    {
+      "origin": "main",
+      "scope": "local-receipt",
+      "sourcePath": ".tmp/colab-phase0-comfy-native/run-86c8525d89a74da08faefd07df200124/receipt.json",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/local/run-86c8525d89a74da08faefd07df200124.json",
+      "sourceBytes": 1025,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "0a9d3ceb5b98ebe6abd219803fa34ad6dada387e5c22d6d43378e770b4141b07",
+      "encoding": "json",
+      "privacyReplacements": {
+        "evidence_local_port": 1,
+        "evidence_prompt_alias": 1
+      },
+      "readerRedactedLines": 0,
+      "finding": "Local real ComfyUI view and PNG verified; listener closed"
+    },
+    {
+      "origin": "main",
+      "scope": "local-receipt",
+      "sourcePath": ".tmp/colab-phase0-cloud-comfy-authoring/local-5e682841fe3d4accacc7b94125399f53/receipt.json",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/local/local-5e682841fe3d4accacc7b94125399f53.json",
+      "sourceBytes": 1456,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "b9dd10ad718c99eda0838096cb6fde61fe9abee0f5a4355ba9b52537bbeaf3e2",
+      "encoding": "json",
+      "privacyReplacements": {
+        "evidence_prompt_alias": 3
+      },
+      "readerRedactedLines": 0,
+      "finding": "Local real ComfyUI port check, 131-byte upload readback and 357-byte output; process and listener closed"
+    },
+    {
+      "origin": "main",
+      "scope": "live-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/live-b8070f867337428a8d7fb85e10e8203c.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/acceptance/P0/live-b8070f867337428a8d7fb85e10e8203c.ndjson.json",
+      "sourceBytes": 1915,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "81c061683a76902b12a57650b54d73283b889c535f1c264d24898cde7a4778ca",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 2,
+        "evidence_added_cu_delta": 1
+      },
+      "readerRedactedLines": 0,
+      "finding": "明确未取得分配。两次原 ID GET 404，官方 after 空闲且用量记录通过。",
+      "acceptanceSlot": "P0/a100",
+      "evidenceOutcome": "no_allocation_confirmed"
+    },
+    {
+      "origin": "main",
+      "scope": "metering",
+      "sourcePath": ".tmp/colab-phase0-qa/usage-b8070f867337428a8d7fb85e10e8203c.json",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/acceptance/P0/usage-b8070f867337428a8d7fb85e10e8203c.json",
+      "sourceBytes": 374,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "7c5d8222829c5a3d3e9e5a5dc4f85f4d2630b0c1b37be6fc0aa34403ba0715d4",
+      "encoding": "json",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 2,
+        "evidence_added_cu_delta": 1
+      },
+      "readerRedactedLines": 0,
+      "finding": "官方 before 与 after 读数齐全，after 为空闲，按差额记录。",
+      "acceptanceSlot": "P0/a100-metering",
+      "evidenceOutcome": "idle_after_recorded"
+    },
+    {
+      "origin": "main",
+      "scope": "diagnostic-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/a100-history.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/acceptance/P0/a100-history.ndjson.json",
+      "sourceBytes": 368,
+      "sourceSha256": "00e7c06bf3eab48ce29474035ecf2788af585915c8e7f9f0b47aed163898b996",
+      "publishedSha256": "cad249c3ffcab18256236303da83be53e6a505f445006d57ddacfe36932ff42b",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "认证与 Operations 列表均返回 HTTP 200，已翻至末页。两个目标样本都未匹配到可归属的操作，历史记录未提供原因。",
+      "acceptanceSlot": "P0/a100-history",
+      "evidenceOutcome": "operation_history_not_attributable"
+    },
+    {
+      "origin": "main",
+      "scope": "live-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/live-3d70af5617034d7baca15e404728be58.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/acceptance/P0/live-3d70af5617034d7baca15e404728be58.ndjson.json",
+      "sourceBytes": 2053,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "a8383703488f5fdeb0950ebe79f51370455329a2e266eb998eff763b80a2ee95",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 2,
+        "evidence_added_cu_delta": 1
+      },
+      "readerRedactedLines": 0,
+      "finding": "该次已归属创建 LRO 为 gRPC 9，ErrorInfo.reason 为 NO_RUNTIMES。两次原 ID GET 404 及官方空闲采样确认未分配。",
+      "acceptanceSlot": "P0/a100-third",
+      "evidenceOutcome": "no_allocation_confirmed_no_runtimes"
+    },
+    {
+      "origin": "main",
+      "scope": "metering",
+      "sourcePath": ".tmp/colab-phase0-qa/usage-3d70af5617034d7baca15e404728be58.json",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/acceptance/P0/usage-3d70af5617034d7baca15e404728be58.json",
+      "sourceBytes": 368,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "6d73a12c8a77a2ecb98e7de2c79337c8cec86ed58bcf98505c334204f3c88188",
+      "encoding": "json",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 2,
+        "evidence_added_cu_delta": 1
+      },
+      "readerRedactedLines": 0,
+      "finding": "官方 before 与 after 读数齐全，after 为空闲，按差额记录。",
+      "acceptanceSlot": "P0/a100-third-metering",
+      "evidenceOutcome": "idle_after_recorded"
+    },
+    {
+      "origin": "main",
+      "scope": "live-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/live-ac39939fa35d4f2c8c7fd79eb9d4c5ab.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/acceptance/P0/live-ac39939fa35d4f2c8c7fd79eb9d4c5ab.ndjson.json",
+      "sourceBytes": 2453,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "d94772beee2f03fc5a55082e4e7ba66dc2b3328def2cf981b916589003d7fed2",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 3,
+        "evidence_added_cu_delta": 2
+      },
+      "readerRedactedLines": 0,
+      "finding": "目标卡真实硬件盘点通过，官方 after 空闲且原 ID GET 404，确认回收。",
+      "acceptanceSlot": "P0/l4",
+      "evidenceOutcome": "hardware_verified_and_released"
+    },
+    {
+      "origin": "main",
+      "scope": "metering",
+      "sourcePath": ".tmp/colab-phase0-qa/usage-ac39939fa35d4f2c8c7fd79eb9d4c5ab.json",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/acceptance/P0/usage-ac39939fa35d4f2c8c7fd79eb9d4c5ab.json",
+      "sourceBytes": 563,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "31859acd7930bd14202263fdd15fc074fc8ac68f20fcd6483cb2a5aaed1f09d5",
+      "encoding": "json",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 3,
+        "evidence_added_cu_delta": 2
+      },
+      "readerRedactedLines": 0,
+      "finding": "官方 before 与 after 读数齐全，after 为空闲，按差额记录。",
+      "acceptanceSlot": "P0/l4-metering",
+      "evidenceOutcome": "idle_after_recorded"
+    },
+    {
+      "origin": "main",
+      "scope": "external-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/external-31b8568228b349a08c62955a263963e3.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/acceptance/P1/external-31b8568228b349a08c62955a263963e3.ndjson.json",
+      "sourceBytes": 751,
+      "sourceSha256": "5ecd1c7e8ebe7fc5c68a7ec732f1b5beb1d12fb3e89da504f4b3050dde2df68a",
+      "publishedSha256": "139451cf9608682e19d73436196d23b0109d0421c53c3f9d3b77e84ee0c1b7b0",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "普通 Free 账号有、无配额头各三项只读 API 均返回 200。两组 Subscription 都确认 Free。",
+      "acceptanceSlot": "P1/free",
+      "evidenceOutcome": "free_read_matrix_verified"
+    },
+    {
+      "origin": "main",
+      "scope": "external-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/external-06255f9e480645c59d0b3008d5cbd10b.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/acceptance/P1/external-06255f9e480645c59d0b3008d5cbd10b.ndjson.json",
+      "sourceBytes": 755,
+      "sourceSha256": "07b7b5e058a60dc394ee83c6d1d227edcb5f1896b128d6beb6144db2df63c575",
+      "publishedSha256": "96d40389e1f0259e7dc093be67231ef465ed8ce3d98d1c5c2f308097a11a599d",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "首次误选付费账号。六项只读 API 返回 200，Subscription 判定非 Free。仅用于对照。",
+      "acceptanceSlot": "P1/paid-control",
+      "evidenceOutcome": "paid_account_control"
+    },
+    {
+      "origin": "main",
+      "scope": "live-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/live-e3b52fd42e974a3a91434a94c3b0fcda.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/acceptance/P2/live-e3b52fd42e974a3a91434a94c3b0fcda.ndjson.json",
+      "sourceBytes": 7239,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "9a7417ca89a3a56efc8764475ed04e430d3dca8de684c16758ab2c3fd914ed80",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 4,
+        "evidence_added_cu_delta": 3,
+        "evidence_prompt_alias": 4
+      },
+      "readerRedactedLines": 0,
+      "finding": "独立验证了 OAuth 和代理凭据的实际到期。任务只提交一次，在代理到期两侧均完成实际运算，重连后取得同一任务并重算摘要。原 ID GET 404 确认回收。",
+      "acceptanceSlot": "P2/cpu",
+      "evidenceOutcome": "dual_expiry_in_flight_verified_and_released"
+    },
+    {
+      "origin": "main",
+      "scope": "metering",
+      "sourcePath": ".tmp/colab-phase0-qa/usage-e3b52fd42e974a3a91434a94c3b0fcda.json",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/acceptance/P2/usage-e3b52fd42e974a3a91434a94c3b0fcda.json",
+      "sourceBytes": 745,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "39d53fb00291b761e380b4161a7299ec832dc3f8c10a7e7b75ae3d5b3906727b",
+      "encoding": "json",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 4,
+        "evidence_added_cu_delta": 3
+      },
+      "readerRedactedLines": 0,
+      "finding": "官方 before、active、mid、after 四段计量齐全。活跃和中途各 1 个会话，清理后为 0 个会话及 0 CU/h。",
+      "acceptanceSlot": "P2/cpu-metering",
+      "evidenceOutcome": "four_checkpoints_with_idle_after"
+    },
+    {
+      "origin": "main",
+      "scope": "live-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/live-96b585275455429eba018e09adcd35b5.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/acceptance/P2/live-96b585275455429eba018e09adcd35b5.ndjson.json",
+      "sourceBytes": 2038,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "9e698f12a565e201c4978a804fb765f8c22f304291770dcba7f870d5e4814619",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 2,
+        "evidence_added_cu_delta": 1
+      },
+      "readerRedactedLines": 0,
+      "finding": "明确未取得分配。两次原 ID GET 404，官方 after 空闲且用量记录通过。",
+      "acceptanceSlot": "P2/l4",
+      "evidenceOutcome": "no_allocation_confirmed"
+    },
+    {
+      "origin": "main",
+      "scope": "metering",
+      "sourcePath": ".tmp/colab-phase0-qa/usage-96b585275455429eba018e09adcd35b5.json",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/acceptance/P2/usage-96b585275455429eba018e09adcd35b5.json",
+      "sourceBytes": 368,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "bf9bc87136bf0f812a12a588b1aacb92f05fcf01ac11c63e0fed3614ea9d8d20",
+      "encoding": "json",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 2,
+        "evidence_added_cu_delta": 1
+      },
+      "readerRedactedLines": 0,
+      "finding": "官方 before 与 after 读数齐全，after 为空闲，按差额记录。",
+      "acceptanceSlot": "P2/l4-metering",
+      "evidenceOutcome": "idle_after_recorded"
+    },
+    {
+      "origin": "main",
+      "scope": "live-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/live-5f1884ae724a4d37b657e57af0ffd243.ndjson",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/acceptance/P2/live-5f1884ae724a4d37b657e57af0ffd243.ndjson.json",
+      "sourceBytes": 2035,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "c98d6f3baa48ec288dfa066e8d1a2dbbd8a9d67a6b8b2302a40a382a50a47b3c",
+      "encoding": "ndjson-as-array",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 2,
+        "evidence_added_cu_delta": 1
+      },
+      "readerRedactedLines": 0,
+      "finding": "该次已归属创建 LRO 为 gRPC 9，ErrorInfo.reason 为 NO_RUNTIMES。两次原 ID GET 404 及官方空闲采样确认未分配。",
+      "acceptanceSlot": "P2/l4-recovery",
+      "evidenceOutcome": "no_allocation_confirmed_no_runtimes"
+    },
+    {
+      "origin": "main",
+      "scope": "metering",
+      "sourcePath": ".tmp/colab-phase0-qa/usage-5f1884ae724a4d37b657e57af0ffd243.json",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/acceptance/P2/usage-5f1884ae724a4d37b657e57af0ffd243.json",
+      "sourceBytes": 368,
+      "sourceSha256Omitted": true,
+      "publishedSha256": "5ae8c0e0362ebbca127d740f19f2d33d7e42861ae1a853d803216e16f1975469",
+      "encoding": "json",
+      "privacyReplacements": {
+        "evidence_absolute_cu": 2,
+        "evidence_added_cu_delta": 1
+      },
+      "readerRedactedLines": 0,
+      "finding": "官方 before 与 after 读数齐全，after 为空闲，按差额记录。",
+      "acceptanceSlot": "P2/l4-recovery-metering",
+      "evidenceOutcome": "idle_after_recorded"
+    },
+    {
+      "origin": "main",
+      "scope": "round-source",
+      "sourcePath": ".tmp/colab-phase0-p0-chain/check_p0_gpus.py",
+      "publicPath": "dev-doc/colab-phase0-review/acceptance-source/P0/scripts/check_p0_gpus.py",
+      "sourceBytes": 12992,
+      "sourceSha256": "5f3d62759c1aa4579d391d992327d6040bfc98ba52283647d6c9acd36a59b970",
+      "publishedSha256": "5f3d62759c1aa4579d391d992327d6040bfc98ba52283647d6c9acd36a59b970",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "Source used in this acceptance round for P0"
+    },
+    {
+      "origin": "main",
+      "scope": "round-source",
+      "sourcePath": ".tmp/colab-phase0-p0-chain/test_check_p0_gpus.py",
+      "publicPath": "dev-doc/colab-phase0-review/acceptance-source/P0/tests/test_check_p0_gpus.py",
+      "sourceBytes": 8049,
+      "sourceSha256": "53b32beb3627e1e24a2560334451974727fccb2810d456d0097cca2d1b7cb207",
+      "publishedSha256": "bc50428b308097a3f75cbc93b57b45c451d34c384e854a799a3331cfe5787227",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 1,
+      "finding": "Source used in this acceptance round for P0"
+    },
+    {
+      "origin": "main",
+      "scope": "round-source",
+      "sourcePath": ".tmp/colab-phase0-a100-diagnosis/test_read_a100_operations.py",
+      "publicPath": "dev-doc/colab-phase0-review/acceptance-source/P0/history/tests/test_read_a100_operations.py",
+      "sourceBytes": 4472,
+      "sourceSha256": "a33184e5cffa629e383641e6e04481c1b556b0aee2feac17b9c44ff160f81f02",
+      "publishedSha256": "a33184e5cffa629e383641e6e04481c1b556b0aee2feac17b9c44ff160f81f02",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "Source used in this acceptance round for P0/history"
+    },
+    {
+      "origin": "main",
+      "scope": "round-source",
+      "sourcePath": ".tmp/colab-phase0-external-inspect/inspect_external.py",
+      "publicPath": "dev-doc/colab-phase0-review/acceptance-source/P1/scripts/inspect_external.py",
+      "sourceBytes": 5910,
+      "sourceSha256": "c0da8412585c6b0299bad07925a5a51c9049c1b9ff77f8686d9c93b3a3984527",
+      "publishedSha256": "c0da8412585c6b0299bad07925a5a51c9049c1b9ff77f8686d9c93b3a3984527",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "Source used in this acceptance round for P1"
+    },
+    {
+      "origin": "main",
+      "scope": "round-source",
+      "sourcePath": ".tmp/colab-phase0-external-inspect/test_inspect_external.py",
+      "publicPath": "dev-doc/colab-phase0-review/acceptance-source/P1/tests/test_inspect_external.py",
+      "sourceBytes": 6743,
+      "sourceSha256": "1684cd5d307a9c090cc1ee6e2ace628e0ca58f603a98eefffc9ac255fbe24128",
+      "publishedSha256": "f2b2e8f46ed73602186f882e31e12eb88c304d78d21585668997b437fffda575",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 1,
+      "finding": "Source used in this acceptance round for P1"
+    },
+    {
+      "origin": "main",
+      "scope": "round-source",
+      "sourcePath": ".tmp/colab-round-acceptance-authoring/provenance/a100-history-executed/read_a100_operations.py",
+      "publicPath": "dev-doc/colab-phase0-review/acceptance-source/P0/history/executed/scripts/read_a100_operations.py",
+      "sourceBytes": 8858,
+      "sourceSha256": "c0a92542d0e693ac2427b0db846713339936b7e42a6bb25c4884d8c680e6cb9d",
+      "publishedSha256": "c0a92542d0e693ac2427b0db846713339936b7e42a6bb25c4884d8c680e6cb9d",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "历史查因实跑版",
+      "sourceVersion": {
+        "state": "executed",
+        "evidenceSlot": "P0/a100-history",
+        "originalRuntimePath": ".tmp/colab-phase0-a100-diagnosis/read_a100_operations.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "round-source",
+      "sourcePath": ".tmp/colab-phase0-a100-diagnosis/read_a100_operations.py",
+      "publicPath": "dev-doc/colab-phase0-review/acceptance-source/P0/history/revised/scripts/read_a100_operations.py",
+      "sourceBytes": 9307,
+      "sourceSha256": "964b96352f22b5b998c552c48ccb40d32b9fc22d90843ad36abbcf240f4d7bb4",
+      "publishedSha256": "964b96352f22b5b998c552c48ccb40d32b9fc22d90843ad36abbcf240f4d7bb4",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "实际用于第三次 A100 和 L4 补测的原因筛选依赖",
+      "sourceVersion": {
+        "state": "executed_dependency",
+        "evidenceSlot": "P0/a100-third",
+        "originalRuntimePath": ".tmp/colab-phase0-a100-diagnosis/read_a100_operations.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "round-source",
+      "sourcePath": ".tmp/colab-phase0-gpu-supplement/supplement_gpus.py",
+      "publicPath": "dev-doc/colab-phase0-review/acceptance-source/GPU-supplement/scripts/supplement_gpus.py",
+      "sourceBytes": 10219,
+      "sourceSha256": "d5157efe6791c464ac41077b833d0c696ca333ca5087c919d8329a63116584ff",
+      "publishedSha256": "d5157efe6791c464ac41077b833d0c696ca333ca5087c919d8329a63116584ff",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "实跑适配或其实际依赖"
+    },
+    {
+      "origin": "main",
+      "scope": "round-source",
+      "sourcePath": ".tmp/colab-phase0-gpu-supplement/test_supplement_gpus.py",
+      "publicPath": "dev-doc/colab-phase0-review/acceptance-source/GPU-supplement/tests/test_supplement_gpus.py",
+      "sourceBytes": 8008,
+      "sourceSha256": "80f98c2f2cc9166e773b2e19407f845d53e32b25e2c234cb6df49a886c7427bc",
+      "publishedSha256": "7508e62cd0a745897e0417a5c0eaf4e7663d9af9db4fa4c6251c7b7c56b4cdee",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 1,
+      "finding": "对应离线用例"
+    },
+    {
+      "origin": "main",
+      "scope": "round-source",
+      "sourcePath": ".tmp/colab-phase0-a100-diagnosis/sample_a100.py",
+      "publicPath": "dev-doc/colab-phase0-review/acceptance-source/GPU-supplement/scripts/sample_a100.py",
+      "sourceBytes": 8541,
+      "sourceSha256": "c740f24bbbc3d46c453beb09c56d1186080bc0ee008210fa6b4e073861a79f17",
+      "publishedSha256": "c740f24bbbc3d46c453beb09c56d1186080bc0ee008210fa6b4e073861a79f17",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "实跑适配或其实际依赖"
+    },
+    {
+      "origin": "main",
+      "scope": "round-source",
+      "sourcePath": ".tmp/colab-phase0-a100-diagnosis/local_browser.py",
+      "publicPath": "dev-doc/colab-phase0-review/acceptance-source/GPU-supplement/scripts/local_browser.py",
+      "sourceBytes": 2633,
+      "sourceSha256": "6d0a19cfab9a5e04ebc0f89b42c9f75e615687c2dc67a82ac75a6357ccf9a66a",
+      "publishedSha256": "6d0a19cfab9a5e04ebc0f89b42c9f75e615687c2dc67a82ac75a6357ccf9a66a",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "finding": "实跑适配或其实际依赖"
+    },
+    {
+      "origin": "main",
+      "scope": "round-source",
+      "sourcePath": ".tmp/colab-phase0-a100-diagnosis/test_sample_a100.py",
+      "publicPath": "dev-doc/colab-phase0-review/acceptance-source/GPU-supplement/tests/test_sample_a100.py",
+      "sourceBytes": 7324,
+      "sourceSha256": "315677951a8fad65d005f0b50a570ae7d5ce6070a7cddebfa7bea17127721a7e",
+      "publishedSha256": "fc8cfa0c499a6309d286ae066f9082d7d27fccecdb550b63e77bceac1c54c0db",
+      "encoding": "text",
+      "privacyReplacements": {
+        "email": 1
+      },
+      "readerRedactedLines": 0,
+      "finding": "对应离线用例"
+    },
+    {
+      "origin": "main",
+      "scope": "diagnostic-receipt",
+      "sourcePath": ".tmp/colab-phase0-qa/gpu-supplement.out",
+      "publicPath": "dev-doc/colab-phase0-review/evidence/acceptance/P2/gpu-supplement-summary.json",
+      "sourceSha256Omitted": true,
+      "publishedSha256": "4c2f2ed430dcd032810645abd16f3de8bdf8d37df6b4d6cf7f8f4e2a70e16da0",
+      "encoding": "allowlisted-summary-event",
+      "privacyReplacements": {
+        "omitted_other_stdout": 1
+      },
+      "readerRedactedLines": 0,
+      "acceptanceSlot": "P2/gpu-supplement-series"
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/check_b_forward.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/check_b_forward.py",
+      "sourceBytes": 18468,
+      "sourceSha256": "e92ff19c2a3e893aa78131e0597b4360f4769be4a3810503d29e4ffb2b19ea60",
+      "publishedSha256": "e92ff19c2a3e893aa78131e0597b4360f4769be4a3810503d29e4ffb2b19ea60",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/check_bridge.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/check_bridge.py",
+      "sourceBytes": 7283,
+      "sourceSha256": "a0c37b3135a7a79e677098ba2e13b686a571808c0723f08311a290292507bbab",
+      "publishedSha256": "a0c37b3135a7a79e677098ba2e13b686a571808c0723f08311a290292507bbab",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/check_comfy_cloud.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/check_comfy_cloud.py",
+      "sourceBytes": 22705,
+      "sourceSha256": "2f1ea2345c2142b1da12475a5d58d4c5a954272ccd8582a7325002c6123f80b3",
+      "publishedSha256": "2f1ea2345c2142b1da12475a5d58d4c5a954272ccd8582a7325002c6123f80b3",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/check_comfy_followup.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/check_comfy_followup.py",
+      "sourceBytes": 12493,
+      "sourceSha256": "465c88ddddf7dc24fb146d90dd58fda1997d1e58d2a53ba99fb879724b99f4ce",
+      "publishedSha256": "465c88ddddf7dc24fb146d90dd58fda1997d1e58d2a53ba99fb879724b99f4ce",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/check_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/check_expiry.py",
+      "sourceBytes": 9014,
+      "sourceSha256": "2a7ce339cb71e9e748329b658104c9d814ca72402b4ebbecbe7a705eaa2c7c74",
+      "publishedSha256": "b88a61f9283305236df90d1a4661d5ec86427f816fd7d3691b42fb1f22b77a24",
+      "encoding": "text",
+      "privacyReplacements": {
+        "equivalent_token_cleanup_layout": 1
+      },
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/check_inflight.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/check_inflight.py",
+      "sourceBytes": 13042,
+      "sourceSha256": "34f71bb22d9b50c6124d1664d684c53543be88ce435c7a16f00952b8098781e9",
+      "publishedSha256": "34f71bb22d9b50c6124d1664d684c53543be88ce435c7a16f00952b8098781e9",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/check_proxy_expiry.py",
+      "sourceBytes": 32695,
+      "sourceSha256": "2604e3f4ca6bd92a250d23abb2ac911391eabd31d920560714cc23d617502a70",
+      "publishedSha256": "2604e3f4ca6bd92a250d23abb2ac911391eabd31d920560714cc23d617502a70",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/comfy_cpu_guest.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/comfy_cpu_guest.py",
+      "sourceBytes": 12526,
+      "sourceSha256": "3bd3a8faaeca59d2449e47c1eff97766e22f5d5438d920118bc9298a067d2f2e",
+      "publishedSha256": "3bd3a8faaeca59d2449e47c1eff97766e22f5d5438d920118bc9298a067d2f2e",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/EXPIRY.md",
+      "publicPath": "dev-doc/colab-phase0-review/stable/EXPIRY.md",
+      "sourceBytes": 13437,
+      "sourceSha256": "b77e5722442d2aa46f1568dc8ba91d16d305497de9f58e90d12d43cd6a94efe3",
+      "publishedSha256": "01fce205ca082376f0b4cf4ca2df5b913449b254e557ab37d44a4e7dba1b5803",
+      "encoding": "text",
+      "privacyReplacements": {
+        "protected_receipt_digest_reference": 2,
+        "narrated_absolute_cu": 6
+      },
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/gpu_inventory.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/gpu_inventory.py",
+      "sourceBytes": 15727,
+      "sourceSha256": "8030fe04fc4aeaa03ac2ff03161c2e6c1b3075bd1049209fea0242d87b1167ec",
+      "publishedSha256": "8030fe04fc4aeaa03ac2ff03161c2e6c1b3075bd1049209fea0242d87b1167ec",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/GPU-INVENTORY.md",
+      "publicPath": "dev-doc/colab-phase0-review/stable/GPU-INVENTORY.md",
+      "sourceBytes": 8871,
+      "sourceSha256": "8ee6d955146143c66998c081c35519a6f30548e71599e4828945ecf46c12649e",
+      "publishedSha256": "fd7bc3c13db37703158836c92d74250b6e8bb978ebd6dfa72a4addb07eff0c95",
+      "encoding": "text",
+      "privacyReplacements": {
+        "protected_receipt_digest_reference": 1,
+        "narrated_absolute_cu": 7
+      },
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/probe.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/probe.py",
+      "sourceBytes": 31313,
+      "sourceSha256": "947537f25c95c76e506bfe0bc1b5e3c2569cf5e1490b04c3a8d1ae03890b0191",
+      "publishedSha256": "947537f25c95c76e506bfe0bc1b5e3c2569cf5e1490b04c3a8d1ae03890b0191",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/README.md",
+      "publicPath": "dev-doc/colab-phase0-review/stable/README.md",
+      "sourceBytes": 18180,
+      "sourceSha256": "3bf6c559a0c9aeba08da7e9f568d2a3af5c96a9249a88ce9a7e3b0da212148fc",
+      "publishedSha256": "f8d2fe89854c3f853e396d4f67c773b627e162e65ca6e8764c0b790d13ae2828",
+      "encoding": "text",
+      "privacyReplacements": {
+        "test_project_id": 4,
+        "narrated_absolute_cu": 4
+      },
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/requirements-live.txt",
+      "publicPath": "dev-doc/colab-phase0-review/stable/requirements-live.txt.md",
+      "sourceBytes": 78,
+      "sourceSha256": "800c28449483a054d1f4d4e7a2e44909714e2cd9461d5659fab65ac91b5453cb",
+      "publishedSha256": "9918ef564abf09ea094ecf7df2b29c5ecbc1c798abfaeed32a9d4793c133dd7c",
+      "encoding": "markdown-code-block",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/run_live.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/run_live.py",
+      "sourceBytes": 11466,
+      "sourceSha256": "7234706829bf958e4efede3203a424cac0478ad85b959f412ed5e8f07b2f0c6a",
+      "publishedSha256": "7234706829bf958e4efede3203a424cac0478ad85b959f412ed5e8f07b2f0c6a",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/test_b_probe.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_b_probe.py",
+      "sourceBytes": 2778,
+      "sourceSha256": "aa40a07928594b8697f175c20660a9c5ceb8995ed5975b8183bcfdf2860b72a0",
+      "publishedSha256": "aa40a07928594b8697f175c20660a9c5ceb8995ed5975b8183bcfdf2860b72a0",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/test_check_comfy_cloud.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_check_comfy_cloud.py",
+      "sourceBytes": 12166,
+      "sourceSha256": "9c731ba715ef7d5e07ca11666e2d71601a8be9a34671701542b81d66bba00246",
+      "publishedSha256": "9c731ba715ef7d5e07ca11666e2d71601a8be9a34671701542b81d66bba00246",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/test_check_comfy_followup.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_check_comfy_followup.py",
+      "sourceBytes": 13005,
+      "sourceSha256": "8a5d989b32f8f34e05be9eb96a71595131bf086080ec25ceef4424140d8bd6b8",
+      "publishedSha256": "8a5d989b32f8f34e05be9eb96a71595131bf086080ec25ceef4424140d8bd6b8",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/test_check_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_check_expiry.py",
+      "sourceBytes": 5707,
+      "sourceSha256": "09eeec71662903db202cec1650bd4a1233a0b9cb4ed7fa541ada150785f1cb97",
+      "publishedSha256": "1ae880b522de93d3b218829839dc761907ed51ad9249686631fc38d8301a5727",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 3
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/test_check_inflight.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_check_inflight.py",
+      "sourceBytes": 7801,
+      "sourceSha256": "8278f86aaac5ea0c4ab1559c45563135f264935cea31040db06096faf57572f6",
+      "publishedSha256": "8278f86aaac5ea0c4ab1559c45563135f264935cea31040db06096faf57572f6",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/test_check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_check_proxy_expiry.py",
+      "sourceBytes": 17756,
+      "sourceSha256": "dd9da385fcb8187e92c511ec6eff15581fbf5cf7f63f36853274d7ee073e2309",
+      "publishedSha256": "dd9da385fcb8187e92c511ec6eff15581fbf5cf7f63f36853274d7ee073e2309",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/test_colab_serial.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_colab_serial.py",
+      "sourceBytes": 10371,
+      "sourceSha256": "3a24454f0063b39efd74376a0d709cd0ea0468df8b50a63aeea7c92a097f6c16",
+      "publishedSha256": "3a24454f0063b39efd74376a0d709cd0ea0468df8b50a63aeea7c92a097f6c16",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/test_desktop_credentials.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_desktop_oauth_inputs.py.md",
+      "sourceBytes": 4748,
+      "sourceSha256": "bf328cd7ea2f58d379591e7027ccc6b4503636df4c3f78dccfe2eab8c3111d95",
+      "publishedSha256": "a62b8d014958339443730ce8f9f597457838c8a682e1ab071310c24a6d850aff",
+      "encoding": "markdown-code-block",
+      "privacyReplacements": {
+        "google_credential": 1
+      },
+      "readerRedactedLines": 3
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/test_gpu_inventory.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_gpu_inventory.py",
+      "sourceBytes": 23906,
+      "sourceSha256": "4744e60cc9bf78719e872c0142722163d07b04adc91774ea39dbbadc0560dc99",
+      "publishedSha256": "4744e60cc9bf78719e872c0142722163d07b04adc91774ea39dbbadc0560dc99",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/test_probe.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_probe.py",
+      "sourceBytes": 11851,
+      "sourceSha256": "e339010525c79a8a6778d8c2ea8e88dc0c80fa5549ec3cae794e236fab96cc9e",
+      "publishedSha256": "38f9d286a99579da4a85fbf44bf887ed3c1be00327217f225e1e4043159ec0b4",
+      "encoding": "text",
+      "privacyReplacements": {
+        "email": 1
+      },
+      "readerRedactedLines": 1
+    },
+    {
+      "origin": "worktree",
+      "scope": "stable",
+      "sourcePath": "spikes/colab-phase0/test_transport_recovery.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_transport_recovery.py",
+      "sourceBytes": 9495,
+      "sourceSha256": "ff6bb53fcce8d5ffb958ec3361c3b711545c86f55a13ffaa9495d6253e7a9109",
+      "publishedSha256": "7297a0cc15ac4f11cca490ca704d326bc43918065f5911bef013696fa601fba2",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 4
+    },
+    {
+      "origin": "main",
+      "scope": "candidate",
+      "sourcePath": ".tmp/colab-phase0-reuse-authoring/check_b_forward.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/check_b_forward.py",
+      "sourceBytes": 18468,
+      "sourceSha256": "e92ff19c2a3e893aa78131e0597b4360f4769be4a3810503d29e4ffb2b19ea60",
+      "publishedSha256": "e92ff19c2a3e893aa78131e0597b4360f4769be4a3810503d29e4ffb2b19ea60",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/check_b_forward.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "candidate",
+      "sourcePath": ".tmp/colab-phase0-reuse-authoring/check_bridge.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/check_bridge.py",
+      "sourceBytes": 7283,
+      "sourceSha256": "a0c37b3135a7a79e677098ba2e13b686a571808c0723f08311a290292507bbab",
+      "publishedSha256": "a0c37b3135a7a79e677098ba2e13b686a571808c0723f08311a290292507bbab",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/check_bridge.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "candidate",
+      "sourcePath": ".tmp/colab-phase0-reuse-authoring/check_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/candidate/scripts/check_expiry.py",
+      "sourceBytes": 9942,
+      "sourceSha256": "44ee209eb142933ae46983a94ef00c6cc514d2afd937e2604228af921d58e177",
+      "publishedSha256": "31681f0430aa1556e462697bf38a755a93682857319cf8f750ef2575f8db33bb",
+      "encoding": "text",
+      "privacyReplacements": {
+        "equivalent_token_cleanup_layout": 1
+      },
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "candidate",
+      "sourcePath": ".tmp/colab-phase0-reuse-authoring/check_inflight.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/check_inflight.py",
+      "sourceBytes": 13042,
+      "sourceSha256": "34f71bb22d9b50c6124d1664d684c53543be88ce435c7a16f00952b8098781e9",
+      "publishedSha256": "34f71bb22d9b50c6124d1664d684c53543be88ce435c7a16f00952b8098781e9",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/check_inflight.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "candidate",
+      "sourcePath": ".tmp/colab-phase0-reuse-authoring/check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/candidate/scripts/check_proxy_expiry.py",
+      "sourceBytes": 38273,
+      "sourceSha256": "1d5dde822f1307e4237f9faf91060ad07bfc26cd3ca3df48215070bb768a91f2",
+      "publishedSha256": "1d5dde822f1307e4237f9faf91060ad07bfc26cd3ca3df48215070bb768a91f2",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "candidate",
+      "sourcePath": ".tmp/colab-phase0-reuse-authoring/EXPIRY.md",
+      "publicPath": "dev-doc/colab-phase0-review/candidate/EXPIRY.md",
+      "sourceBytes": 15702,
+      "sourceSha256": "e54a7c502ded801dd2a428dd1a29a105fb023108f106596121146703c065e0b3",
+      "publishedSha256": "7cd9f4a71096903f01782a9c8b0edfbb9266e835bb8bde100003fd20bc34705c",
+      "encoding": "text",
+      "privacyReplacements": {
+        "protected_receipt_digest_reference": 2,
+        "narrated_absolute_cu": 6
+      },
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "candidate",
+      "sourcePath": ".tmp/colab-phase0-reuse-authoring/gpu_inventory.py",
+      "publicPath": "dev-doc/colab-phase0-review/candidate/scripts/gpu_inventory.py",
+      "sourceBytes": 16033,
+      "sourceSha256": "b7e418a3da184ad7ab35035b0cbd8bb6fbfcb7a24cc15acc9137b5b460f46d2f",
+      "publishedSha256": "b7e418a3da184ad7ab35035b0cbd8bb6fbfcb7a24cc15acc9137b5b460f46d2f",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "candidate",
+      "sourcePath": ".tmp/colab-phase0-reuse-authoring/probe.py",
+      "publicPath": "dev-doc/colab-phase0-review/candidate/scripts/probe.py",
+      "sourceBytes": 32887,
+      "sourceSha256": "d3639b4e25a9f00791aa8ca9682035a288bbfe9664dd07e69288d59e423805b1",
+      "publishedSha256": "d3639b4e25a9f00791aa8ca9682035a288bbfe9664dd07e69288d59e423805b1",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "candidate",
+      "sourcePath": ".tmp/colab-phase0-reuse-authoring/run_live.py",
+      "publicPath": "dev-doc/colab-phase0-review/candidate/scripts/run_live.py",
+      "sourceBytes": 11521,
+      "sourceSha256": "63819b75953a8b84de5a97da7dc0f3cf96daedacc76cc50973b50df18945bb35",
+      "publishedSha256": "63819b75953a8b84de5a97da7dc0f3cf96daedacc76cc50973b50df18945bb35",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "candidate",
+      "sourcePath": ".tmp/colab-phase0-reuse-authoring/test_check_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/candidate/tests/test_check_expiry.py",
+      "sourceBytes": 8016,
+      "sourceSha256": "80da874b8499f017aa4cfc07e6aa3e4097902c680c50a2bf390de5652cc9ae3b",
+      "publishedSha256": "6beaf4e081fab18da3bae40ed7448ac075b1823683103a24451a480c652e30bb",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 4
+    },
+    {
+      "origin": "main",
+      "scope": "candidate",
+      "sourcePath": ".tmp/colab-phase0-reuse-authoring/test_check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/candidate/tests/test_check_proxy_expiry.py",
+      "sourceBytes": 22882,
+      "sourceSha256": "5637f0f6f494315ae5ad1213f7c9a11207db6ba8578b59ff38f58a5bf8137f0e",
+      "publishedSha256": "5637f0f6f494315ae5ad1213f7c9a11207db6ba8578b59ff38f58a5bf8137f0e",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "candidate",
+      "sourcePath": ".tmp/colab-phase0-reuse-authoring/test_colab_serial.py",
+      "publicPath": "dev-doc/colab-phase0-review/candidate/tests/test_colab_serial.py",
+      "sourceBytes": 12363,
+      "sourceSha256": "5359bb2e0f1e0fd32fee5c7e804ecac356d1ffbb563d8f8e98277f2eef22786b",
+      "publishedSha256": "5359bb2e0f1e0fd32fee5c7e804ecac356d1ffbb563d8f8e98277f2eef22786b",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "candidate",
+      "sourcePath": ".tmp/colab-phase0-reuse-authoring/test_gpu_inventory.py",
+      "publicPath": "dev-doc/colab-phase0-review/candidate/tests/test_gpu_inventory.py",
+      "sourceBytes": 26495,
+      "sourceSha256": "b3efeed289692fe2f460d8897bbec48cfe0b696ff0ccaeb26941038dcb799ac4",
+      "publishedSha256": "b3efeed289692fe2f460d8897bbec48cfe0b696ff0ccaeb26941038dcb799ac4",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "candidate",
+      "sourcePath": ".tmp/colab-phase0-reuse-authoring/test_probe.py",
+      "publicPath": "dev-doc/colab-phase0-review/candidate/tests/test_probe.py",
+      "sourceBytes": 13358,
+      "sourceSha256": "e470e4d1c3380bad5528e8031ca016b5ecabe557a0fa3dcd83ce23d67f888122",
+      "publishedSha256": "d83578d305ee935b2247cac23fb185591961ab6df30c6d3e30abd5d0f2929d3c",
+      "encoding": "text",
+      "privacyReplacements": {
+        "email": 1
+      },
+      "readerRedactedLines": 1
+    },
+    {
+      "origin": "main",
+      "scope": "qa-source",
+      "sourcePath": ".tmp/colab-phase0-qa/check_b_forward.py",
+      "publicPath": "dev-doc/colab-phase0-review/qa-source/scripts/check_b_forward.py",
+      "sourceBytes": 18673,
+      "sourceSha256": "508c3778e6fbcbdee4969ecbe1d47757e8f849e0439a392884fb08c4818149e6",
+      "publishedSha256": "508c3778e6fbcbdee4969ecbe1d47757e8f849e0439a392884fb08c4818149e6",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "qa-source",
+      "sourcePath": ".tmp/colab-phase0-qa/check_bridge.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/check_bridge.py",
+      "sourceBytes": 7283,
+      "sourceSha256": "a0c37b3135a7a79e677098ba2e13b686a571808c0723f08311a290292507bbab",
+      "publishedSha256": "a0c37b3135a7a79e677098ba2e13b686a571808c0723f08311a290292507bbab",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/check_bridge.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "qa-source",
+      "sourcePath": ".tmp/colab-phase0-qa/check_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/qa-source/scripts/check_expiry.py",
+      "sourceBytes": 8850,
+      "sourceSha256": "95f97d006e7c73c6ac5c8e3bd8e88875cf299305db146f939b839934074b3799",
+      "publishedSha256": "4955abc175b03bdada6116c917c6a32616ca10f29544fa2219bbab15049e0168",
+      "encoding": "text",
+      "privacyReplacements": {
+        "equivalent_token_cleanup_layout": 1
+      },
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "qa-source",
+      "sourcePath": ".tmp/colab-phase0-qa/check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/qa-source/scripts/check_proxy_expiry.py",
+      "sourceBytes": 19980,
+      "sourceSha256": "7d5c11d63a4f549ba7ce7f4e1250faab0fcb86a28359ec3bb91b2f585eaf294b",
+      "publishedSha256": "7d5c11d63a4f549ba7ce7f4e1250faab0fcb86a28359ec3bb91b2f585eaf294b",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "qa-source",
+      "sourcePath": ".tmp/colab-phase0-qa/recover_8637620e.py",
+      "publicPath": "dev-doc/colab-phase0-review/qa-source/scripts/recover_8637620e.py",
+      "sourceBytes": 8100,
+      "sourceSha256": "4a754a4738ec302fdfdcc27334399bd413c8665aa10233dd288926df5fc0f81d",
+      "publishedSha256": "90298093c5c6ef8b9a7cd3d3eea6b3204e2088d96fb4bbd3216b64e5784f896c",
+      "encoding": "text",
+      "privacyReplacements": {
+        "protected_receipt_digest_reference": 1
+      },
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "qa-source",
+      "sourcePath": ".tmp/colab-phase0-qa/run_live.py",
+      "publicPath": "dev-doc/colab-phase0-review/qa-source/scripts/run_live.py",
+      "sourceBytes": 8208,
+      "sourceSha256": "b296a74c49873d11b8f25aa3e33b47f05fb3a6a2deb3e3ff675c41d0f5cc8bde",
+      "publishedSha256": "b296a74c49873d11b8f25aa3e33b47f05fb3a6a2deb3e3ff675c41d0f5cc8bde",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "qa-source",
+      "sourcePath": ".tmp/colab-phase0-qa/test_check_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/qa-source/tests/test_check_expiry.py",
+      "sourceBytes": 5739,
+      "sourceSha256": "8434bd6bb15a18081eb34a9846e43cf953b4a62828b53a0bd5cba4aaca344fae",
+      "publishedSha256": "70ccc905c625224ff14493a104f575040ba938e6f3e9893957f6bda10bd43dbf",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 3
+    },
+    {
+      "origin": "main",
+      "scope": "qa-source",
+      "sourcePath": ".tmp/colab-phase0-qa/test_check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/qa-source/tests/test_check_proxy_expiry.py",
+      "sourceBytes": 8483,
+      "sourceSha256": "b9d1cc88ba7b20581c1cc8c3191a83e0621e1d01d9f36718d40b0bcd81f0ca61",
+      "publishedSha256": "b9d1cc88ba7b20581c1cc8c3191a83e0621e1d01d9f36718d40b0bcd81f0ca61",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "local-source",
+      "sourcePath": ".tmp/colab-phase0-comfy-native/README.md",
+      "publicPath": "dev-doc/colab-phase0-review/local-source/README.md",
+      "sourceBytes": 15361,
+      "sourceSha256": "abaa8003efa97949e4aef88f881fd2acb84f0e845db5baa8eacffe6f936dea86",
+      "publishedSha256": "95fad479a3c4c87e4384c97dfee3c250228a00a59603406d2364190b90c9aecf",
+      "encoding": "text",
+      "privacyReplacements": {
+        "narrated_absolute_cu": 1
+      },
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "local-source",
+      "sourcePath": ".tmp/colab-phase0-comfy-native/smoke.py",
+      "publicPath": "dev-doc/colab-phase0-review/local-source/scripts/smoke.py",
+      "sourceBytes": 8195,
+      "sourceSha256": "49ec8f1b0455260e7f71e79b289878abddf7d4af242c6e2db47acb0f1b55f0c2",
+      "publishedSha256": "c2a184ff6ce1a66d2f615af23a0aa2c228b5d7d16204a3548062eff950c83e12",
+      "encoding": "text",
+      "privacyReplacements": {
+        "private_windows_path": 1
+      },
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-approved-restore/gpu_inventory.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/gpu_inventory.py",
+      "sourceBytes": 15727,
+      "sourceSha256": "8030fe04fc4aeaa03ac2ff03161c2e6c1b3075bd1049209fea0242d87b1167ec",
+      "publishedSha256": "8030fe04fc4aeaa03ac2ff03161c2e6c1b3075bd1049209fea0242d87b1167ec",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/gpu_inventory.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-approved-restore/probe.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/probe.py",
+      "sourceBytes": 31313,
+      "sourceSha256": "947537f25c95c76e506bfe0bc1b5e3c2569cf5e1490b04c3a8d1ae03890b0191",
+      "publishedSha256": "947537f25c95c76e506bfe0bc1b5e3c2569cf5e1490b04c3a8d1ae03890b0191",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/probe.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-approved-restore/test_gpu_inventory.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_gpu_inventory.py",
+      "sourceBytes": 23906,
+      "sourceSha256": "4744e60cc9bf78719e872c0142722163d07b04adc91774ea39dbbadc0560dc99",
+      "publishedSha256": "4744e60cc9bf78719e872c0142722163d07b04adc91774ea39dbbadc0560dc99",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/test_gpu_inventory.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-authoring/probe.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-authoring/scripts/probe.py",
+      "sourceBytes": 27624,
+      "sourceSha256": "01819d21ff9d50cd45989d95cd1cfa294fe8b4422f1b8d03c34eb59708593cc5",
+      "publishedSha256": "01819d21ff9d50cd45989d95cd1cfa294fe8b4422f1b8d03c34eb59708593cc5",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-authoring/README.md",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-authoring/README.md",
+      "sourceBytes": 9811,
+      "sourceSha256": "a09f8c98e3df048c45e9551971212fbfee31cc32be3e5ce1a8d75e7f07d6dbaa",
+      "publishedSha256": "a09f8c98e3df048c45e9551971212fbfee31cc32be3e5ce1a8d75e7f07d6dbaa",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-authoring/test_probe.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_probe.py",
+      "sourceBytes": 11851,
+      "sourceSha256": "e339010525c79a8a6778d8c2ea8e88dc0c80fa5549ec3cae794e236fab96cc9e",
+      "publishedSha256": "38f9d286a99579da4a85fbf44bf887ed3c1be00327217f225e1e4043159ec0b4",
+      "encoding": "text",
+      "privacyReplacements": {
+        "email": 1
+      },
+      "readerRedactedLines": 1,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/test_probe.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-before-authoring/check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-before-authoring/scripts/check_proxy_expiry.py",
+      "sourceBytes": 26230,
+      "sourceSha256": "d070d9df619bafb496d8963af45bc5e4c4802ba1570316caa5109b244adc9857",
+      "publishedSha256": "d070d9df619bafb496d8963af45bc5e4c4802ba1570316caa5109b244adc9857",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-before-authoring/EXPIRY.md",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-before-authoring/EXPIRY.md",
+      "sourceBytes": 9130,
+      "sourceSha256": "309a2054bfc860011ebeea68f5ab44732f3723b2738a05bb4d672e45872a3ea8",
+      "publishedSha256": "309a2054bfc860011ebeea68f5ab44732f3723b2738a05bb4d672e45872a3ea8",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-before-authoring/test_check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-before-authoring/tests/test_check_proxy_expiry.py",
+      "sourceBytes": 14627,
+      "sourceSha256": "8f7a76c20ae2fa76b07032a50aebdce3829ffcf32587ac73ce7ecf0063daff5a",
+      "publishedSha256": "8f7a76c20ae2fa76b07032a50aebdce3829ffcf32587ac73ce7ecf0063daff5a",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-cloud-comfy-authoring/check_comfy_cloud.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/check_comfy_cloud.py",
+      "sourceBytes": 22705,
+      "sourceSha256": "2f1ea2345c2142b1da12475a5d58d4c5a954272ccd8582a7325002c6123f80b3",
+      "publishedSha256": "2f1ea2345c2142b1da12475a5d58d4c5a954272ccd8582a7325002c6123f80b3",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/check_comfy_cloud.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-cloud-comfy-authoring/comfy_cpu_guest.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/comfy_cpu_guest.py",
+      "sourceBytes": 12526,
+      "sourceSha256": "3bd3a8faaeca59d2449e47c1eff97766e22f5d5438d920118bc9298a067d2f2e",
+      "publishedSha256": "3bd3a8faaeca59d2449e47c1eff97766e22f5d5438d920118bc9298a067d2f2e",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/comfy_cpu_guest.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-cloud-comfy-authoring/probe.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-cloud-comfy-authoring/scripts/probe.py",
+      "sourceBytes": 31212,
+      "sourceSha256": "996e746403b1de1df76be3fa599a7278bb41b231b0b90a61223157e7ce820aa8",
+      "publishedSha256": "996e746403b1de1df76be3fa599a7278bb41b231b0b90a61223157e7ce820aa8",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-cloud-comfy-authoring/test_check_comfy_cloud.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_check_comfy_cloud.py",
+      "sourceBytes": 12166,
+      "sourceSha256": "9c731ba715ef7d5e07ca11666e2d71601a8be9a34671701542b81d66bba00246",
+      "publishedSha256": "9c731ba715ef7d5e07ca11666e2d71601a8be9a34671701542b81d66bba00246",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/test_check_comfy_cloud.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-comfy-followup-authoring/check_comfy_followup.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-comfy-followup-authoring/scripts/check_comfy_followup.py",
+      "sourceBytes": 9997,
+      "sourceSha256": "27acb482b961b69b781ee8fa1d06c881e86c424ea0bb3f9792ee79fe3163b45c",
+      "publishedSha256": "27acb482b961b69b781ee8fa1d06c881e86c424ea0bb3f9792ee79fe3163b45c",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-comfy-followup-authoring/probe.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-cloud-comfy-authoring/scripts/probe.py",
+      "sourceBytes": 31212,
+      "sourceSha256": "996e746403b1de1df76be3fa599a7278bb41b231b0b90a61223157e7ce820aa8",
+      "publishedSha256": "996e746403b1de1df76be3fa599a7278bb41b231b0b90a61223157e7ce820aa8",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "main",
+        "sourcePath": ".tmp/colab-phase0-cloud-comfy-authoring/probe.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-comfy-followup-authoring/test_check_comfy_followup.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-comfy-followup-authoring/tests/test_check_comfy_followup.py",
+      "sourceBytes": 9641,
+      "sourceSha256": "667dc86573c1f3727476be4066715d409363ecfe0383c588081c4dbef4aa15ac",
+      "publishedSha256": "667dc86573c1f3727476be4066715d409363ecfe0383c588081c4dbef4aa15ac",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-desktop-input-authoring/check_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/check_expiry.py",
+      "sourceBytes": 9014,
+      "sourceSha256": "2a7ce339cb71e9e748329b658104c9d814ca72402b4ebbecbe7a705eaa2c7c74",
+      "publishedSha256": "b88a61f9283305236df90d1a4661d5ec86427f816fd7d3691b42fb1f22b77a24",
+      "encoding": "text",
+      "privacyReplacements": {
+        "equivalent_token_cleanup_layout": 1
+      },
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/check_expiry.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-desktop-input-authoring/EXPIRY.md",
+      "publicPath": "dev-doc/colab-phase0-review/stable/EXPIRY.md",
+      "sourceBytes": 13437,
+      "sourceSha256": "b77e5722442d2aa46f1568dc8ba91d16d305497de9f58e90d12d43cd6a94efe3",
+      "publishedSha256": "01fce205ca082376f0b4cf4ca2df5b913449b254e557ab37d44a4e7dba1b5803",
+      "encoding": "text",
+      "privacyReplacements": {
+        "protected_receipt_digest_reference": 2,
+        "narrated_absolute_cu": 6
+      },
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/EXPIRY.md"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-desktop-input-authoring/run_live.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/run_live.py",
+      "sourceBytes": 11466,
+      "sourceSha256": "7234706829bf958e4efede3203a424cac0478ad85b959f412ed5e8f07b2f0c6a",
+      "publishedSha256": "7234706829bf958e4efede3203a424cac0478ad85b959f412ed5e8f07b2f0c6a",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/run_live.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-desktop-input-authoring/test_desktop_credentials.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_desktop_oauth_inputs.py.md",
+      "sourceBytes": 4748,
+      "sourceSha256": "bf328cd7ea2f58d379591e7027ccc6b4503636df4c3f78dccfe2eab8c3111d95",
+      "publishedSha256": "a62b8d014958339443730ce8f9f597457838c8a682e1ab071310c24a6d850aff",
+      "encoding": "markdown-code-block",
+      "privacyReplacements": {
+        "google_credential": 1
+      },
+      "readerRedactedLines": 3,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/test_desktop_credentials.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-expiry-authoring/check_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-expiry-authoring/scripts/check_expiry.py",
+      "sourceBytes": 8833,
+      "sourceSha256": "5abb3ee9e0ab7223c019fb563ae97c03823051c1036f204e7294f4022a81cdce",
+      "publishedSha256": "675980433b8783e42ace58d8ac6ecab2e3cbce0cddee8c2c500c845bf9ed4344",
+      "encoding": "text",
+      "privacyReplacements": {
+        "equivalent_token_cleanup_layout": 1
+      },
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-expiry-authoring/check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-expiry-authoring/scripts/check_proxy_expiry.py",
+      "sourceBytes": 20409,
+      "sourceSha256": "4bd2b668f40656128d2e1db7c0aebd7bfb55c0ffe33d5c66be66e46978808c1a",
+      "publishedSha256": "4bd2b668f40656128d2e1db7c0aebd7bfb55c0ffe33d5c66be66e46978808c1a",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-expiry-authoring/EXPIRY.md",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-expiry-authoring/EXPIRY.md",
+      "sourceBytes": 5954,
+      "sourceSha256": "fc1e1271d4447ab81ec765e5b88822b579dcf5f4becc15c3e4ff3490f96e43b2",
+      "publishedSha256": "fc1e1271d4447ab81ec765e5b88822b579dcf5f4becc15c3e4ff3490f96e43b2",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-expiry-authoring/test_check_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_check_expiry.py",
+      "sourceBytes": 5707,
+      "sourceSha256": "09eeec71662903db202cec1650bd4a1233a0b9cb4ed7fa541ada150785f1cb97",
+      "publishedSha256": "1ae880b522de93d3b218829839dc761907ed51ad9249686631fc38d8301a5727",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 3,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/test_check_expiry.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-expiry-authoring/test_check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-expiry-authoring/tests/test_check_proxy_expiry.py",
+      "sourceBytes": 9842,
+      "sourceSha256": "5580c236e3912fe73fbae9adbb600a8eb647420615d60eab1731ee25bf1d2c55",
+      "publishedSha256": "5580c236e3912fe73fbae9adbb600a8eb647420615d60eab1731ee25bf1d2c55",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-authoring/check_inflight.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-inflight-authoring/scripts/check_inflight.py",
+      "sourceBytes": 9672,
+      "sourceSha256": "c998b13faa7d642cfecfd3d7783975468bf8b30fe002bcbc909daebd02306eba",
+      "publishedSha256": "c998b13faa7d642cfecfd3d7783975468bf8b30fe002bcbc909daebd02306eba",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-authoring/check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-inflight-authoring/scripts/check_proxy_expiry.py",
+      "sourceBytes": 21778,
+      "sourceSha256": "ccbc1ed45a783ee76119d02592aeaf5b3104e7ab2212c3593cb80f4101e8fc1c",
+      "publishedSha256": "ccbc1ed45a783ee76119d02592aeaf5b3104e7ab2212c3593cb80f4101e8fc1c",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-authoring/EXPIRY.md",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-inflight-authoring/EXPIRY.md",
+      "sourceBytes": 6950,
+      "sourceSha256": "355a1ac04adcd763fe93f0bfc6475088d33d127a627d0e656b1f8a68f73b0a62",
+      "publishedSha256": "355a1ac04adcd763fe93f0bfc6475088d33d127a627d0e656b1f8a68f73b0a62",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-authoring/smoke_inflight.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-inflight-authoring/scripts/smoke_inflight.py",
+      "sourceBytes": 2009,
+      "sourceSha256": "8d83845f9de1e3f8f1fde78cf4adbe909f7f6e6d15b8eb342ff33f412b9ec467",
+      "publishedSha256": "41b842d033a47cad600ab8a63022d931481fad38fdaa0e88f78c7ab92e530b11",
+      "encoding": "text",
+      "privacyReplacements": {
+        "private_windows_path": 1
+      },
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-authoring/test_check_inflight.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-inflight-authoring/tests/test_check_inflight.py",
+      "sourceBytes": 4946,
+      "sourceSha256": "b3c7ba5f9c6eb04a037792e69f59c2a39ca80a1b13f7a7608745b0f191ee374f",
+      "publishedSha256": "b3c7ba5f9c6eb04a037792e69f59c2a39ca80a1b13f7a7608745b0f191ee374f",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-authoring/test_check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-inflight-authoring/tests/test_check_proxy_expiry.py",
+      "sourceBytes": 11393,
+      "sourceSha256": "ec080cd3c65acf6c50bc4ec17d2b0d855724ccb64ed1bfd85c5efba5f3ce1fc3",
+      "publishedSha256": "ec080cd3c65acf6c50bc4ec17d2b0d855724ccb64ed1bfd85c5efba5f3ce1fc3",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-fix-authoring/check_comfy_followup.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/check_comfy_followup.py",
+      "sourceBytes": 12493,
+      "sourceSha256": "465c88ddddf7dc24fb146d90dd58fda1997d1e58d2a53ba99fb879724b99f4ce",
+      "publishedSha256": "465c88ddddf7dc24fb146d90dd58fda1997d1e58d2a53ba99fb879724b99f4ce",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/check_comfy_followup.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-fix-authoring/check_inflight.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/check_inflight.py",
+      "sourceBytes": 13042,
+      "sourceSha256": "34f71bb22d9b50c6124d1664d684c53543be88ce435c7a16f00952b8098781e9",
+      "publishedSha256": "34f71bb22d9b50c6124d1664d684c53543be88ce435c7a16f00952b8098781e9",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/check_inflight.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-fix-authoring/check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/scripts/check_proxy_expiry.py",
+      "sourceBytes": 32695,
+      "sourceSha256": "2604e3f4ca6bd92a250d23abb2ac911391eabd31d920560714cc23d617502a70",
+      "publishedSha256": "2604e3f4ca6bd92a250d23abb2ac911391eabd31d920560714cc23d617502a70",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/check_proxy_expiry.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-fix-authoring/EXPIRY.md",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-inflight-fix-authoring/EXPIRY.md",
+      "sourceBytes": 12834,
+      "sourceSha256": "3df53690907c61f9c06c25e427cdbf60a82dff6b089ac41cf9124dccd0a9d944",
+      "publishedSha256": "28179df0856dccd274592f3469c7567f085ab8afd94ab24eaea0a39b093018b0",
+      "encoding": "text",
+      "privacyReplacements": {
+        "protected_receipt_digest_reference": 2,
+        "narrated_absolute_cu": 6
+      },
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-fix-authoring/gpu_inventory.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-inflight-fix-authoring/scripts/gpu_inventory.py",
+      "sourceBytes": 15731,
+      "sourceSha256": "f36f8e0af4dbc602760135c3c7b6cc3022855ce5c865982c1c66293ed162fd3a",
+      "publishedSha256": "f36f8e0af4dbc602760135c3c7b6cc3022855ce5c865982c1c66293ed162fd3a",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-fix-authoring/probe.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-inflight-fix-authoring/scripts/probe.py",
+      "sourceBytes": 31286,
+      "sourceSha256": "fe3e1fe9e995ece5aff94a9dadbb54ad68f62515d6343e5c32cfbaab7e229d0e",
+      "publishedSha256": "fe3e1fe9e995ece5aff94a9dadbb54ad68f62515d6343e5c32cfbaab7e229d0e",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-fix-authoring/run_live.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-inflight-fix-authoring/scripts/run_live.py",
+      "sourceBytes": 8339,
+      "sourceSha256": "b39d10ecde70b57e5f545acc6b7489e1565e409bf8214a12943c8a6864c08c40",
+      "publishedSha256": "b39d10ecde70b57e5f545acc6b7489e1565e409bf8214a12943c8a6864c08c40",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-fix-authoring/test_check_comfy_followup.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_check_comfy_followup.py",
+      "sourceBytes": 13005,
+      "sourceSha256": "8a5d989b32f8f34e05be9eb96a71595131bf086080ec25ceef4424140d8bd6b8",
+      "publishedSha256": "8a5d989b32f8f34e05be9eb96a71595131bf086080ec25ceef4424140d8bd6b8",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/test_check_comfy_followup.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-fix-authoring/test_check_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_check_expiry.py",
+      "sourceBytes": 5707,
+      "sourceSha256": "09eeec71662903db202cec1650bd4a1233a0b9cb4ed7fa541ada150785f1cb97",
+      "publishedSha256": "1ae880b522de93d3b218829839dc761907ed51ad9249686631fc38d8301a5727",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 3,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/test_check_expiry.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-fix-authoring/test_check_inflight.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_check_inflight.py",
+      "sourceBytes": 7801,
+      "sourceSha256": "8278f86aaac5ea0c4ab1559c45563135f264935cea31040db06096faf57572f6",
+      "publishedSha256": "8278f86aaac5ea0c4ab1559c45563135f264935cea31040db06096faf57572f6",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/test_check_inflight.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-fix-authoring/test_check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_check_proxy_expiry.py",
+      "sourceBytes": 17756,
+      "sourceSha256": "dd9da385fcb8187e92c511ec6eff15581fbf5cf7f63f36853274d7ee073e2309",
+      "publishedSha256": "dd9da385fcb8187e92c511ec6eff15581fbf5cf7f63f36853274d7ee073e2309",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/test_check_proxy_expiry.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-fix-authoring/test_colab_serial.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_colab_serial.py",
+      "sourceBytes": 10371,
+      "sourceSha256": "3a24454f0063b39efd74376a0d709cd0ea0468df8b50a63aeea7c92a097f6c16",
+      "publishedSha256": "3a24454f0063b39efd74376a0d709cd0ea0468df8b50a63aeea7c92a097f6c16",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/test_colab_serial.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-inflight-fix-authoring/test_gpu_inventory.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-inflight-fix-authoring/tests/test_gpu_inventory.py",
+      "sourceBytes": 24477,
+      "sourceSha256": "220d3d54db4b5cfc4cbdba46e6268d3d0c384cbdc184d80c224df71ce49bc4c4",
+      "publishedSha256": "220d3d54db4b5cfc4cbdba46e6268d3d0c384cbdc184d80c224df71ce49bc4c4",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-oauth-ready-authoring/EXPIRY.md",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-oauth-ready-authoring/EXPIRY.md",
+      "sourceBytes": 13650,
+      "sourceSha256": "ae2a2393091b31cebc57dd772ff0b9a409fdb1edd10efb31a377e19442b6b2e7",
+      "publishedSha256": "9e152d8c3cf4eb5f3ec798496494b58d97ebd2d0fb449a73418983429d87431a",
+      "encoding": "text",
+      "privacyReplacements": {
+        "protected_receipt_digest_reference": 2,
+        "narrated_absolute_cu": 6
+      },
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-oauth-ready-authoring/run_live.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-oauth-ready-authoring/scripts/run_live.py",
+      "sourceBytes": 11780,
+      "sourceSha256": "26381a0230e3725d117e77b38add911960510e7ee4dd0e0e83460c268efb53d4",
+      "publishedSha256": "26381a0230e3725d117e77b38add911960510e7ee4dd0e0e83460c268efb53d4",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-oauth-ready-authoring/test_desktop_credentials.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-oauth-ready-authoring/tests/test_desktop_oauth_inputs.py.md",
+      "sourceBytes": 6428,
+      "sourceSha256": "6161e91d9a1c857f0baae94ad03a4bd695fea55cb1d3929f169ff60a499cf7db",
+      "publishedSha256": "ebbc12a020c3b6664c99ded97bf3c43ea7d7907b2d27b038ddc311ad972018b9",
+      "encoding": "markdown-code-block",
+      "privacyReplacements": {
+        "google_credential": 1
+      },
+      "readerRedactedLines": 3
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-recovery-authoring/check_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-recovery-authoring/scripts/check_expiry.py",
+      "sourceBytes": 9364,
+      "sourceSha256": "d39240d9ab63e3fd703d52d2c42ba43971ca8f6fffea489ace66e9ca8ff0b85a",
+      "publishedSha256": "0b76da4477f941e1a850d65f9e5e4f520368cba24ae0e0e2b9dc6a04f1594690",
+      "encoding": "text",
+      "privacyReplacements": {
+        "equivalent_token_cleanup_layout": 1
+      },
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-recovery-authoring/check_inflight.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-recovery-authoring/scripts/check_inflight.py",
+      "sourceBytes": 9720,
+      "sourceSha256": "b8095dbb0213deae0dffb27be396fd0b62a5d575e39f97753eba4451cdd16e57",
+      "publishedSha256": "b8095dbb0213deae0dffb27be396fd0b62a5d575e39f97753eba4451cdd16e57",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-recovery-authoring/check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-recovery-authoring/scripts/check_proxy_expiry.py",
+      "sourceBytes": 30346,
+      "sourceSha256": "d945f02023cc23c2dda93fd48b58c5e348b11dc85cc8524495680e18847dbbb9",
+      "publishedSha256": "d945f02023cc23c2dda93fd48b58c5e348b11dc85cc8524495680e18847dbbb9",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-recovery-authoring/EXPIRY.md",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-before-authoring/EXPIRY.md",
+      "sourceBytes": 9130,
+      "sourceSha256": "309a2054bfc860011ebeea68f5ab44732f3723b2738a05bb4d672e45872a3ea8",
+      "publishedSha256": "309a2054bfc860011ebeea68f5ab44732f3723b2738a05bb4d672e45872a3ea8",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "main",
+        "sourcePath": ".tmp/colab-phase0-before-authoring/EXPIRY.md"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-recovery-authoring/probe.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-cloud-comfy-authoring/scripts/probe.py",
+      "sourceBytes": 31212,
+      "sourceSha256": "996e746403b1de1df76be3fa599a7278bb41b231b0b90a61223157e7ce820aa8",
+      "publishedSha256": "996e746403b1de1df76be3fa599a7278bb41b231b0b90a61223157e7ce820aa8",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "main",
+        "sourcePath": ".tmp/colab-phase0-cloud-comfy-authoring/probe.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-recovery-authoring/test_check_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_check_expiry.py",
+      "sourceBytes": 5707,
+      "sourceSha256": "09eeec71662903db202cec1650bd4a1233a0b9cb4ed7fa541ada150785f1cb97",
+      "publishedSha256": "1ae880b522de93d3b218829839dc761907ed51ad9249686631fc38d8301a5727",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 3,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/test_check_expiry.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-recovery-authoring/test_check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-recovery-authoring/tests/test_check_proxy_expiry.py",
+      "sourceBytes": 15162,
+      "sourceSha256": "eeac11c939cc279f7a878003787b213d28632dcdd2a8c70c45cd5b3fa5e7d8b4",
+      "publishedSha256": "eeac11c939cc279f7a878003787b213d28632dcdd2a8c70c45cd5b3fa5e7d8b4",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-recovery-authoring/test_colab_serial.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-recovery-authoring/tests/test_colab_serial.py",
+      "sourceBytes": 10363,
+      "sourceSha256": "b150fc30ee588899e1d8c17f65daa3010c3bce51fd490be4c28191248c2ad5a4",
+      "publishedSha256": "b150fc30ee588899e1d8c17f65daa3010c3bce51fd490be4c28191248c2ad5a4",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-recovery-authoring/test_transport_recovery.py",
+      "publicPath": "dev-doc/colab-phase0-review/stable/tests/test_transport_recovery.py",
+      "sourceBytes": 9495,
+      "sourceSha256": "ff6bb53fcce8d5ffb958ec3361c3b711545c86f55a13ffaa9495d6253e7a9109",
+      "publishedSha256": "7297a0cc15ac4f11cca490ca704d326bc43918065f5911bef013696fa601fba2",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 4,
+      "sameBytesAs": {
+        "origin": "worktree",
+        "sourcePath": "spikes/colab-phase0/test_transport_recovery.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-serial-authoring/check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-serial-authoring/scripts/check_proxy_expiry.py",
+      "sourceBytes": 26013,
+      "sourceSha256": "c86d1e63edc9030db2d7787a2a0246701bfd30e001aa22b0e59e337e8bb76d95",
+      "publishedSha256": "c86d1e63edc9030db2d7787a2a0246701bfd30e001aa22b0e59e337e8bb76d95",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-serial-authoring/EXPIRY.md",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-serial-authoring/EXPIRY.md",
+      "sourceBytes": 8876,
+      "sourceSha256": "c25ef00af7a6c4573456bfa9eca7a58271b3ba3780cc73674d679a5e286b7960",
+      "publishedSha256": "c25ef00af7a6c4573456bfa9eca7a58271b3ba3780cc73674d679a5e286b7960",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-serial-authoring/gpu_inventory.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-serial-authoring/scripts/gpu_inventory.py",
+      "sourceBytes": 13733,
+      "sourceSha256": "f32f1b4911e6df87f12852ae6b21b05b86b3ce4ab8df9acee99a8aea44f7e996",
+      "publishedSha256": "f32f1b4911e6df87f12852ae6b21b05b86b3ce4ab8df9acee99a8aea44f7e996",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-serial-authoring/test_check_proxy_expiry.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-inflight-authoring/tests/test_check_proxy_expiry.py",
+      "sourceBytes": 11393,
+      "sourceSha256": "ec080cd3c65acf6c50bc4ec17d2b0d855724ccb64ed1bfd85c5efba5f3ce1fc3",
+      "publishedSha256": "ec080cd3c65acf6c50bc4ec17d2b0d855724ccb64ed1bfd85c5efba5f3ce1fc3",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0,
+      "sameBytesAs": {
+        "origin": "main",
+        "sourcePath": ".tmp/colab-phase0-inflight-authoring/test_check_proxy_expiry.py"
+      }
+    },
+    {
+      "origin": "main",
+      "scope": "history",
+      "sourcePath": ".tmp/colab-phase0-serial-authoring/test_colab_serial.py",
+      "publicPath": "dev-doc/colab-phase0-review/history/colab-phase0-serial-authoring/tests/test_colab_serial.py",
+      "sourceBytes": 10314,
+      "sourceSha256": "5f7f4bd74f276fa6274fa51b58c80d35fb68c9b88107cc856cbc5acb75310e71",
+      "publishedSha256": "5f7f4bd74f276fa6274fa51b58c80d35fb68c9b88107cc856cbc5acb75310e71",
+      "encoding": "text",
+      "privacyReplacements": {},
+      "readerRedactedLines": 0
+    }
+  ]
+}

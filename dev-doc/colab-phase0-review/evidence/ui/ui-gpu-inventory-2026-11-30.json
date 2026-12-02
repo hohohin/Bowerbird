@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "evidence_type": "gpu_inventory",
+  "source": "google_colab_notebook_web",
+  "clock": "UTC",
+  "observation_date_utc": "2026-11-30",
+  "public_api_allocation_verified": false,
+  "target_gpus_verified": false,
+  "attempts": [
+    {
+      "requested_gpu": "A100",
+      "requested_shape_label": "Standard",
+      "high_ram_toggle": false,
+      "requested_at": "2026-11-30T17:11:20.509Z",
+      "provider_notice_confirmed_at": "2026-11-30T17:13:06.620Z",
+      "provider_notice": "无法使用带有 GPU 的后端。要使用不带加速器的运行时吗？",
+      "outcome": "gpu_backend_unavailable_cpu_fallback_canceled",
+      "observed_gpu": null,
+      "panel_after": {
+        "balance_cu": "redacted",
+        "cu_per_hour": 0,
+        "active_sessions": 0
+      }
+    },
+    {
+      "requested_gpu": "L4",
+      "requested_shape_label": "L4 高 RAM",
+      "requested_at": "2026-11-30T17:13:25.938Z",
+      "provider_notice": "所选的 GPU 类型不可用。您现在已连接到 T4。",
+      "outcome": "fallback_gpu_observed",
+      "observed_gpu": "Tesla T4",
+      "cell_stdout": {
+        "gpu_and_vram_mib": "Tesla T4, 15360",
+        "ram_bytes": 54750384128,
+        "content_free_bytes": 252951633920,
+        "sampled_unix": 1796058912.9037883
+      },
+      "sampled_at": "2026-11-30T17:15:12.903788Z",
+      "request_to_cell_sample_seconds_approx": 106.966,
+      "panel_active": {
+        "balance_cu": "redacted",
+        "cu_per_hour": 1.87,
+        "active_sessions": 1
+      },
+      "disconnect_and_delete_requested_at": "2026-11-30T17:15:39.052Z",
+      "panel_after_confirmed_at": "2026-11-30T17:15:50.310Z",
+      "panel_after": {
+        "balance_cu": "redacted",
+        "cu_per_hour": 0,
+        "active_sessions": 0
+      },
+      "settled_consumption_cu": null
+    },
+    {
+      "requested_gpu": "G4",
+      "requested_shape_label": "G4 High-RAM",
+      "subscription_tier": "Pro",
+      "gpu_option_selectable": true,
+      "high_ram_toggle": true,
+      "high_ram_toggle_locked": true,
+      "requested_at": "2026-11-30T17:18:20.160Z",
+      "page_closed_at": "2026-11-30T17:23:05.558Z",
+      "page_status_at_close": "正在分配运行时",
+      "observation_window_seconds": 285.398,
+      "session_manager_notice_before_close": "没有正在进行的会话",
+      "outcome": "hardware_not_observed_within_window",
+      "observed_gpu": null,
+      "cell_stdout": null,
+      "panel_after_source": "google_colab_resources",
+      "panel_after_confirmed_at": "2026-11-30T17:23:32.722Z",
+      "panel_after": {
+        "balance_cu": "redacted",
+        "cu_per_hour": 0,
+        "active_sessions": 0
+      }
+    }
+  ]
+}

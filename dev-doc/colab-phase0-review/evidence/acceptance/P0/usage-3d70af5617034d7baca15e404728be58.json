@@ -1,0 +1,17 @@
+{
+  "before": {
+    "source": "google_colab_resources",
+    "captured_at": "2026-11-30T23:24:31.701Z",
+    "balance_cu": "redacted",
+    "cu_per_hour": 0,
+    "active_sessions": 0
+  },
+  "after": {
+    "source": "google_colab_resources",
+    "captured_at": "2026-11-30T23:25:42.747Z",
+    "balance_cu": "redacted",
+    "cu_per_hour": 0,
+    "active_sessions": 0,
+    "consumed_since_before_cu": 0
+  }
+}

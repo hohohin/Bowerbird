@@ -1,0 +1,12 @@
+{
+  "source": "google_colab_sessions_and_resources_ui",
+  "observed_at": "2026-11-30T15:56:43.9115359Z",
+  "single_session_termination_authorized": true,
+  "session_list_empty": true,
+  "active_sessions": 0,
+  "balance_before_cu": "redacted",
+  "balance_after_cu": "redacted",
+  "observed_delta_cu": 0.09,
+  "cu_per_hour": 0,
+  "api_release_verified": false
+}

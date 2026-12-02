@@ -1,0 +1,170 @@
+import hashlib
+import io
+import json
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+import check_proxy_expiry as qa
+from test_check_expiry import Clock, SOURCE
+
+
+class ProxyExpiryTests(unittest.TestCase):
+    def setUp(self):
+        self.probe = qa.run_live.load_probe(SOURCE, hashlib.sha256(SOURCE.read_bytes()).hexdigest())
+        self.probe.emit = Mock()
+        self.clock = Clock()
+        self.enterContext(patch.object(qa.time, "monotonic", self.clock.monotonic))
+        self.enterContext(patch.object(qa.time, "sleep", self.clock.sleep))
+        self.name = "runtimes/test-original"
+        self.origin = datetime.now(timezone.utc)
+        self.settings = SimpleNamespace(remaining_approved_cu=Decimal(2))
+        self.before = qa.Usage(Decimal(200), Decimal(0), 0, self.origin)
+
+    def runtime(self, key, expiry):
+        return {"name": self.name, "connectionInfo": {"url": "https://test.colab.dev/base",
+                "token": key, "expireTime": (self.origin + timedelta(seconds=expiry)).isoformat()}}
+
+    def prove_candidate(self, candidate_works, old_status):
+        colab = Mock()
+        colab.runtime.side_effect = [self.runtime("candidate", 7200), self.runtime("recovery", 8000)]
+        self.probe.runtime_request = Mock(return_value=SimpleNamespace(status_code=old_status))
+        session = {"initial_access": ("oauth-original", 3650)}
+        touches = []
+
+        def local_digest(probe, http, connection, path, deadline):
+            touches.append((connection.token, path, self.clock.now))
+            if connection.token == "candidate" and not candidate_works:
+                raise probe.ProbeError("artifact", "HTTP_STATUS", 404)
+            return b"same synthetic artifact"
+
+        def record_oauth(probe, colab, session, deadline):
+            self.assertGreaterEqual(self.clock.now, 3655)
+            session["oauth_verified"] = True
+            return True
+
+        with (
+            patch.object(qa, "remaining_proxy_seconds", side_effect=lambda _: 3700 - self.clock.now),
+            patch.object(qa.check_b_forward, "check_forward"),
+            patch.object(qa, "meter_checkpoint", return_value=qa.Usage(Decimal(200), Decimal(0), 1, self.origin)),
+            patch.object(qa, "artifact_hash", side_effect=local_digest),
+            patch.object(qa, "record_oauth_expiry", side_effect=record_oauth),
+        ):
+            with self.assertRaisesRegex(self.probe.ProbeError, "EXPIRY_EVIDENCE_INCOMPLETE"):
+                qa.observe_expiry(self.probe, colab, self.name, self.runtime("initial", 3600), 4300,
+                                  session, Mock(), self.before, self.settings, Mock())
+        self.assertEqual(touches[0][0], "initial")
+        self.assertEqual(touches[1][0], "candidate")
+        self.assertGreaterEqual(touches[1][2], 3705)
+        self.assertTrue(all(touch[1] == touches[0][1] for touch in touches))
+        self.assertEqual(session["proxy_verified"], candidate_works)
+        return colab, touches
+
+    def test_old_proxy_401_does_not_hide_successful_pre_expiry_candidate(self):
+        colab, touches = self.prove_candidate(True, 401)
+        self.assertEqual(len(touches), 2)
+        self.assertEqual([call.args[1] for call in colab.runtime.call_args_list], ["proxy_renew_before_expiry"])
+
+    def test_late_recovery_does_not_count_as_pre_expiry_candidate(self):
+        colab, touches = self.prove_candidate(False, 404)
+        self.assertEqual(touches[2][0], "recovery")
+        self.assertEqual([call.args[1] for call in colab.runtime.call_args_list],
+                         ["proxy_renew_before_expiry", "proxy_recovery_after_expiry"])
+
+    def test_cpu_failure_releases_then_keeps_same_oauth_for_fallback(self):
+        self.check_combined_fallback(after_balance=199)
+
+    def test_after_balance_increase_stays_incomplete(self):
+        self.check_combined_fallback(after_balance=201)
+
+    def test_missing_after_reading_stays_incomplete(self):
+        self.check_combined_fallback(after_balance=None)
+
+    def check_combined_fallback(self, after_balance):
+        probe = self.probe
+        colab = Mock()
+        access = qa.check_expiry.Access("synthetic-client", "synthetic-secret", "synthetic-refresh", "synthetic-old", 3700)
+        lifecycle = []
+
+        def cleanup(colab, name):
+            lifecycle.append("released")
+            return True
+
+        def run_cpu(colab, run_id, seconds, bridge):
+            try:
+                bridge(colab, self.name, self.runtime("fake", 3600), self.clock.now + seconds)
+            finally:
+                probe.cleanup(colab, self.name)
+
+        def observe(probe, colab, name, runtime, deadline, session, *args):
+            if after_balance == 199:
+                raise probe.ProbeError("usage_checkpoint", "OFFICIAL_READING_UNAVAILABLE")
+            session.update(active_metered=True, mid_metered=True, proxy_verified=True)
+
+        def meter(probe, path, stage, count, deadline):
+            if stage == "before":
+                return self.before
+            self.assertEqual(lifecycle, ["released"])
+            if after_balance is None:
+                raise probe.ProbeError("usage_checkpoint", "OFFICIAL_READING_UNAVAILABLE")
+            return qa.Usage(Decimal(after_balance), Decimal(0), 0, self.origin)
+
+        def verify(probe, colab, session, ceiling):
+            self.assertIs(session["access"], access)
+            self.assertEqual(session["initial_access"], ("synthetic-old", 3700))
+            self.assertGreaterEqual(self.clock.now, 3705)
+            lifecycle.append("oauth")
+            session["oauth_verified"] = True
+            return True
+
+        def launcher(_):
+            configured = qa.run_live.load_probe(Path("mock"), "mock")
+            configured.authorize(colab.http, "synthetic-client", "synthetic-secret")
+            with self.assertRaisesRegex(probe.ProbeError, "EXPERIMENT_INCOMPLETE"):
+                configured.run_cpu(colab, uuid4(), 90, None)
+            return 1
+
+        with (
+            patch.object(qa.run_live, "load_probe", return_value=probe),
+            patch.object(qa.run_live, "main", side_effect=launcher),
+            patch.object(qa, "meter_checkpoint", side_effect=meter),
+            patch.object(qa, "observe_expiry", side_effect=observe),
+            patch.object(qa, "record_oauth_expiry", side_effect=verify),
+            patch.object(qa.check_expiry, "authorize_offline", return_value=access),
+            patch.object(probe, "cleanup", side_effect=cleanup),
+            patch.object(probe, "run_cpu", side_effect=run_cpu),
+            patch.dict(sys.modules, {"paramiko": SimpleNamespace(__version__="5.1.0")}),
+        ):
+            self.assertEqual(qa.main(["--remaining-approved-cu", "2"]), 1)
+        self.assertEqual(lifecycle, ["released", "oauth"])
+        self.assertEqual(access.token, "")
+        self.assertEqual(access.refresh_token, "")
+        final = next(call.kwargs for call in probe.emit.call_args_list if call.args[0] == "combined_expiry_summary")
+        self.assertTrue(final["oauth_expiry_verified"])
+        self.assertFalse(final["ui_metering_complete"])
+        self.assertEqual(final["provider_cleanup"], "released")
+        self.assertNotIn("synthetic-", str(probe.emit.call_args_list))
+
+    def test_meter_rejects_other_sessions_and_future_samples(self):
+        for sessions, offset, error in [(2, 0, "OTHER_SESSIONS_ACTIVE"), (1, 20, "OFFICIAL_READING_IN_FUTURE")]:
+            with self.subTest(error=error):
+                path = Mock()
+                row = {"source": qa.SOURCE, "captured_at": (self.origin + timedelta(seconds=offset)).isoformat(),
+                       "balance_cu": 200, "cu_per_hour": 1, "active_sessions": sessions}
+                path.open.return_value = io.BytesIO(json.dumps({"active": row}).encode())
+                with self.assertRaisesRegex(self.probe.ProbeError, error):
+                    qa.meter_checkpoint(self.probe, path, "active", 1, self.clock.now + 3)
+
+    def test_budget_rejects_charge_projected_over_limit(self):
+        current = qa.Usage(Decimal(199), Decimal(2), 1, self.origin)
+        with self.assertRaisesRegex(self.probe.ProbeError, "APPROVED_CU_LIMIT"):
+            qa.check_budget(self.probe, self.before, current, Decimal(2), self.clock.now + 3600)
+
+
+if __name__ == "__main__":
+    unittest.main()

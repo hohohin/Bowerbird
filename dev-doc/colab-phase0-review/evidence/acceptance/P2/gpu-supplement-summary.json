@@ -1,0 +1,15 @@
+{
+  "stage": "gpu_supplement_final",
+  "ok": false,
+  "closed_cards": [
+    {
+      "gpu": "A100",
+      "allocated": false
+    },
+    {
+      "gpu": "L4",
+      "allocated": false
+    }
+  ],
+  "observed_cumulative_cu": 0
+}

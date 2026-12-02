@@ -1,0 +1,11 @@
+[
+{"stage":"oauth_callback_waiting"},
+{"stage":"oauth_exchange","ok":true,"http_status":200},
+{"stage":"subscription","quota_header":true,"http_status":200,"ok":true,"tier_free":false},
+{"stage":"specs","quota_header":true,"http_status":200,"ok":true},
+{"stage":"runtimes","quota_header":true,"http_status":200,"ok":true},
+{"stage":"subscription","quota_header":false,"http_status":200,"ok":true,"tier_free":false},
+{"stage":"specs","quota_header":false,"http_status":200,"ok":true},
+{"stage":"runtimes","quota_header":false,"http_status":200,"ok":true},
+{"stage":"external_inspect_final","ok":false,"oauth_ok":true,"requests_recorded":6,"http_complete":true,"tier_free":false,"tier_conflict":false}
+]

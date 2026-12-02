@@ -1,0 +1,67 @@
+[
+  {
+    "stage": "comfy_native_identified",
+    "ok": true,
+    "version": "0.45.0",
+    "cpu": true
+  },
+  {
+    "stage": "comfy_native_object_info",
+    "ok": true,
+    "http_status": 200,
+    "empty_image": true,
+    "save_image": true
+  },
+  {
+    "stage": "comfy_native_upload_once",
+    "ok": true,
+    "http_status": 200,
+    "image_type": "input"
+  },
+  {
+    "stage": "comfy_native_input_readback",
+    "ok": true,
+    "http_status": 200,
+    "equal_bytes": true,
+    "bytes": 131
+  },
+  {
+    "stage": "comfy_native_ws",
+    "ok": true,
+    "http_status": 101
+  },
+  {
+    "stage": "comfy_submit_once",
+    "ok": true,
+    "http_status": 200,
+    "prompt_id": "prompt-5"
+  },
+  {
+    "stage": "comfy_native_events",
+    "ok": true,
+    "nodes_finished": 2,
+    "execution_success": true,
+    "prompt_id": "prompt-5"
+  },
+  {
+    "stage": "comfy_native_history",
+    "ok": true,
+    "http_status": 200,
+    "prompt_id": "prompt-5"
+  },
+  {
+    "stage": "comfy_native_view",
+    "ok": true,
+    "http_status": 200,
+    "width": 64,
+    "height": 32,
+    "bytes": 357,
+    "png_sha256": "e216e76e18aa304d6bc085c37ff0e0d0707022721bcf971de43aac44b75d47c4",
+    "pixels_verified": true
+  },
+  {
+    "stage": "native_harness_closed",
+    "local_process_exited": true,
+    "listener_closed": true
+  }
+]

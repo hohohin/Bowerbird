@@ -1,0 +1,22 @@
+[
+{"stage":"gpu_live_start","gpu":"L4"},
+{"stage":"gpu_inventory_start","gpu":"L4","run_id":"ac39939f-a35d-4f2c-8c7f-d79eb9d4c5ab","first_reading_seconds":75,"work_window_seconds":120,"release_readback_seconds":24},
+{"stage":"usage_checkpoint_wait","checkpoint":"before","expected_sessions":0,"checkpoint_opened_at":"2026-11-30T22:15:04.683359+00:00"},
+{"stage":"usage_checkpoint","checkpoint":"before","measurement_source":"google_colab_resources","balance_cu":"redacted","cu_per_hour":0,"active_sessions":0,"captured_at":"2026-11-30T22:15:18.085000+00:00"},
+{"stage":"gpu_specs","ok":true,"gpu":"L4","selected_shape":"standard","automatically_selected":true},
+{"stage":"gpu_runtime_limit","ok":true,"account_runtimes":0},
+{"stage":"create_operation","ok":true,"elapsed_seconds":18.35},
+{"stage":"read_runtime","ok":true,"gpu":"L4"},
+{"stage":"usage_checkpoint_wait","checkpoint":"active","expected_sessions":1,"checkpoint_opened_at":"2026-11-30T22:15:46.922200+00:00"},
+{"stage":"usage_checkpoint","checkpoint":"active","measurement_source":"google_colab_resources","balance_cu":"redacted","cu_per_hour":2.33,"active_sessions":1,"captured_at":"2026-11-30T22:16:07.432000+00:00","consumed_since_before_cu":0},
+{"stage":"usage_budget","ok":true,"observed_cu_delta":0,"estimated_remaining_cu":0.087375},
+{"stage":"gpu_inventory","ok":true,"requested_gpu":"L4","gpu_model":"NVIDIA L4","gpu_memory_mib":23034,"ram_total_bytes":56863301632,"ram_available_bytes":55182426112,"disk_available_bytes":252951638016,"region":"unavailable"},
+{"stage":"delete","ok":true,"http_status":200},
+{"stage":"delete_readback","ok":true,"http_status":404},
+{"stage":"usage_checkpoint_wait","checkpoint":"after","expected_sessions":0,"checkpoint_opened_at":"2026-11-30T22:16:17.238369+00:00"},
+{"stage":"usage_checkpoint","checkpoint":"after","measurement_source":"google_colab_resources","balance_cu":"redacted","cu_per_hour":0,"active_sessions":0,"captured_at":"2026-11-30T22:16:30.680000+00:00","consumed_since_before_cu":0},
+{"stage":"gpu_usage_delta","ok":true,"gpu":"L4","observed_total_cu":0,"this_gpu_observed_cu":0},
+{"stage":"gpu_inventory_final","ok":true,"gpu":"L4","released":true},
+{"stage":"gpu_inventory_series","ok":true,"released_gpus":1,"unavailable_gpus":[],"observed_cu":0,"observed_cu_includes_cpu":true},
+{"stage":"gpu_live_final","ok":true,"evidence_writable":true}
+]

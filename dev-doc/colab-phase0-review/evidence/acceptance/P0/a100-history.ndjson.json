@@ -1,0 +1,7 @@
+[
+{"stage":"oauth_callback_waiting"},
+{"stage":"oauth_exchange","ok":true,"http_status":200},
+{"stage":"operation_list","page":1,"http_status":200},
+{"stage":"operation_target","target":1,"matched":false,"ambiguous":false,"scan_complete":true},
+{"stage":"operation_target","target":2,"matched":false,"ambiguous":false,"scan_complete":true}
+]
