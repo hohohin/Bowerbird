@@ -216,8 +216,13 @@ export async function verifyShotBoardDelivery(page, url) {
     await button(region,title).click();
     const setup=page.getByRole("dialog",{name:title,exact:true});
     const target=setup.getByRole("combobox",{name:"目标项目"});
-    assert.equal(await target.inputValue(),"p");
-    await target.selectOption("q"); await target.selectOption("p");
+    const initialProject = await page.evaluate(() => window.store.getState().projects.find(project => project.id === "p").name);
+    assert.equal(await target.innerText(), initialProject);
+    for (const projectName of ["其他项目", initialProject]) {
+      await target.click();
+      await page.getByRole("listbox", { name: "目标项目" }).getByRole("option", { name: projectName, exact: true }).click();
+      assert.equal(await target.innerText(), projectName);
+    }
     await button(setup,"生成到画板").click();
     const result=page.getByRole("dialog",{name:existing?"已在项目画板中":"已发送到画板",exact:true});
     await result.waitFor();

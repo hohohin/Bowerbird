@@ -73,6 +73,14 @@ macOS 的双架构回执单独维护。[macOS 全量发布验收](../macOS/RELEA
 
 发布模式本地候选在断网的干净 Windows 11 Sandbox 通过安装及首次启动验证。沙盒先就绪微软独立版 WebView2，Bowerbird 安装器随后自行安装 VC++ x64 14.44.35211，并成功启动加载系统运行库的桌面窗口。[验收回执](../project_logs/2026-11-30-windows-nsis-vcredist.md) · [打包说明](../Windows/README.md#构建安装包)
 
+## Windows 26.12.203 已公开发布（2026-12-02）
+
+冻结源码 `f68616759`，标签 `v26.12.203`，SQLite 0067。改善连接文件夹的缩略图排列、视频分析报价与批量范围，实时显示转录进度，修复部分网页视频的读取问题。Colab 接入限在线核验且 OAuth 配置有效的测试账号，真实账号端到端验收及 Google OAuth 审核待完成。
+
+TypeScript、Vite 生产构建、五组桌面回归及安装器静态校验通过。视频分镜用例按实际项目选择器切换后复验通过。Colab 客体脚本在 Windows 上完成 8 项离线测试，1 项符号链接测试因宿主权限跳过。Rust 原生累计 1701 项通过，77 项按配置忽略。即梦 CLI 合成用例首次因宿主无法使用独立凭据而失败，同一测试程序在禁网 Windows Sandbox 中复测通过。
+
+官网和 Windows 自动更新已切换，CDN 完整回读及 Tauri 验签通过，安装包 SHA-256 为 `46ae672fdf2fd18f6bbad0867d05d14e5dbc8b1cdac24f7ba82e004c1aec3b61`。按授权跳过应用安装器 Authenticode。回滚目标为 26.12.202 的官网目录 `/opt/bowerbird/website-releases/20261202-colab-legal-pages`，隐私政策和服务条款两页按线上原文哈希验收。旧版应用内升级仍待验证。回执目录 `.tmp/release-windows-26.12.203/`。[Windows 安装包](https://cdn.bowerbird.cn/windows_package/Bowerbird_26.12.203_x64-setup.exe)
+
 ## Windows 26.12.202 已公开发布（2026-12-02）
 
 冻结源码 `f776dc59a`，标签 `v26.12.202`，SQLite 0067。修正 EXIF 方向影响的尺寸、缩略图和预览，改善目录折叠、标签与项目导航及视频批量入口。新生成卡沿用星标默认模型。失败的生成保留历史，画板隐藏空会话卡。本机 H3 允许一小时生成，超时后可按原任务恢复。视频计费配套源码在 dev，本次交付覆盖 Windows 下载和更新通道，生产视频计费以已在线 Cloud 能力为准。
