@@ -33,7 +33,7 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 
 | 范围 | 当前状态与证据 |
 |---|---|
-| Windows | 公开版 **26.12.201**，产品源码 `5884ccdb6`，SQLite **0067**。官网与自动更新已验签，隔离 Windows 已完成旧版安装、更新及新版启动。[发布与回滚](dev-doc/DESKTOP-UPDATES.md#windows-2612201-已公开发布2026-12-02) |
+| Windows | 公开版 **26.12.202**，产品源码 `f776dc59a`，SQLite **0067**。官网及自动更新公网验证通过。[发布与回滚](dev-doc/DESKTOP-UPDATES.md#windows-2612202-已公开发布2026-12-02) |
 | macOS | 公开通道为 Apple Silicon **26.10.801**、Intel **26.10.1501**。Apple Silicon 26.11.2403 本地签名测试包已交付 R2 独立目录。Mac 源码统一至 `dev` 26.11.2403／SQLite 0062。ARM 构建、Rust 全量和隔离 WKWebView 烟测通过，负责人已确认真实登录及线上 DSH · Cloud v2 验收通过。[桌面自动更新](dev-doc/DESKTOP-UPDATES.md) · [Mac 正式验收](macOS/RELEASE-READINESS.md) · [源码收口验证](macOS/DEV-CONVERGENCE-2026-11-24.md) |
 | 浏览器扩展 | Windows 公开桌面包内为 **0.5.3**。新版本合并多标签页心跳和批量连接，桌面能提示扩展更新。更新文件后在浏览器重新加载并刷新采集网页。[版本与验收](apps/extension/README.md) |
 | Cloud 与官网 | Cloud 网关、原请求恢复和 VPS 定时巡检已上线。微信 Native v3 已开放公开购买，注册及 Pro 月度赠币已启用。Seedance 2.5 已开三档，分层已部署。GPT／Flash 未启价，Studio 未新增销售。[部署](apps/cloud/DEPLOY.md) · [微信支付](apps/cloud/WECHATPAY.md) · [现行定价](dev-doc/Bowerbird定价方案v2-订阅积分制.md) |
@@ -57,12 +57,11 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 
 ### 近期里程碑
 
+- **2026-12-02｜Windows 26.12.202 已公开发布。** 改进 EXIF 方向、本机 H3 恢复、素材库导航和批量视频入口。[发布记录](dev-doc/DESKTOP-UPDATES.md#windows-2612202-已公开发布2026-12-02)
+
 - **2026-12-02｜Windows 26.12.201 已公开发布。** 画板剪辑、配乐、旁白与成片导出进入 Windows 公开通道。桌面订阅与充值跳转官网办理。[发布与回滚](dev-doc/DESKTOP-UPDATES.md#windows-2612201-已公开发布2026-12-02)
 
 - **2026-12-01｜画板播放线与角色声音源码存档。** 画板支持镜头剪辑、审片、配乐与旁白及混音导出。Agent 可按本轮授权检索与编辑播放线。角色声音新增 VoxCPM2 提示词原会话续聊。[存档与验证](project_logs/2026-12-01-playline-voice-archive.md)
-
-- **2026-11-30｜画板、Agent 对话详情与 MCP 源码存档。** 画板收拢为单一视图，调整工具栏、撤销重做与中键滚轮缩放。对话详情按会话来源展示控件，本机 Codex 使用专属样式。MCP 支持导出已检出的关联工作树。[存档与验证](project_logs/2026-11-30-canvas-agent-mcp-archive.md)
-
 
 ## 关键约定
 
