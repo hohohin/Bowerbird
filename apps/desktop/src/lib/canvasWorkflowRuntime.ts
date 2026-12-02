@@ -9,7 +9,7 @@ import { cloudChatEndedMessage, cloudChatPaymentRejection, cloudTextRunError } f
 import { activeTriggerSchedule, advanceTriggerSchedule, triggerScheduleOccurrence, workflowTriggerMode } from "./workflowTriggerSchedule";
 import { normalizeWorkflowLocalVideo, workflowNodeRequiresPro, workflowTitle, workflowCardWidth, workflowCompletionTriggers, h3CardDraft, h3DraftForResult, h3ImageOptimizationPreview, h3OriginalPrompt, h3PromptPatch, isH3ImageCard } from "./canvasWorkflow";
 import { isWorkflowProDenied } from "./workflowEntitlement";
-import { runWorkflowComfyVideo,
+import { localGenerationPollTimeout, runWorkflowComfyVideo,
   type WorkflowCardExecution, type WorkflowCardStart as CardStart, type WorkflowImageSessionInput } from "./canvasWorkflowCardExecutors";
 import { planAutomaticConnection, contentCardAcceptsMedia, type AutomaticOutput } from "./workflowAutoConnect";
 import { isAudioPath } from "./audioMedia";
@@ -1679,9 +1679,10 @@ export class CanvasWorkflowController {
       this.document.nodes.map(candidate => candidate.id === node.id ? { ...candidate, outputs, outputPorts: ports } : candidate));
   }
 
-  private async waitForPoll(runId: string, nodeId: string, started: number, interval: number, halted: () => boolean, status: "waiting" | "pending" = "waiting") {
+  private async waitForPoll(runId: string, nodeId: string, started: number, interval: number, halted: () => boolean,
+    status: "waiting" | "pending" = "waiting", timeout = workflowPollTimeout) {
     if (halted()) return false;
-    const remaining = workflowPollTimeout - (Date.now() - started);
+    const remaining = timeout - (Date.now() - started);
     const signal = this.executionAborts.get(runId)?.signal;
     if (remaining > 0 && !signal?.aborted) await new Promise<void>(resolve => {
       const finish = () => {
@@ -1693,7 +1694,7 @@ export class CanvasWorkflowController {
       signal?.addEventListener("abort", finish, { once: true });
     });
     if (halted()) return false;
-    if (Date.now() - started < workflowPollTimeout) return true;
+    if (Date.now() - started < timeout) return true;
     await this.step(runId, nodeId, { status, error: "等待结果超时，请稍后继续查询原任务。" });
     return false;
   }
@@ -1707,13 +1708,18 @@ export class CanvasWorkflowController {
       if (halted()) return false;
       const current = readLatest ? readLatest(canvas.nodes) : values;
       let pending = false;
+      let timeout = workflowPollTimeout;
       const resolved = new Map<string, string[]>();
       for (const id of new Set(current.flatMap(value => value.nodeIds ?? []))) {
         const session = canvas.nodes.find(item => item.id === id && item.kind === "prompt" && item.hiddenAt == null);
         if (!session) throw new Error("上游生成会话已不存在，请检查原任务");
-        const status = canvasNodePayload(session).status;
-        if (status && ["failed", "cancelled", "canceled"].includes(status)) throw new Error("上游生成任务未成功，请在原生成会话中查看原因");
-        if (status !== "done") { pending = true; continue; }
+        const { status, provider } = canvasNodePayload(session);
+        if (status && ["failed", "cancelled", "canceled", "cancelled_local"].includes(status)) throw new Error("上游生成任务未成功，请在原生成会话中查看原因");
+        if (status !== "done") {
+          pending = true;
+          if (typeof provider === "string" && provider && !isCloudProvider(provider)) timeout = localGenerationPollTimeout;
+          continue;
+        }
         const latest = latestWorkflowSessionImage(session, canvas.nodes);
         if (!latest?.assetId) throw new Error("上游生成会话未返回可用图片");
         resolved.set(id, [latest.assetId]);
@@ -1722,7 +1728,7 @@ export class CanvasWorkflowController {
         for (const value of current) value.assetIds = [...new Set([...(value.assetIds ?? []), ...(value.nodeIds ?? []).flatMap(id => resolved.get(id) ?? [])])];
         return true;
       }
-      if (!await this.waitForPoll(runId, node.id, started, 1500, halted, "pending")) return false;
+      if (!await this.waitForPoll(runId, node.id, started, 1500, halted, "pending", timeout)) return false;
     }
     return false;
   }

@@ -20,6 +20,8 @@ import { workflowLoopItems, workflowLoopOutputs, validateLoopItems, validateLoop
 import { workflowGenerationProvider, workflowProviderIssue } from "./workflowProviderIssue";
 import { resolveVideoCardOutputs } from "./workflowVideoFrames";
 
+export const localGenerationPollTimeout = 60 * 60_000;
+
 type Halted = () => boolean;
 type Inputs = Record<string, WorkflowValue[]>;
 
@@ -42,7 +44,7 @@ export interface WorkflowCardExecution {
   progress(runId: string, nodeId: string, detail: string, videoProgress?: import("./comfyVideo").ComfyVideoProgress): void;
   finish(runId: string, node: WorkflowNode, outputs: Record<string, WorkflowValue>, ports?: WorkflowNode["outputPorts"]): Promise<void>;
   isStopped(runId: string): boolean;
-  waitForPoll(runId: string, nodeId: string, started: number, interval: number, halted: Halted, status?: "waiting" | "pending"): Promise<boolean>;
+  waitForPoll(runId: string, nodeId: string, started: number, interval: number, halted: Halted, status?: "waiting" | "pending", timeout?: number): Promise<boolean>;
   stopBeforeDispatch(runId: string): Promise<void>;
   resolveInputGenerations(runId: string, node: WorkflowNode, values: WorkflowValue[], halted: Halted,
     started?: number, readLatest?: (canvas: CanvasNode[]) => WorkflowValue[]): Promise<boolean>;
@@ -222,9 +224,9 @@ export async function runWorkflowComfyVideo(host: WorkflowCardExecution, runId: 
   const id = node.id, step = host.run(runId).steps[id], accountId = host.run(runId).accountId;
   const optimizedForThisRun = !!(step.comfyAutoGeneration?.input && step.comfyOptimization?.result);
   let jobId = step.jobId;
-  let result: ComfyVideoStatus;
+  let result: ComfyVideoStatus | null;
   let terminalFailure = false;
-  const pollStarted = Date.now();
+  let pollStarted = Date.now();
   let deliveryPending = false;
   const prepare = async (endpoint: string, mode: ComfyVideoMode, recovery?: { installation?: string | null }) => {
     let environment = await comfyEnvironment(recovery ? "recover" : "prepare", endpoint, undefined, recovery?.installation ?? undefined, mode);
@@ -233,7 +235,7 @@ export async function runWorkflowComfyVideo(host: WorkflowCardExecution, runId: 
       if (environment.phase === "ready") return environment.endpoint;
       if (environment.phase !== "starting" && environment.phase !== "installing") throw new Error(environment.message);
       host.progress(runId, id, environment.message);
-      if (!await host.waitForPoll(runId, id, pollStarted, 1000, halted)) break;
+      if (!await host.waitForPoll(runId, id, pollStarted, 1000, halted, "waiting", localGenerationPollTimeout)) break;
       environment = await comfyEnvironment("status", endpoint, undefined, undefined, mode);
     }
     return null;
@@ -247,7 +249,7 @@ export async function runWorkflowComfyVideo(host: WorkflowCardExecution, runId: 
         if (!String(error).includes("本机服务查询暂时中断") || attempt >= 3 || halted()) throw error;
       }
       host.progress(runId, id, "本机服务响应较慢，正在重试查询…");
-      if (!await host.waitForPoll(runId, id, pollStarted, 2000, halted)) throw new Error("原任务等待结束");
+      if (!await host.waitForPoll(runId, id, pollStarted, 2000, halted, "waiting", localGenerationPollTimeout)) return null;
     }
   };
   try {
@@ -271,9 +273,11 @@ export async function runWorkflowComfyVideo(host: WorkflowCardExecution, runId: 
       }
       start?.release();
       result = await comfyVideo("start", host.projectId, jobId, input);
+      pollStarted = Date.now();
     } else {
       await host.step(runId, id, { status: "running", error: undefined });
       result = await queryStatus(jobId);
+      if (!result) return;
     }
     let restarted = false;
     while (!halted()) {
@@ -289,6 +293,7 @@ export async function runWorkflowComfyVideo(host: WorkflowCardExecution, runId: 
         if (!endpoint || halted()) return;
         if (endpoint !== original) throw new Error("原任务使用的本机视频服务暂不可用。");
         result = await queryStatus(jobId);
+        if (!result) return;
         if (result.status === "unknown") {
           terminalFailure = true;
           throw new Error("本机视频服务已恢复，未找到上次任务的结果。可以点击运行重新生成。");
@@ -310,8 +315,9 @@ export async function runWorkflowComfyVideo(host: WorkflowCardExecution, runId: 
       }
       if (result.status === "unknown") { await host.step(runId, id, { status: "waiting", error: result.message }); return; }
       host.progress(runId, id, result.message, result.progress ?? undefined);
-      if (!await host.waitForPoll(runId, id, pollStarted, 2000, halted)) return;
+      if (!await host.waitForPoll(runId, id, pollStarted, 2000, halted, "waiting", localGenerationPollTimeout)) return;
       result = await queryStatus(jobId);
+      if (!result) return;
     }
   } catch (error) {
     if (halted()) return;

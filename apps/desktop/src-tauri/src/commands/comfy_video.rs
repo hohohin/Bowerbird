@@ -436,7 +436,7 @@ async fn poll(http: &reqwest::Client, db: &Database, paths: &LibraryPaths, path:
     if let Some(message) = &record.failure { return Ok(status("failed",message)); }
     if !record.submitted { return Ok(status("failed","尚未提交到 ComfyUI，请停止后重新运行")); }
     let base = endpoint(&record.input.endpoint)?;
-    let query = |url: String| http.get(url).timeout(Duration::from_secs(18));
+    let query = |url: String| http.get(url).timeout(Duration::from_secs(30));
     let offline = || {
         let mut result = status("offline", "本机视频服务已断开。");
         if super::comfy_setup::owned_video_port(&base) && record.installation.is_some() {
