@@ -55,16 +55,16 @@ try {
     };
     window.videoTranscripts = transcripts;
     window.visualAnalysisAvailable = false;
+    window.previewTags = { plain: [{ name: '初始标签', source: 'auto', origin: 'local' }], metered: [] };
     let visualStarted = false;
     let meteredVisualStarted = false;
-    let tagsApplied = false;
     HTMLElement.prototype.scrollIntoView = function (...args) {
       if (this.dataset.generationTurnKey) window.previewTurns.push(this.dataset.generationTurnKey);
       return scrollIntoView.apply(this, args);
     };
     window.__TAURI_INTERNALS__.invoke = (command, args = {}) => {
-      if (command === 'list_asset_tags' && args.assetId === 'metered') {
-        return Promise.resolve(tagsApplied ? [{ name: '长镜头', source: 'auto', origin: 'local' }] : []);
+      if (command === 'list_asset_tags' && Object.hasOwn(window.previewTags, args.assetId)) {
+        return Promise.resolve(window.previewTags[args.assetId]);
       }
       if (!['generation_history', 'video_analysis_get', 'video_analysis_capabilities', 'video_analysis_quote', 'video_analysis_progress', 'video_analysis_start', 'video_text_tags_status', 'video_text_tags_start', 'video_transcript_capabilities', 'video_transcript_get', 'video_transcript_quote', 'video_transcript_start'].includes(command)) {
         return invoke(command, args);
@@ -90,7 +90,7 @@ try {
         : { available: false, hasTranscript: false, hasDescription: false, credits: null });
       if (command === 'video_text_tags_start') {
         if (window.simulateTagReplyLost) return Promise.reject({ message: '视频打标签请求状态未确认，请按原请求重试', retrySameRequest: true });
-        tagsApplied = true;
+        window.previewTags[args.assetId] = [{ name: '长镜头', source: 'auto', origin: 'local' }];
         return Promise.resolve({ appliedCount: 1, actualMilli: 9 });
       }
       if (command === 'video_transcript_capabilities') return window.transcriptCapabilities === 'offline'
@@ -151,6 +151,24 @@ try {
   const modal = page.getByRole('dialog', { name: '视频与生成记录预览', exact: true });
   const workspace = page.getByRole('dialog', { name: '视频分析工作区', exact: true });
   const detail = modal.getByRole('region', { name: '视频详情', exact: true });
+  const cloudTags = detail.getByRole('region', { name: '云端打标签', exact: true });
+  const assignedTag = name => detail.getByRole('button', { name: `移除标签 ${name}`, exact: true });
+  const assertSingleDetailCards = async stage => {
+    assert.equal(await detail.locator('.asset-tags').count(), 1, `${stage}: 标签卡片`);
+    assert.equal(await detail.getByRole('button', { name: '添加标签', exact: true }).count(), 1, `${stage}: 添加标签按钮`);
+    assert.equal(await cloudTags.count(), 1, `${stage}: 云端打标签区域`);
+    assert.equal(await detail.locator('.asset-detail-card').filter({
+      has: page.getByText('来源', { exact: true }),
+    }).count(), 1, `${stage}: 来源卡片`);
+  };
+  const refreshDetailTags = async (assetId, name) => {
+    await page.evaluate(({ assetId, name }) => {
+      window.previewTags[assetId] = [...window.previewTags[assetId], { name, source: 'auto', origin: 'local' }];
+      window.emitFixtureEvent('library://assets-changed', { assetTagIds: [assetId] });
+    }, { assetId, name });
+    await assignedTag(name).first().waitFor();
+    await assertSingleDetailCards(`${assetId} after tag refresh`);
+  };
   const history = modal.getByRole('region', { name: '生成记录', exact: true });
   const transcript = workspace.getByRole('region', { name: '转录文稿', exact: true });
   const player = modal.getByRole('region', { name: '视频播放器' });
@@ -178,6 +196,11 @@ try {
     }
   };
   await open('plain', false);
+  await detail.getByText('转录 · 7 Bcoin', { exact: true }).waitFor();
+  await cloudTags.getByText('先转录文稿或生成画面描述。', { exact: true }).first().waitFor();
+  await assignedTag('初始标签').first().waitFor();
+  await assertSingleDetailCards('plain after initial loads');
+  await refreshDetailTags('plain', '普通视频刷新标签');
   assert.equal(await history.count(), 0);
   const plainStage = await media.boundingBox();
   assert.ok((await detail.boundingBox()).x > plainStage.x, 'ordinary video keeps details on the right');
@@ -323,18 +346,22 @@ try {
   });
   await open('metered', false);
   await detail.getByText('转录 · 1 Bcoin', { exact: true }).waitFor();
-  const tags = detail.getByRole('region', { name: '云端打标签', exact: true });
   const tagConfirmation = page.getByRole('dialog', { name: '确认云端打标签' });
-  const tagButton = tags.getByRole('button', { name: '云端打标签 · 1 Bcoin' });
+  const tagButton = cloudTags.getByRole('button', { name: '云端打标签 · 1 Bcoin' });
+  await tagButton.first().waitFor();
+  await assertSingleDetailCards('metered after initial loads');
   await tagButton.click();
   await tagConfirmation.getByText('按实际 Token 消耗结算 · 1 Bcoin').waitFor();
   await tagConfirmation.getByRole('button', { name: '确认', exact: true }).click();
-  await tags.getByRole('alert').waitFor();
+  await cloudTags.getByRole('alert').waitFor();
+  await assertSingleDetailCards('metered after cloud tag error');
   await page.evaluate(() => { window.simulateTagReplyLost = false; });
   await tagButton.click();
   await tagConfirmation.getByRole('button', { name: '确认', exact: true }).click();
-  await tags.getByRole('status').getByText('已应用 1 个标签 · 实际扣除 0.009 Bcoin').waitFor();
-  await detail.getByRole('button', { name: '移除标签 长镜头', exact: true }).waitFor();
+  await cloudTags.getByRole('status').getByText('已应用 1 个标签 · 实际扣除 0.009 Bcoin').waitFor();
+  await assignedTag('长镜头').first().waitFor();
+  await assertSingleDetailCards('metered after applying cloud tags');
+  await refreshDetailTags('metered', '实际消耗视频刷新标签');
   const tagCalls = await page.evaluate(() => window.calls.filter(call => call.command === 'video_text_tags_start').map(call => call.args));
   assert.equal(tagCalls.length, 2);
   assert.equal(tagCalls[0].pricingVersion, 20261201);

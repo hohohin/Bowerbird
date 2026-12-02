@@ -1317,8 +1317,8 @@ export function AssetDetail({ onExploreSource = (url) => { void open(url); }, se
           </div>
 
           }
-          {id && <AssetTagPicker key={id} assetId={id} tags={tags} onChange={setTags}/>}
-          {panelOnly && videoAsset && id && <VideoTextTags key={id} assetId={id} onTagsChanged={setTags} onOpenAnalysis={onOpenVideoAnalysis}/>}
+          {id && <AssetTagPicker key={`tags:${id}`} assetId={id} tags={tags} onChange={setTags}/>}
+          {panelOnly && videoAsset && id && <VideoTextTags key={`video-text-tags:${id}`} assetId={id} onTagsChanged={setTags} onOpenAnalysis={onOpenVideoAnalysis}/>}
 
             </>
           )}
