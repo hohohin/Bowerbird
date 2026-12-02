@@ -20,8 +20,26 @@ try {
   await anonymous.route(manifestUrl, route => route.fulfill({headers:{'content-type':'application/vnd.apple.mpegurl','access-control-allow-origin':'https://www.pinterest.com','access-control-allow-credentials':'false'},body:'#EXTM3U\n#EXT-X-ENDLIST'}));
   assert.deepEqual(await anonymous.evaluate(url => window.__bbSourceVideo.manifestBase(url,'anonymous-manifest',false), manifestUrl), {type:'cors',ok:true}, 'Pinterest public CDN allows only credential-free CORS reads');
   assert.deepEqual(await anonymous.evaluate(url => window.__bbSourceVideo.manifestBase(url,'credentialed-manifest'), manifestUrl), {type:'unknown'}, 'the default remains credentialed for other capture requests');
+  const imageUrl = 'https://cdn.example/wildcard.png';
+  const imageBytes = Buffer.from([0, 128, 255]);
+  await anonymous.route(imageUrl, route => route.fulfill({headers:{'content-type':'image/png','access-control-allow-origin':'*'},body:imageBytes}));
+  assert.equal(await anonymous.evaluate(async url => {
+    try { await window.__bbSourceVideo.open(url, 100, 'credentialed-image'); return ''; }
+    catch (error) { return error.message; }
+  }, imageUrl), 'resource-network-unavailable');
+  const wildcardImage = await anonymous.evaluate(async url => {
+    const opened = await window.__bbSourceVideo.open(url, 100, 'anonymous-image', false);
+    const chunks = [];
+    for (;;) {
+      const chunk = await window.__bbSourceVideo.read(opened.id);
+      chunks.push(chunk.data);
+      if (chunk.eof) return {url:opened.url, chunks};
+    }
+  }, imageUrl);
+  assert.equal(wildcardImage.url, imageUrl);
+  assert.deepEqual(Buffer.concat(wildcardImage.chunks.map(chunk => Buffer.from(chunk, 'base64'))), imageBytes);
   await anonymous.close();
-  console.log('source video: anonymous Pinterest manifest and credentialed default passed');
+  console.log('source video: anonymous Pinterest manifest and wildcard CORS image passed, with credentialed defaults preserved');
   const blob = await pageFor();
   assert.equal(await blob.evaluate(() => typeof window.__bbSourceVideo?.open), 'function', 'the source renderer exposes bounded reading to native code');
   const result = await blob.evaluate(async () => {

@@ -17,6 +17,8 @@ const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 const video = await readFile("src-tauri/tests/fixtures/media/fragmented.mp4");
 const visualScript = await readFile("src/lib/explorerDragVisual.js", "utf8");
 const visualImage = '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160"><path fill="#587c91" d="M40 20h120v120H40z"/><path fill="white" d="M200 20h100v120H200z"/></svg>';
+const coepPageUrl = "http://127.0.0.1:1558/coep-fixture";
+const coepMediaBase = "http://127.0.0.1:1559/coep/";
 const servers = [];
 async function serve(port, handler) {
   const server = createServer(handler); servers.push(server);
@@ -33,11 +35,34 @@ await serve(1558, (req, res) => {
   if (req.url === "/oversized-image.png") { res.writeHead(200, { "Content-Type": "image/png", "Content-Length": 1025 }); res.end(Buffer.alloc(1025)); return; }
   if (req.url === "/refused-image.png") { res.writeHead(403); res.end(); return; }
   res.setHeader("Content-Type", "text/html");
+  if (req.url === "/coep-fixture") {
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+    res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+    res.end("<html><body>COEP fixture</body></html>");
+    return;
+  }
   if (req.url === "/visual-fixture") { res.end('<html><body style="padding:30px"><img id="visual-image" width="320" height="160" src="http://127.0.0.1:1559/visual.svg"></body></html>'); return; }
   res.end(`<html><body><h1>${req.headers.cookie?.includes("explorerSession=logged-in") ? "logged in" : "logged out"}</h1><a href="/login">Login</a><a href="/pin/123"><img id="image" draggable="true" style="width:150px;height:150px" src="http://127.0.0.1:1559/small.png" srcset="http://127.0.0.1:1559/small.png 1x, http://127.0.0.1:1559/protected.png 2x"></a><video id="video" controls muted style="display:block;width:320px;height:180px" poster="http://127.0.0.1:1559/protected.png" src="http://127.0.0.1:1559/video.mp4"></video></body></html>`);
 });
 await serve(1559, (req, res) => {
   imageRequests++;
+  if (req.url.startsWith("/coep/")) {
+    res.setHeader("Cache-Control", "no-store");
+    const hasSession = req.headers.cookie?.includes("explorerSession=logged-in");
+    if (req.url === "/coep/public.png" || req.url === "/coep/public.mp4") {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+    } else if (req.url === "/coep/session.png" || req.url === "/coep/refused.png") {
+      res.setHeader("Access-Control-Allow-Origin", new URL(coepPageUrl).origin);
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+      // The refused resource is readable anonymously, so a retry would mask its 403.
+      if (req.url === "/coep/session.png" && !hasSession) { res.writeHead(401); res.end(); return; }
+      if (req.url === "/coep/refused.png" && hasSession) { res.writeHead(403); res.end(); return; }
+    } else if (req.url === "/coep/same-origin.png") {
+      res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+    }
+    if (req.url === "/coep/public.mp4") { res.setHeader("Content-Type", "video/mp4"); res.end(video); return; }
+    res.setHeader("Content-Type", "image/png"); res.end(png); return;
+  }
   if (req.url === "/html") { res.setHeader("Content-Type", "text/html"); res.end("<html>Login required</html>"); return; }
   if (!req.headers.cookie?.includes("explorerSession=logged-in")) { res.writeHead(401); res.end("login required"); return; }
   if (req.url === "/visual.svg") { res.setHeader("Content-Type", "image/svg+xml"); res.end(visualImage); return; }
@@ -307,6 +332,35 @@ async function verifyNativeVisual(main, source) {
   await main.evaluate(() => window.__TAURI_INTERNALS__.invoke('navigate_source_browser', { url: 'http://127.0.0.1:1558/fixture' }));
   await source.locator('#video').waitFor();
 }
+
+async function verifyCoepCapture(main, source) {
+  const navigate = url => main.evaluate(url => window.__TAURI_INTERNALS__.invoke("navigate_source_browser", { url }), url);
+  await navigate(coepPageUrl);
+  await source.waitForURL(coepPageUrl, { waitUntil: "domcontentloaded" });
+  assert.equal(await source.evaluate(() => crossOriginIsolated), true, "the WebView2 fixture applies COOP and COEP");
+  assert.equal(await source.evaluate(() => document.cookie.includes("explorerSession=")), false, "the login cookie is HttpOnly");
+
+  let captureId = 30;
+  const capture = (resource, mediaKind = "image") => main.evaluate(args => window.__TAURI_INTERNALS__.invoke("smoke_capture_resource", args), {
+    url: new URL(resource, coepMediaBase).href, pageUrl: coepPageUrl, captureId: String(captureId++).padStart(32, "0"), mediaKind,
+  });
+  for (const [resource, mediaKind, expected] of [
+    ["public.png", "image", png],
+    ["public.mp4", "video", video],
+    ["session.png", "image", png],
+  ]) {
+    assert.deepEqual(Buffer.from(await capture(resource, mediaKind), "base64"), expected, resource);
+  }
+  for (const resource of ["same-origin.png", "no-headers.png"]) {
+    await assert.rejects(capture(resource), /网站未允许读取图片，请刷新网页后重试。/, resource);
+  }
+  await assert.rejects(capture("refused.png"), /网站拒绝读取图片，请确认已登录或刷新网页。/);
+  console.log("PASS native COEP capture reads wildcard CORS image/video and HttpOnly-cookie image bytes, and preserves CORP, no-CORS and credentialed 403 denials");
+
+  const fixtureUrl = new URL("/fixture", coepPageUrl).href;
+  await navigate(fixtureUrl);
+  await source.waitForURL(fixtureUrl, { waitUntil: "domcontentloaded" });
+}
 try {
   let { main, source } = await start();
   assert.equal(await source.locator("h1").textContent(), "logged out");
@@ -324,6 +378,7 @@ try {
     await assert.rejects(main.evaluate(args => window.__TAURI_INTERNALS__.invoke("smoke_capture_resource", args), args), error => String(error).includes(reason));
   }
   console.log("PASS native image capture keeps empty, size limit and same-origin denial reasons specific to images");
+  await verifyCoepCapture(main, source);
   // Source-generated data crosses into the second isolated WebView through CDP.
   // This exercises each browser's real drag handling, not Windows' OS drag loop.
   await main.evaluate(() => {
@@ -462,6 +517,7 @@ try {
   assert.deepEqual(Buffer.from(restored, "base64"), png);
   await stop(main);
   console.log(JSON.stringify({ ok: true, nativeWebView2: true, noteTextSelectionWithoutCapture: true, spotlightDimRestoresWithoutReload: true, spotlightSurvivesPageReload: true, browserGeneratedDragTransferredViaCdp: true, crossOriginImageWithoutCors: true, authenticatedVideoDragTransferredWithoutPosterFallback: true, partialVideoRejected: true,
+    coepWildcardCorsImageAndVideo: true, coepCredentialedCorsImage: true, coepCorsAndCorpDenials: true, coepCredentialedDenialDoesNotRetry: true,
     httpOnlyCookiePersistedAcrossRestart: true, reopenPreservesDocumentFormAndScroll: true, remoteIpcDenied: true, dragMetadata: payload, imageRequests, profiles: directory }));
 } finally {
   if (child && child.exitCode === null) await new Promise(resolve => {

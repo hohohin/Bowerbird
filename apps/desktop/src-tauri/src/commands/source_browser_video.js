@@ -318,14 +318,14 @@
     } catch { return {type:'unknown'}; }
     finally { await close(requestId); }
   }
-  async function open(url, maximum, requestId = crypto.randomUUID()) {
+  async function open(url, maximum, requestId = crypto.randomUUID(), includeCredentials = true) {
     if (reads.size >= 4 || !Number.isSafeInteger(maximum) || maximum <= 0 || maximum > 200*1024*1024) fail('resource-limit-invalid');
     if (!url.startsWith('blob:') && !http(url)) fail('resource-url-invalid');
     const state = {reader:null, abort:new AbortController(), maximum, received:0, rest:null, total:null, timedOut:false, timer:null};
     state.timer = setTimeout(() => { state.timedOut = true; void close(requestId); }, 120000);
     reads.set(requestId,state);
     try {
-      const response = await fetchResource(url, {credentials:'include', signal:state.abort.signal}).catch(error => {
+      const response = await fetchResource(url, {credentials:includeCredentials ? 'include' : 'omit', signal:state.abort.signal}).catch(error => {
         if (error?.name === 'TypeError') fail('resource-network-unavailable');
         throw error;
       });

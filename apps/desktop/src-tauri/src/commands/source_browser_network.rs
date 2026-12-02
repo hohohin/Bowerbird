@@ -183,7 +183,7 @@ async fn capture_resource(webview: &Webview, url: &str, page: &Url, max_bytes: u
     if max_bytes == 0 || max_bytes > MAX_VIDEO_BYTES { return Err(AppError::Other(format!("{media}大小限制无效。"))); }
     let parsed = tauri::Url::parse(url).map_err(|_| AppError::Other(format!("{media}地址无效。")))?;
     if parsed.scheme() == "blob" {
-        return renderer_resource(webview, url, page, max_bytes, media, control, report).await;
+        return renderer_resource(webview, url, page, max_bytes, media, control, report, true).await;
     }
     if !matches!(parsed.scheme(), "http" | "https") || !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(AppError::Other(format!("{media}地址无效。")));
@@ -192,18 +192,23 @@ async fn capture_resource(webview: &Webview, url: &str, page: &Url, max_bytes: u
     {
         // The renderer supplies the final response URL for relative manifest references.
         if page.origin() == parsed.origin() {
-            match renderer_resource(webview, url, page, max_bytes, media, control, report).await {
+            match renderer_resource(webview, url, page, max_bytes, media, control, report, true).await {
                 Ok(resource) => return Ok(resource),
                 Err(AppError::Other(message)) if message == RENDERER_NETWORK_UNAVAILABLE => control.check()?,
                 Err(error) => return Err(error),
             }
         }
-        capture_network_resource(webview, &parsed, page, max_bytes, media, control, report).await
+        match capture_network_resource(webview, &parsed, page, max_bytes, media, control, report).await? {
+            NetworkCapture::Captured(resource) => Ok(resource),
+            NetworkCapture::BlockedByResponse(original_error) => {
+                capture_renderer_cors_fallback(webview, &parsed, page, max_bytes, media, control, report, original_error).await
+            }
+        }
     }
     #[cfg(target_os = "macos")]
     { capture_mac_resource(webview, url, page, max_bytes, media, control, report).await }
     #[cfg(not(any(windows, target_os = "macos")))]
-    { renderer_resource(webview, url, page, max_bytes, media, control, report).await }
+    { renderer_resource(webview, url, page, max_bytes, media, control, report, true).await }
 }
 
 #[cfg(target_os = "macos")]
@@ -258,12 +263,12 @@ async fn capture_mac_resource(webview: &Webview, url: &str, page: &Url, maximum:
     result
 }
 
-async fn renderer_resource(webview: &Webview, url: &str, page: &Url, max_bytes: usize, media: &'static str, control: &CaptureControl, report: bool) -> AppResult<CaptureResource> {
+async fn renderer_resource(webview: &Webview, url: &str, page: &Url, max_bytes: usize, media: &'static str, control: &CaptureControl, report: bool, include_credentials: bool) -> AppResult<CaptureResource> {
     // Native chooses the ID before starting fetch, so cancellation can abort even
     // while the response headers have not arrived yet.
     let id = uuid::Uuid::new_v4().to_string();
     let result = async {
-        let opened = checked(control, renderer_call(webview, "open", serde_json::json!([url, max_bytes, id]), page, media)).await?;
+        let opened = checked(control, renderer_call(webview, "open", serde_json::json!([url, max_bytes, id, include_credentials]), page, media)).await?;
         let total = opened["totalBytes"].as_u64();
         let mut bytes = Vec::new();
         loop {
@@ -275,7 +280,7 @@ async fn renderer_resource(webview: &Webview, url: &str, page: &Url, max_bytes: 
             if value["eof"].as_bool() == Some(true) { break; }
         }
         validate_capture_length(bytes.len(), total, media)?;
-        Ok(CaptureResource {url:opened["url"].as_str().unwrap_or(url).into(), bytes,
+        Ok(CaptureResource {url:opened["url"].as_str().filter(|v| !v.is_empty()).unwrap_or(url).into(), bytes,
             content_type:opened["contentType"].as_str().unwrap_or("").into(), total_bytes:total})
     }.await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), renderer_call(webview, "close", serde_json::json!([id]), page, media)).await;
@@ -308,8 +313,38 @@ fn include_media_credentials(page: &tauri::Url, media: &tauri::Url) -> bool {
         && media.host_str().is_some_and(|host| host == "pinimg.com" || host.ends_with(".pinimg.com")))
 }
 
+#[cfg(any(windows, test))]
+fn cdp_blocked_by_response(resource: &serde_json::Value) -> bool {
+    resource["success"].as_bool() != Some(true)
+        && resource["netErrorName"].as_str().is_some_and(|error| error.ends_with("ERR_BLOCKED_BY_RESPONSE"))
+}
+
+#[cfg(any(windows, test))]
+fn cors_fallback_credentials(page: &tauri::Url, media: &tauri::Url) -> &'static [bool] {
+    if include_media_credentials(page, media) { &[true, false] } else { &[false] }
+}
+
 #[cfg(windows)]
-async fn capture_network_resource(webview: &Webview, source: &Url, page: &Url, max_bytes: usize, media: &'static str, control: &CaptureControl, report: bool) -> AppResult<CaptureResource> {
+async fn capture_renderer_cors_fallback(webview: &Webview, source: &Url, page: &Url, max_bytes: usize, media: &'static str, control: &CaptureControl, report: bool, original_error: AppError) -> AppResult<CaptureResource> {
+    for &include_credentials in cors_fallback_credentials(page, source) {
+        control.check()?;
+        match renderer_resource(webview, source.as_str(), page, max_bytes, media, control, report, include_credentials).await {
+            Err(AppError::Other(message)) if message == RENDERER_NETWORK_UNAVAILABLE => continue,
+            result => return result,
+        }
+    }
+    control.check()?;
+    Err(original_error)
+}
+
+#[cfg(windows)]
+enum NetworkCapture {
+    Captured(CaptureResource),
+    BlockedByResponse(AppError),
+}
+
+#[cfg(windows)]
+async fn capture_network_resource(webview: &Webview, source: &Url, page: &Url, max_bytes: usize, media: &'static str, control: &CaptureControl, report: bool) -> AppResult<NetworkCapture> {
     use serde_json::json;
     let url = source.as_str();
     let include_credentials = include_media_credentials(page, source);
@@ -327,7 +362,11 @@ async fn capture_network_resource(webview: &Webview, source: &Url, page: &Url, m
             if resource["netErrorName"].as_str().is_some_and(|error| error.ends_with("ERR_TIMED_OUT")) {
                 return Err(download_timeout(media));
             }
-            return Err(AppError::Other(format!("网站未允许读取{media}，请刷新网页后重试。")));
+            let error = AppError::Other(format!("网站未允许读取{media}，请刷新网页后重试。"));
+            if cdp_blocked_by_response(resource) {
+                return Ok(NetworkCapture::BlockedByResponse(error));
+            }
+            return Err(error);
         }
         if resource["httpStatusCode"].as_u64().is_none_or(|status| !(200..300).contains(&status) || status == 206) {
             return Err(AppError::Other(format!("网站未返回完整{media}内容，请重新拖入。")));
@@ -351,7 +390,7 @@ async fn capture_network_resource(webview: &Webview, source: &Url, page: &Url, m
         // CDP omits the final response URL. Never resolve relative fragments
         // against an unverified pre-redirect URL, even if those files exist.
         if media == "视频" && captured.is_manifest() { confirm_manifest_base(webview, url, page, include_credentials, control).await?; }
-        Ok(captured)
+        Ok(NetworkCapture::Captured(captured))
     }.await;
     if let Some(stream) = stream { let _ = cdp_timed(webview, "IO.close", json!({"handle":stream}), std::time::Duration::from_secs(2), media).await; }
     result
@@ -651,6 +690,37 @@ pub(crate) async fn browser_video_bytes(_: &Webview, _: &str) -> AppResult<Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cdp_cors_fallback_requires_a_blocked_response() {
+        use serde_json::json;
+        for resource in [
+            json!({"success":false,"netError":-27,"netErrorName":"net::ERR_BLOCKED_BY_RESPONSE"}),
+            json!({"netErrorName":"ERR_BLOCKED_BY_RESPONSE"}),
+        ] {
+            assert!(cdp_blocked_by_response(&resource), "{resource}");
+        }
+        for resource in [
+            json!({"success":true,"netErrorName":"net::ERR_BLOCKED_BY_RESPONSE"}),
+            json!({"success":false,"netErrorName":"net::ERR_TIMED_OUT"}),
+            json!({"success":false,"netErrorName":"net::ERR_BLOCKED_BY_RESPONSE_OTHER"}),
+            json!({"success":false,"netError":-27}),
+            json!({"success":false,"netErrorName":-27}),
+        ] {
+            assert!(!cdp_blocked_by_response(&resource), "{resource}");
+        }
+    }
+
+    #[test]
+    fn cors_fallback_preserves_the_media_credentials_policy() {
+        let pinterest = "https://www.pinterest.com/pin/123/".parse().unwrap();
+        let pinimg = "https://v1.pinimg.com/video.m3u8".parse().unwrap();
+        let jimeng = "https://jimeng.jianying.com/ai-tool/home".parse().unwrap();
+        let byteimg = "https://cdn.byteimg.com/image.png".parse().unwrap();
+        assert_eq!(cors_fallback_credentials(&pinterest, &pinimg), &[false]);
+        assert_eq!(cors_fallback_credentials(&jimeng, &byteimg), &[true, false]);
+    }
+
     #[test]
     fn pinterest_public_media_uses_the_same_anonymous_request_policy() {
         for (page, media, expected) in [
