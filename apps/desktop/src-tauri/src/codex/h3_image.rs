@@ -278,7 +278,7 @@ pub async fn cancel(encoded: &str, auth: &AuthClient) -> AppResult<()> {
 }
 async fn query_status(http: &reqwest::Client, url: String) -> AppResult<Value> {
     for attempt in 1..=3 {
-        match json_response(http.get(&url).timeout(Duration::from_secs(18))).await {
+        match json_response(http.get(&url).timeout(Duration::from_secs(30))).await {
             Err(e) if attempt < 3 && (e.to_string().starts_with("无法连接本机 ComfyUI") || e.to_string().contains("本机服务查询暂时中断")) => tokio::time::sleep(Duration::from_secs(2)).await,
             result => return result,
         }

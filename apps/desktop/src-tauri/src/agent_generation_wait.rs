@@ -9,7 +9,7 @@ pub fn agent_generation_wait_worker() -> Option<i32> {
     let args: Vec<_> = std::env::args_os().collect();
     if args.get(1).and_then(|arg| arg.to_str()) != Some(FLAG) { return None; }
     let result = if args.len() == 4 {
-        wait(Path::new(&args[2]), &args[3].to_string_lossy(), Duration::from_secs(1800), Duration::from_millis(250))
+        wait(Path::new(&args[2]), &args[3].to_string_lossy(), Duration::from_secs(3600), Duration::from_millis(250))
     } else { Err("用法：--agent-wait-generation 请求目录 生图调用UUID".into()) };
     Some(match result {
         Ok(response) => { println!("{response}"); 0 }
