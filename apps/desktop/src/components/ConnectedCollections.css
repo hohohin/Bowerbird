@@ -6,6 +6,35 @@
 .connected-collections .catalog-sections > .is-empty { min-height: 0; }
 .connected-collections .is-empty .catalog-section-heading { display: flex; align-items: center; }
 .connected-empty-section { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--bb-muted); }
+.connected-empty-divider { position: absolute; width: 100%; }
+.connected-empty-divider:is(:hover, :focus-within) { z-index: 8; }
+.connected-empty-divider-trigger {
+  position: relative; display: block; width: 100%; height: 100%; padding: 0;
+  border-radius: 0; color: var(--lt-mark); cursor: pointer;
+}
+.connected-empty-divider-trigger::before,
+.connected-empty-divider-trigger::after { content: ""; position: absolute; top: 50%; left: 8px; pointer-events: none; }
+.connected-empty-divider-trigger::before { right: 8px; height: 1px; background: currentColor; opacity: .45; }
+.connected-empty-divider-trigger::after {
+  width: 13px; height: 5px; transform: translateY(-2px);
+  background: repeating-linear-gradient(90deg, currentColor 0 1px, transparent 1px 4px);
+}
+.connected-empty-divider-trigger:is(:hover, :focus-visible) { color: var(--bb-blue); }
+.connected-empty-divider-trigger:focus-visible { outline: 2px solid var(--bb-blue); outline-offset: -2px; }
+.connected-empty-drawer {
+  position: absolute; top: 0; left: 8px; width: max-content; max-width: calc(100% - 16px);
+  max-height: min(240px, 40vh, var(--connected-empty-drawer-space)); overflow-y: auto; overscroll-behavior-y: contain;
+  border: 1px solid color-mix(in srgb, var(--lt-mark) 40%, transparent); border-radius: 0;
+  background: var(--lt-panel); color: var(--lt-ink); box-shadow: 0 9px 24px -12px var(--lt-shadow);
+  opacity: 0; visibility: hidden; pointer-events: none; transform: translateY(-2px);
+  transition: opacity 160ms cubic-bezier(.2, .8, .2, 1), transform 160ms cubic-bezier(.2, .8, .2, 1);
+}
+.connected-empty-divider.opens-above .connected-empty-drawer { top: auto; bottom: 0; }
+.connected-empty-divider:is(:hover, :focus-within) .connected-empty-drawer {
+  opacity: 1; visibility: visible; pointer-events: auto; transform: translateY(0);
+}
+.connected-empty-row { position: relative; }
+.connected-empty-row:is(:hover, :focus-within) { background: var(--lt-hover); }
 .connected-status { position: absolute; right: 12px; bottom: calc(max(16px, var(--gen-dock-h, 0px), var(--board-dock-h, 0px)) + 12px); z-index: 5; padding: 8px 12px; display: flex; gap: 10px; align-items: center; max-width: calc(100% - 24px); background: var(--bb-surface); font-size: 11px; }
 .catalog-gallery:has(> .thumbnail-size-slider.is-floating):not(.library-home *) > .connected-status { bottom: calc(max(16px, var(--gen-dock-h, 0px), var(--board-dock-h, 0px)) + 34px); }
 .connected-status span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -15,4 +44,7 @@
 .connected-dialog-actions { display: flex; justify-content: flex-end; gap: 12px; }
 .connected-refreshing { animation: connected-spin 1s linear infinite; }
 @keyframes connected-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .connected-refreshing { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .connected-refreshing { animation: none; }
+  .connected-empty-drawer { transition: none; }
+}

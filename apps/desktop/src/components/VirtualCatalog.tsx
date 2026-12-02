@@ -1,5 +1,5 @@
 import { userErrorMessage } from "../lib/userError";
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type ReactNode, type CSSProperties } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type ReactNode, type CSSProperties } from "react";
 import { materialCatalog, type CatalogFilter } from "../lib/materialCatalog";
 import { catalogLayout, catalogScrollScale, masonryGeometry, masonryRatios, visibleCatalogBlocks, CATALOG_CACHE_PAGES, CATALOG_GAP, CATALOG_PAGE_SIZE, type CatalogSectionInfo, type CatalogPlacementCache } from "../lib/catalogVirtualLayout";
 import type { Asset } from "../lib/types";
@@ -42,6 +42,15 @@ function visiblePage(page: Page, hasPending: boolean): Page & { sourceIndices?: 
 // total height alone cannot continue uneven columns or adapt to a new width.
 const layoutHistory = new Map<string, Map<string, readonly number[]>>();
 const assetKey = (asset: Asset) => asset.id;
+const EMPTY_DIVIDER_HEIGHT = 16;
+function sectionImportAttributes(section: PageSection) {
+  return {
+    "data-catalog-section": section.id,
+    "data-file-import-collection-id": section.collection?.id,
+    "data-file-import-collection-name": section.collection ? section.collection.name ?? section.name : undefined,
+    "data-file-import-collection-available": section.collection?.available,
+  };
+}
 export function VirtualCatalog({ filter, sections, headings, width: thumbnailWidth, compact = false, responsive = false, revision, scroll, selected, jump, onJumped, initialTop, onActive, onNavigateSection, onAssetsChange, onBrowseGroup, onSelect, onActivate, onOpen, onContextMenu, readPage, pageScope, browseScope, itemKey = assetKey, renderItem, emptySection }: {
   filter: CatalogFilter; sections: PageSection[]; headings: boolean; width: number; compact?: boolean; responsive?: boolean; revision: number;
   scroll: RefObject<HTMLDivElement>; selected: Set<string>; jump: CatalogJump | null; onJumped?: (jump: CatalogJump) => void; initialTop?: number;
@@ -57,6 +66,12 @@ export function VirtualCatalog({ filter, sections, headings, width: thumbnailWid
   emptySection?: (sectionId: string) => ReactNode;
 }) {
   const root = useRef<HTMLDivElement>(null);
+  const resolveScrollView = useCallback(
+    () => scroll.current ?? root.current?.closest<HTMLElement>(".collection-scroll-viewport") ?? null,
+    [scroll],
+  );
+  const observedView = useRef<HTMLElement | null>(null);
+  const [resolvedScroll, setResolvedScroll] = useState<HTMLElement | null>(null);
   const pendingDeletion = usePendingOriginalDeletion();
   const colorFiltered = !!filter.color;
   const [viewport, setViewport] = useState(() => ({ top: initialTop ?? 0, height: scroll.current?.clientHeight || 800, width: scroll.current?.clientWidth || 800 }));
@@ -77,11 +92,13 @@ export function VirtualCatalog({ filter, sections, headings, width: thumbnailWid
   const version = useRef(revision); version.current = revision;
   const anchor = useRef<{ key: string; delta: number; asset?: { id: string; delta: number } } | { section: string; delta: number } | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
+  const [focusedDivider, setFocusedDivider] = useState<string | null>(null);
   const oldGeometry = useRef("");
   const activeScope = useRef(browseScope);
   const changingScope = activeScope.current !== browseScope;
   const sectionsRef = useRef(sections); sectionsRef.current = sections;
   const showEmpty = !!emptySection;
+  const folderEmptySection = filter.kind === "connections" ? emptySection : undefined;
   if (oldGeometry.current !== geometryKey) {
     measured.current = layoutHistory.get(geometryKey) ?? new Map();
     layoutHistory.delete(geometryKey); layoutHistory.set(geometryKey, measured.current);
@@ -92,13 +109,29 @@ export function VirtualCatalog({ filter, sections, headings, width: thumbnailWid
   }
   const layout = useMemo(() => {
     const layout = catalogLayout(sections, viewport.width, width, measured.current, headings, placements.current, responsive);
+    const emptyRuns = new Map<number, { first: number; end: number }>();
+    const emptyNotices = new Map<number, ReactNode>();
     if (showEmpty) {
       let extra = 0;
       const offsets: number[] = [];
       layout.groups.forEach((group, index) => {
         offsets[index] = extra;
         group.top += extra;
-        if (!sections[index].count) { extra += 40 - group.height; group.height = 40; }
+        const section = sections[index];
+        if (section.count) return;
+        const emptyNotice = folderEmptySection?.(section.id);
+        emptyNotices.set(index, emptyNotice);
+        let height = 40;
+        if (folderEmptySection && headings && sections.length > 1 && !emptyNotice) {
+          const previous = emptyRuns.get(index - 1);
+          const run = previous ?? { first: index, end: index };
+          run.end = index + 1;
+          emptyRuns.set(index, run);
+          group.top = layout.groups[run.first].top;
+          height = previous ? 0 : EMPTY_DIVIDER_HEIGHT;
+        }
+        extra += height - group.height;
+        group.height = height;
       });
       for (const block of layout.blocks) { block.top += offsets[block.section]; block.maxBottom += offsets[block.section]; }
       layout.height += extra;
@@ -109,8 +142,8 @@ export function VirtualCatalog({ filter, sections, headings, width: thumbnailWid
       if (!showEmpty || sections[sections.length - 1].count) last.height = Math.max(last.height, viewport.height);
       layout.height = last.top + Math.max(last.height, viewport.height);
     }
-    return layout;
-  }, [sections, viewport.width, viewport.height, width, responsive, headings, geometryRevision, geometryKey, showEmpty]);
+    return { ...layout, emptyRuns, emptyNotices };
+  }, [sections, viewport.width, viewport.height, width, responsive, headings, geometryRevision, geometryKey, showEmpty, folderEmptySection]);
   const layoutRef = useRef(layout); layoutRef.current = layout;
   const scale = catalogScrollScale(layout.height + 100, viewport.height);
   const top = changingScope ? initialTop ?? 0 : viewport.top;
@@ -123,11 +156,12 @@ export function VirtualCatalog({ filter, sections, headings, width: thumbnailWid
   const applyPreviews = useRef<(change: CatalogPreviewChange) => void>(() => {});
   const anchorBeforeResize = useRef<() => void>(() => {});
   function rememberAnchor() {
-    const view = scroll.current;
+    const view = resolveScrollView();
     if (!view || anchor.current) return;
     const top = view.scrollTop / catalogScrollScale(layoutRef.current.height + 100, viewport.height);
     const currentSections = sectionsRef.current;
-    const emptyIndex = showEmpty ? layoutRef.current.groups.findIndex((group, index) => !currentSections[index].count && group.top <= top + 1 && group.top + group.height > top) : -1;
+    const emptyIndex = showEmpty ? layoutRef.current.groups.findIndex((group, index) =>
+      !currentSections[index].count && group.height > 0 && group.top <= top + 1 && group.top + group.height > top) : -1;
     if (emptyIndex >= 0) {
       anchor.current = { section: currentSections[emptyIndex].id, delta: top - layoutRef.current.groups[emptyIndex].top };
       return;
@@ -217,9 +251,14 @@ export function VirtualCatalog({ filter, sections, headings, width: thumbnailWid
     onAssetsChange([...new Map(pages.flatMap(page => [...page.assets, ...Object.values(page.groups).flat()]).map(asset => [itemKey(asset), asset])).values()]);
   }, [tick, pendingDeletion, onAssetsChange, itemKey, sections]);
   useEffect(() => () => onAssetsChange?.([]), [onAssetsChange]);
+  useEffect(() => {
+    // A custom viewport's ancestor ref can be attached after the child's layout effect.
+    if (!observedView.current && scroll.current) setResolvedScroll(scroll.current);
+  }, [scroll]);
   useLayoutEffect(() => {
-    const view = scroll.current;
+    const view = resolveScrollView();
     if (!view) return;
+    observedView.current = view;
     let frame = 0, lastWidth = view.clientWidth;
     const update = () => {
       frame = 0;
@@ -238,23 +277,32 @@ export function VirtualCatalog({ filter, sections, headings, width: thumbnailWid
     const wheel = (event: WheelEvent) => {
       const scale = catalogScrollScale(layoutRef.current.height + 100, view.clientHeight);
       if (scale === 1 || event.ctrlKey || event.metaKey) return;
+      if (event.target instanceof Element && event.target.closest(".connected-empty-drawer")) return;
       event.preventDefault();
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? view.clientHeight : 1;
       view.scrollTop += event.deltaY * unit * scale;
     };
     view.addEventListener("wheel", wheel, { passive: false });
     view.addEventListener("scroll", schedule); update();
-    return () => { observer.disconnect(); view.removeEventListener("scroll", schedule); view.removeEventListener("wheel", wheel); cancelAnimationFrame(frame); };
-  }, [scroll]);
+    return () => {
+      observedView.current = null;
+      observer.disconnect();
+      view.removeEventListener("scroll", schedule);
+      view.removeEventListener("wheel", wheel);
+      cancelAnimationFrame(frame);
+    };
+  }, [resolveScrollView, resolvedScroll]);
   useLayoutEffect(() => {
     if (changingScope) { anchor.current = null; return; }
-    if (anchor.current && scroll.current) {
+    const view = resolveScrollView();
+    if (anchor.current && view) {
       const saved = anchor.current;
       if ("section" in saved) {
-        const group = layout.groups[sections.findIndex(section => section.id === saved.section)];
+        const index = sections.findIndex(section => section.id === saved.section);
+        const group = layout.groups[layout.emptyRuns.get(index)?.first ?? index];
         if (group) {
-          scroll.current.scrollTop = (group.top + saved.delta) * scale;
-          const scrollTop = scroll.current.scrollTop;
+          view.scrollTop = (group.top + Math.min(saved.delta, group.height - 1)) * scale;
+          const scrollTop = view.scrollTop;
           setViewport(current => current.top === scrollTop ? current : { ...current, top: scrollTop });
         }
         anchor.current = null;
@@ -266,13 +314,13 @@ export function VirtualCatalog({ filter, sections, headings, width: thumbnailWid
         const index = saved.asset && page ? page.assets.findIndex(asset => itemKey(asset) === saved.asset!.id) : -1;
         const cell = index >= 0 ? masonryGeometry(page!.assets, viewport.width, width, block.columnTops, responsive).cells[index] : null;
         const top = cell ? block.top + cell.top + saved.asset!.delta : block.top + Math.min(saved.delta, Math.max(0, block.height - 1));
-        scroll.current.scrollTop = top * scale;
-        const scrollTop = scroll.current.scrollTop;
+        view.scrollTop = top * scale;
+        const scrollTop = view.scrollTop;
         setViewport(current => current.top === scrollTop ? current : { ...current, top: scrollTop });
       }
       anchor.current = null;
     }
-  }, [layout, scroll, changingScope]);
+  }, [layout, resolveScrollView, resolvedScroll, changingScope]);
   const restored = useRef(false);
   const jumped = useRef<typeof jump>(null);
   useLayoutEffect(() => {
@@ -280,16 +328,18 @@ export function VirtualCatalog({ filter, sections, headings, width: thumbnailWid
       activeScope.current = browseScope;
       restored.current = false;
       setFocused(null);
+      setFocusedDivider(null);
     }
-    if (!restored.current && (changingScope || layout.blocks.length) && scroll.current) {
-      scroll.current.scrollTop = initialTop ?? 0;
-      const top = scroll.current.scrollTop;
+    const view = resolveScrollView();
+    if (!restored.current && (changingScope || layout.blocks.length) && view) {
+      view.scrollTop = initialTop ?? 0;
+      const top = view.scrollTop;
       setViewport(previous => previous.top === top ? previous : { ...previous, top });
       restored.current = true;
     }
-  }, [layout, initialTop, scroll, browseScope, changingScope]);
+  }, [layout, initialTop, resolveScrollView, resolvedScroll, browseScope, changingScope]);
   useLayoutEffect(() => {
-    const view = scroll.current;
+    const view = resolveScrollView();
     if (!jump || jumped.current === jump || !view) return;
     const destination = layout.groups[sections.findIndex(section => section.id === jump.id)];
     if (!destination) return;
@@ -299,58 +349,96 @@ export function VirtualCatalog({ filter, sections, headings, width: thumbnailWid
     const top = view.scrollTop;
     setViewport(current => current.top === top ? current : { ...current, top });
     onJumped?.(jump);
-  }, [jump, sections, layout, scale, scroll, onJumped]);
-  let current: string | null = headings ? sections[0]?.id ?? null : null;
-  if (headings) sections.forEach((section, index) => { if (layout.groups[index].top <= logicalTop + 1) current = section.id; });
+  }, [jump, sections, layout, scale, resolveScrollView, resolvedScroll, onJumped]);
+  let current: string | null = null;
+  if (headings) {
+    sections.forEach((section, index) => {
+      if (!layout.emptyRuns.has(index) && (current === null || layout.groups[index].top <= logicalTop + 1)) current = section.id;
+    });
+    current ??= sections[0]?.id ?? null;
+  }
   useEffect(() => { onActive(current); }, [current, onActive]);
+  function renderSectionPath(section: PageSection, allowSingle = false) {
+    const segments = section.pathSegments ?? [section];
+    if (!onNavigateSection || (!allowSingle && segments.length <= 1)) return section.name;
+    return <span className="catalog-section-path">{segments.map((segment, index) => <Fragment key={segment.id}>
+      {index > 0 && <span className="catalog-section-sep" aria-hidden="true">&gt;</span>}
+      <button type="button" className="catalog-section-crumb" title={segment.name} onClick={() => onNavigateSection(segment.id)}>{segment.name}</button>
+    </Fragment>)}</span>;
+  }
   return <div ref={root} className={`catalog-sections catalog-virtual${filter.kind === "tags" ? " catalog-tag-sections" : ""}`} aria-label="分类素材" style={{ height: Math.min(layout.height + 100, 8_000_000), position: "relative", overflow: "clip", overflowAnchor: "none" }} data-cached-pages={cache.current.size}>
-    {sections.map((section, index) => <section key={section.id} data-catalog-section={section.id}
-      data-tag-section={section.tagId ?? undefined} data-tag-name={section.tagId ? section.name : undefined}
-      data-file-import-collection-id={section.collection?.id} data-file-import-collection-name={section.collection ? section.collection.name ?? section.name : undefined}
-      data-file-import-collection-available={section.collection?.available} className={showEmpty && !section.count ? "is-empty" : undefined}
-      aria-label={headings ? `${section.name}${section.tagId && filter.media === "images" ? "图片" : "素材"}` : undefined} style={{ position: "absolute", top: layout.groups[index].top * scale, height: layout.groups[index].height * scale, width: "100%" }}>
-      {headings && (current === section.id || visible.some(block => block.section === index) || (showEmpty && !section.count && layout.groups[index].top + layout.groups[index].height >= logicalTop - 500 && layout.groups[index].top <= logicalTop + viewport.height + 500)) && <h3 style={{ position: "absolute", width: "100%", top: Math.min(Math.max(layout.groups[index].top, logicalTop), layout.groups[index].top + layout.groups[index].height - 40) - logicalTop + top - layout.groups[index].top * scale }} className={`catalog-section-heading${current === section.id && top > 0 ? " is-pinned" : ""}`}>
-        <span title={section.name} data-library-count={`${String(section.count).padStart(2, "0")} 项`} className={`catalog-section-title${current === section.id && top > 0 ? " library-floating-surface" : ""}`}>
-          {onNavigateSection && section.pathSegments && section.pathSegments.length > 1
-            ? <span className="catalog-section-path">{section.pathSegments.map((segment, index) => <Fragment key={segment.id}>
-            {index > 0 && <span className="catalog-section-sep" aria-hidden="true">&gt;</span>}
-            <button type="button" className="catalog-section-crumb" title={segment.name} onClick={() => onNavigateSection(segment.id)}>{segment.name}</button>
-          </Fragment>)}</span> : section.name}
-        </span>
-        {!section.count && emptySection && <span className="connected-empty-section">{emptySection(section.id)}</span>}
-      </h3>}
-      {visible.filter(block => block.section === index).map(block => {
-        const local = cache.current.get(block.key);
-        // Paint warm session pages immediately after local eviction. The pump
-        // will restore them to the bounded local cache and update measurements.
-        const snapshot = local ? undefined : catalogCache.peek<Omit<Page, "revision">>(`${pagePrefix}${block.key}`);
-        const raw = snapshot && catalogCache.fresh(snapshot) ? { ...snapshot.value, revision: snapshot.revision } : local;
-        const failed = errors.current.get(block.key);
-        const error = failed?.revision === catalogCache.revision(colorFiltered, section.collection) ? failed.message : null;
-        const page = raw && visiblePage(raw, pendingDeletion.size > 0);
-        const geometry = page ? masonryGeometry(page.assets, viewport.width, width, block.columnTops, responsive) : null;
-        return <div key={block.key} data-catalog-page={block.key} data-columns={geometry?.columns} className="folder-masonry catalog-virtual-page" style={{ position: "absolute", top: block.top - logicalTop + top - layout.groups[index].top * scale, height: block.height, pointerEvents: "none" }}
-          onFocusCapture={() => setFocused(block.key)} onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setFocused(null); }}>
-          {error && <p className="catalog-error" role="alert" style={{ position: "relative", zIndex: 1, width: "fit-content", background: "var(--lt-screen)", pointerEvents: "auto" }}>{userErrorMessage(error, "素材列表暂时无法读取，请重试。")}<button onClick={() => { errors.current.delete(block.key); setTick(v => v + 1); }}>重试</button></p>}
-          {!page && !error && <p className="catalog-hint" role="status">正在读取素材…</p>}
-          {page?.assets.map((asset, index) => {
-            const cell = geometry!.cells[index];
-            const sourceIndex = page.sourceIndices?.[index] ?? index;
-            // Cull inside a page too: tall portraits must not multiply DOM work.
-            const y = block.top + cell.top;
-            if (y + cell.height < logicalTop - 500 || y > logicalTop + viewport.height + 500) {
-              if (focused !== block.key) return null;
-            }
-            if (renderItem) return renderItem(asset, { width: cell.width, height: cell.height, transform: `translate3d(${cell.left}px,${cell.top}px,0)`, pointerEvents: "auto" }, cell.ratio, { section: section.id, index: block.offset + sourceIndex }, page.revision);
-            const locationOf = (shown: Asset): CatalogLocation => ({ section: section.id, index: block.offset + sourceIndex, assetId: shown.id });
-            return <CatalogAssetCard key={section.projectId ? `${section.id}:${itemKey(asset)}` : itemKey(asset)} asset={asset} projectSection={section.projectId} group={page.groups[asset.id]} style={{ width: cell.width, height: cell.height, transform: `translate3d(${cell.left}px,${cell.top}px,0)`, pointerEvents: "auto" }}
-              ratio={cell.ratio} selected={selected} revision={revision} onBrowseGroup={onBrowseGroup}
-              onSelect={(shown, additive, range) => onSelect(shown, additive, range, locationOf(shown))}
-              onActivate={onActivate ? shown => onActivate(shown, locationOf(shown)) : undefined}
-              onOpen={shown => onOpen(shown, locationOf(shown))} onContextMenu={(shown,x,y) => onContextMenu(shown,x,y,locationOf(shown))}/>;
-          })}
+    {sections.map((section, index) => {
+      const group = layout.groups[index];
+      const run = layout.emptyRuns.get(index);
+      const nearViewport = group.top + group.height >= logicalTop - 500 && group.top <= logicalTop + viewport.height + 500;
+      if (run) {
+        if (run.first !== index) return null;
+        const folders = sections.slice(index, run.end);
+        // Keep the ordered section IDs available while the controls are virtualized.
+        if (!nearViewport && (changingScope || focusedDivider !== section.id)) {
+          return <Fragment key={section.id}>{folders.map(folder => <span key={folder.id} hidden data-catalog-section={folder.id}/>)}</Fragment>;
+        }
+        const dividerTop = group.top * scale;
+        const spaceBelow = viewport.height - (dividerTop - top);
+        const spaceAbove = dividerTop - top + EMPTY_DIVIDER_HEIGHT;
+        const opensAbove = spaceBelow < 240 && spaceBelow < spaceAbove;
+        const drawerSpace = Math.max(EMPTY_DIVIDER_HEIGHT, opensAbove ? spaceAbove : spaceBelow);
+        return <div key={section.id} className={`connected-empty-divider${opensAbove ? " opens-above" : ""}`}
+          style={{ top: dividerTop, height: EMPTY_DIVIDER_HEIGHT, "--connected-empty-drawer-space": `${drawerSpace}px` } as CSSProperties}
+          onFocusCapture={() => setFocusedDivider(section.id)} onBlurCapture={event => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node)) setFocusedDivider(null);
+          }}>
+          <button type="button" className="connected-empty-divider-trigger" aria-label={`查看 ${run.end - run.first} 个空文件夹`}/>
+          <div className="connected-empty-drawer">
+            {folders.map(folder => <div key={folder.id} className="connected-empty-row" {...sectionImportAttributes(folder)}>
+              <span className="catalog-section-title" title={folder.name} data-library-count="00 项">{renderSectionPath(folder, true)}</span>
+            </div>)}
+          </div>
         </div>;
-      })}
-    </section>)}
+      }
+      return <section key={section.id} {...sectionImportAttributes(section)}
+        data-tag-section={section.tagId ?? undefined} data-tag-name={section.tagId ? section.name : undefined}
+        className={showEmpty && !section.count ? "is-empty" : undefined}
+        aria-label={headings ? `${section.name}${section.tagId && filter.media === "images" ? "图片" : "素材"}` : undefined} style={{ position: "absolute", top: group.top * scale, height: group.height * scale, width: "100%" }}>
+        {headings && (current === section.id || visible.some(block => block.section === index) || (showEmpty && !section.count && nearViewport)) && <h3 style={{ position: "absolute", width: "100%", top: Math.min(Math.max(group.top, logicalTop), group.top + group.height - 40) - logicalTop + top - group.top * scale }} className={`catalog-section-heading${current === section.id && top > 0 ? " is-pinned" : ""}`}>
+          <span title={section.name} data-library-count={`${String(section.count).padStart(2, "0")} 项`} className={`catalog-section-title${current === section.id && top > 0 ? " library-floating-surface" : ""}`}>
+            {renderSectionPath(section)}
+          </span>
+          {!section.count && emptySection && <span className="connected-empty-section">{folderEmptySection ? layout.emptyNotices.get(index) : emptySection(section.id)}</span>}
+        </h3>}
+        {visible.filter(block => block.section === index).map(block => {
+          const local = cache.current.get(block.key);
+          // Paint warm session pages immediately after local eviction. The pump
+          // will restore them to the bounded local cache and update measurements.
+          const snapshot = local ? undefined : catalogCache.peek<Omit<Page, "revision">>(`${pagePrefix}${block.key}`);
+          const raw = snapshot && catalogCache.fresh(snapshot) ? { ...snapshot.value, revision: snapshot.revision } : local;
+          const failed = errors.current.get(block.key);
+          const error = failed?.revision === catalogCache.revision(colorFiltered, section.collection) ? failed.message : null;
+          const page = raw && visiblePage(raw, pendingDeletion.size > 0);
+          const geometry = page ? masonryGeometry(page.assets, viewport.width, width, block.columnTops, responsive) : null;
+          return <div key={block.key} data-catalog-page={block.key} data-columns={geometry?.columns} className="folder-masonry catalog-virtual-page" style={{ position: "absolute", top: block.top - logicalTop + top - group.top * scale, height: block.height, pointerEvents: "none" }}
+            onFocusCapture={() => setFocused(block.key)} onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setFocused(null); }}>
+            {error && <p className="catalog-error" role="alert" style={{ position: "relative", zIndex: 1, width: "fit-content", background: "var(--lt-screen)", pointerEvents: "auto" }}>{userErrorMessage(error, "素材列表暂时无法读取，请重试。")}<button onClick={() => { errors.current.delete(block.key); setTick(v => v + 1); }}>重试</button></p>}
+            {!page && !error && <p className="catalog-hint" role="status">正在读取素材…</p>}
+            {page?.assets.map((asset, index) => {
+              const cell = geometry!.cells[index];
+              const sourceIndex = page.sourceIndices?.[index] ?? index;
+              // Cull inside a page too: tall portraits must not multiply DOM work.
+              const y = block.top + cell.top;
+              if (y + cell.height < logicalTop - 500 || y > logicalTop + viewport.height + 500) {
+                if (focused !== block.key) return null;
+              }
+              if (renderItem) return renderItem(asset, { width: cell.width, height: cell.height, transform: `translate3d(${cell.left}px,${cell.top}px,0)`, pointerEvents: "auto" }, cell.ratio, { section: section.id, index: block.offset + sourceIndex }, page.revision);
+              const locationOf = (shown: Asset): CatalogLocation => ({ section: section.id, index: block.offset + sourceIndex, assetId: shown.id });
+              return <CatalogAssetCard key={section.projectId ? `${section.id}:${itemKey(asset)}` : itemKey(asset)} asset={asset} projectSection={section.projectId} group={page.groups[asset.id]} style={{ width: cell.width, height: cell.height, transform: `translate3d(${cell.left}px,${cell.top}px,0)`, pointerEvents: "auto" }}
+                ratio={cell.ratio} selected={selected} revision={revision} onBrowseGroup={onBrowseGroup}
+                onSelect={(shown, additive, range) => onSelect(shown, additive, range, locationOf(shown))}
+                onActivate={onActivate ? shown => onActivate(shown, locationOf(shown)) : undefined}
+                onOpen={shown => onOpen(shown, locationOf(shown))} onContextMenu={(shown,x,y) => onContextMenu(shown,x,y,locationOf(shown))}/>;
+            })}
+          </div>;
+        })}
+      </section>;
+    })}
   </div>;
 }

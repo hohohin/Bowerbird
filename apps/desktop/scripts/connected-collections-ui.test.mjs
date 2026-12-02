@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, stat } from 'node:fs/promises';
 import { createServer } from 'vite';
 import { chromium } from '../../html-renderer/node_modules/playwright/index.mjs';
 import { checkContextLookup, checkContextRangeSelection } from './helpers/catalog-context-selection.mjs';
@@ -8,19 +8,81 @@ const server = await createServer({ cacheDir: '.tmp/connected-collections/vite',
 await server.listen();
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 const page = await browser.newPage({ viewport: { width: 1280, height: 840 }, reducedMotion: 'reduce' });
+const thumbnailWidth = 160;
+await page.addInitScript(width => localStorage.setItem('bowerbird.libraryThumbnailWidth', String(width)), thumbnailWidth);
 const errors = []; page.on('pageerror', error => errors.push(error.message));
 const row = id => page.locator(`[data-collection-id="${id}"]`);
 const card = id => page.locator(`[data-connection-entry="${id}"] .folder-media-card`);
 const active = async id => page.waitForFunction(id => document.querySelector(`[data-collection-id="${id}"]`)?.getAttribute('aria-selected') === 'true', id);
 const allFolders = () => page.getByRole('button', { name: '全部文件夹素材', exact: true });
 const section = id => page.locator(`[data-catalog-section="${id}"]`);
+const scroller = page.locator('.catalog-scroller');
+const dividerFor = id => page.locator('.connected-empty-divider').filter({ has: section(id) });
 const menu = name => page.getByRole('menuitem', { name, exact: true });
 const dialog = () => page.getByRole('dialog');
+const captureTargetAt = locator => locator.evaluate(async element => {
+  const { captureDropMessage, resolveCaptureDropTarget } = await import('/src/lib/captureDropTarget.ts');
+  const target = resolveCaptureDropTarget(element, { activeProjectId: null, projects: [] });
+  return { id: target.id, message: captureDropMessage(target) };
+});
 async function navigate(id) { await row(id).click(); await active(id); await page.waitForTimeout(120); }
 async function context(id) { await card(id).click({ button: 'right' }); await page.getByRole('menu').waitFor(); }
 async function scrollToSection(id) {
   await section(id).evaluate(el => { el.closest('.catalog-scroller').scrollTop = el.offsetTop; });
   await section(id).locator('.catalog-section-heading').waitFor();
+}
+async function hoverInPlace(locator) {
+  const { x, y, width, height } = await locator.boundingBox();
+  await page.mouse.move(x + width / 2, y + height / 2);
+}
+async function checkGalleryWidth(width) {
+  await page.setViewportSize({ width, height: 840 });
+  const columns = await scroller.evaluate((el, preferred) => Math.floor((el.clientWidth - 8) / (preferred + 8)), thumbnailWidth);
+  await page.locator(`[data-catalog-page="root:0"][data-columns="${columns}"]`).waitFor();
+  const rightGap = await scroller.evaluate(el => el.getBoundingClientRect().right - Math.max(
+    ...[...el.querySelectorAll('[data-catalog-page="root:0"] .connected-media')].map(card => card.getBoundingClientRect().right),
+  ));
+  assert.ok(Math.abs(rightGap - 8) < 2, `expected the rightmost card near the scroller edge at ${width}px, got a ${rightGap}px gap`);
+  return columns;
+}
+async function checkEmptyDivider(id, viewportWidth, screenshot) {
+  await section('second').evaluate(el => { el.closest('.catalog-scroller').scrollTop = el.offsetTop - 16; });
+  await card('second-0').waitFor();
+  await section('nested').locator('.is-pinned').waitFor({ state: 'attached' });
+  const divider = dividerFor(id);
+  const trigger = divider.getByRole('button', { name: '查看 1 个空文件夹' });
+  const drawer = divider.locator('.connected-empty-drawer');
+  const { y, height } = await divider.boundingBox();
+  assert.equal(height, 16);
+  assert.ok(Math.abs(y - (await scroller.boundingBox()).y) < 1);
+  assert.equal((await section('second').boundingBox()).y - y, 16);
+  assert.equal(await drawer.evaluate(el => getComputedStyle(el).visibility), 'hidden');
+  assert.equal(await drawer.evaluate(el => getComputedStyle(el).opacity), '0');
+  assert.equal(await trigger.getAttribute('title'), null);
+  const before = await card('second-0').boundingBox();
+  const scrollHeight = await scroller.evaluate(el => el.scrollHeight);
+  await hoverInPlace(trigger);
+  const crumb = drawer.getByRole('button', { name: '空集合', exact: true });
+  await crumb.waitFor();
+  await hoverInPlace(crumb);
+  assert.equal(await drawer.evaluate(el => getComputedStyle(el).opacity), '1');
+  assert.equal(await divider.locator('.is-pinned').count(), 0);
+  assert.deepEqual(await card('second-0').boundingBox(), before, 'expanding the drawer keeps the next card in place');
+  assert.equal(await scroller.evaluate(el => el.scrollHeight), scrollHeight);
+  await page.screenshot({ path: screenshot });
+  assert.ok((await stat(screenshot)).size > 0);
+  await page.mouse.move(viewportWidth - 10, 0);
+  await drawer.waitFor({ state: 'hidden' });
+  return { divider, trigger, drawer, crumb };
+}
+async function checkExpandedEmpty(id, label, notice, path = label) {
+  const expanded = section(id);
+  assert.equal(await expanded.evaluate(el => el.matches('section.is-empty')), true);
+  assert.equal((await expanded.boundingBox()).height, 40);
+  assert.equal(await expanded.locator('.catalog-section-title').getAttribute('title'), path);
+  assert.equal(await expanded.getAttribute('data-file-import-collection-id'), id);
+  assert.equal(await expanded.getAttribute('data-file-import-collection-name'), label);
+  if (notice) await expanded.getByText(notice, { exact: true }).waitFor();
 }
 async function checkTreeIndent() {
   const [root, second, child, empty, nested] = await Promise.all(['root', 'second', 'child', 'empty', 'nested'].map(async id =>
@@ -36,6 +98,11 @@ try {
   await page.goto('http://127.0.0.1:17951/scripts/fixtures/connected-collections/preview.html');
   await allFolders().click();
   await card('root-0').waitFor();
+  const initialColumns = await checkGalleryWidth(1280);
+  assert.ok(initialColumns >= 6);
+  assert.ok(await checkGalleryWidth(1600) > initialColumns);
+  assert.ok(await checkGalleryWidth(900) < initialColumns);
+  await checkGalleryWidth(1280);
   await checkTreeIndent();
   await checkContextLookup(page, index => card(`root-${index}`), page.getByRole('button', { name: '取消选择', exact: true }),
     { idsCommand: 'connection_entry_ids', lookupCommand: 'resolve_connection_entries', firstId: 'root-0', secondId: 'root-1', coldId: 'root-124' });
@@ -66,28 +133,48 @@ try {
   const rootPlus = heading.getByRole('button', { name: '新建文件夹', exact: true });
   assert.equal(await rootPlus.isVisible(), true);
   await page.mouse.move(1270, 0);
-  await scrollToSection('empty');
-  await card('second-0').waitFor();
-  const empty = section('empty');
-  assert.equal((await empty.boundingBox()).height, 40);
-  assert.equal((await page.locator('[data-catalog-section="second"]').boundingBox()).y - (await empty.boundingBox()).y, 40);
-  assert.equal(await empty.locator('.catalog-section-title').textContent(), '空集合');
-  assert.ok(Math.abs((await empty.boundingBox()).y - (await page.locator('.catalog-scroller').boundingBox()).y) < 1);
-  await page.screenshot({ path: '.tmp/connected-collections/compact-empty-dark.png' });
+  const { divider, trigger, drawer } = await checkEmptyDivider('empty', 1280, '.tmp/connected-collections/compact-empty-dark.png');
+  await scroller.evaluate(el => {
+    const divider = el.querySelector('.connected-empty-divider');
+    el.scrollTop = divider.offsetTop - el.clientHeight + 24;
+  });
+  await hoverInPlace(trigger);
+  await drawer.waitFor();
+  const [viewportBox, drawerBox] = await Promise.all([scroller.boundingBox(), drawer.boundingBox()]);
+  assert.ok(drawerBox.y >= viewportBox.y && drawerBox.y + drawerBox.height <= viewportBox.y + viewportBox.height,
+    'the drawer stays inside the scroll viewport near its lower edge');
+  await page.mouse.move(1270, 0);
+  await drawer.waitFor({ state: 'hidden' });
   await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
   await page.setViewportSize({ width: 900, height: 840 });
-  await page.waitForTimeout(200);
-  await scrollToSection('empty');
-  assert.equal((await empty.boundingBox()).height, 40);
+  await page.waitForFunction(columns => !!document.querySelector(`[data-catalog-page][data-columns="${columns}"]`),
+    await scroller.evaluate((el, preferred) => Math.floor((el.clientWidth - 8) / (preferred + 8)), thumbnailWidth));
+  const { crumb } = await checkEmptyDivider('empty', 900, '.tmp/connected-collections/compact-empty-light.png');
   await checkTreeIndent();
-  await page.screenshot({ path: '.tmp/connected-collections/compact-empty-light.png' });
-  await navigate('empty');
+  await trigger.focus();
+  await drawer.waitFor();
+  await page.keyboard.press('Tab');
+  assert.equal(await crumb.evaluate(el => el === document.activeElement), true);
+  await scroller.evaluate(el => { el.scrollTop = 0; });
+  await card('root-0').waitFor();
+  assert.equal(await crumb.evaluate(el => el === document.activeElement), true, 'a focused divider remains mounted outside the overscan range');
+  await allFolders().focus();
+  await divider.waitFor({ state: 'detached' });
+  await scrollToSection('offline');
+  await checkExpandedEmpty('offline', '离线目录', '文件夹已离线');
+  await scroller.evaluate(el => { el.scrollTop = el.querySelector('[data-catalog-section="second"]').offsetTop - 16; });
+  await trigger.focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await active('empty');
   assert.deepEqual(await page.locator('[data-catalog-section]').evaluateAll(items => items.map(item => item.dataset.catalogSection)), ['empty']);
+  await checkExpandedEmpty('empty', '空集合');
+  assert.equal(await page.locator('.connected-empty-divider').count(), 0);
   await page.setViewportSize({ width: 1280, height: 840 });
   await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
   await navigate('offline');
-  assert.equal((await page.locator('[data-catalog-section="offline"]').boundingBox()).height, 40);
-  assert.equal(await page.locator('[data-catalog-section="offline"] .catalog-section-title').textContent(), '离线目录');
+  await checkExpandedEmpty('offline', '离线目录', '文件夹已离线');
+  assert.equal(await page.locator('.connected-empty-divider').count(), 0);
   await navigate('root');
   assert.ok((await page.evaluate(() => window.requests.filter(r => r.command === 'connection_entries'))).every(r => r.args.limit <= 60));
   assert.ok(await page.locator('[data-connection-entry]').count() < 125);
@@ -146,9 +233,9 @@ try {
   const connected = await page.evaluate(() => window.folders.find(f => f.name === '新连接')?.id); await active(connected);
   await allFolders().click();
   await scrollToSection('offline');
-  const connectedSection = page.locator(`[data-catalog-section="${connected}"]`);
-  assert.equal(await connectedSection.locator('.catalog-section-title').textContent(), '新连接');
-  assert.equal((await connectedSection.boundingBox()).y - (await page.locator('[data-catalog-section="offline"]').boundingBox()).y, 40);
+  const connectedDivider = dividerFor(connected);
+  assert.equal(await section(connected).locator('.catalog-section-title').textContent(), '新连接');
+  assert.equal((await connectedDivider.boundingBox()).y - (await section('offline').boundingBox()).y, 40);
   for (const key of ['e', 'q']) {
     await page.keyboard.press(key);
     await page.waitForTimeout(150);
@@ -282,6 +369,9 @@ try {
     addFolder('fold-parent', 'fold-root', 'A文件夹');
     addFolder('fold-leaf', 'fold-parent', 'A.1文件夹');
     addFolder('fold-empty', 'fold-root', '空目录');
+    addFolder('fold-empty-2', 'fold-root', '空目录2');
+    addFolder('fold-scanning', 'fold-root', '扫描目录');
+    window.folders.at(-1).scanning = true;
     window.entries.push(...window.entries.filter(entry => entry.folder_id === 'root').slice(0, 12)
       .map(entry => ({ ...entry, id: `fold-${entry.id}`, folder_id: 'fold-leaf' })));
 
@@ -315,18 +405,44 @@ try {
   const folded = section('fold-leaf');
   const foldedTitle = folded.locator('.catalog-section-title');
   await foldedTitle.waitFor();
-  assert.deepEqual(await page.locator('[data-catalog-section]').evaluateAll(items => items.map(item => item.dataset.catalogSection)), ['fold-leaf', 'fold-empty']);
+  assert.deepEqual(await page.locator('[data-catalog-section]').evaluateAll(items => items.map(item => item.dataset.catalogSection)), ['fold-leaf', 'fold-empty', 'fold-empty-2', 'fold-scanning']);
   assert.deepEqual(await foldedTitle.locator('.catalog-section-crumb').allTextContents(), ['Bowerbird', 'A文件夹', 'A.1文件夹']);
   assert.equal(await foldedTitle.getAttribute('title'), 'Bowerbird > A文件夹 > A.1文件夹');
   assert.equal(await foldedTitle.getAttribute('data-library-count'), '12 项');
   assert.equal(await folded.getAttribute('data-file-import-collection-id'), 'fold-leaf');
   assert.equal(await folded.getAttribute('data-file-import-collection-name'), 'A.1文件夹');
-  assert.deepEqual(await foldedTitle.getByRole('button', { name: 'Bowerbird', exact: true }).evaluate(async crumb => {
-    const { captureDropMessage, resolveCaptureDropTarget } = await import('/src/lib/captureDropTarget.ts');
-    const target = resolveCaptureDropTarget(crumb, { activeProjectId: null, projects: [] });
-    return { id: target.id, message: captureDropMessage(target) };
-  }), { id: 'fold-leaf', message: '素材即将采集到文件夹【A.1文件夹】中' });
-  assert.equal(await section('fold-empty').locator('.catalog-section-title').getAttribute('title'), 'Bowerbird > 空目录');
+  assert.deepEqual(await captureTargetAt(foldedTitle.getByRole('button', { name: 'Bowerbird', exact: true })),
+    { id: 'fold-leaf', message: '素材即将采集到文件夹【A.1文件夹】中' });
+  const mergedDivider = dividerFor('fold-empty');
+  const mergedDrawer = mergedDivider.locator('.connected-empty-drawer');
+  assert.equal(await page.locator('.connected-empty-divider').count(), 1);
+  assert.equal((await mergedDivider.boundingBox()).height, 16);
+  await checkExpandedEmpty('fold-scanning', '扫描目录', '正在读取文件夹…', 'Bowerbird > 扫描目录');
+  assert.equal((await section('fold-scanning').boundingBox()).y - (await mergedDivider.boundingBox()).y, 16);
+  await mergedDivider.evaluate(el => { el.closest('.catalog-scroller').scrollTop = el.offsetTop + 5; });
+  await page.setViewportSize({ width: 900, height: 840 });
+  await page.locator('[data-catalog-page="fold-leaf:0"][data-columns="4"]').waitFor({ state: 'attached' });
+  assert.equal(await mergedDivider.evaluate(el => el.closest('.catalog-scroller').scrollTop - el.offsetTop), 5,
+    'resizing preserves the scroll offset inside the merged divider');
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await page.locator('[data-catalog-page="fold-leaf:0"][data-columns="6"]').waitFor({ state: 'attached' });
+  await scroller.evaluate(el => { el.scrollTop = 0; });
+  await mergedDivider.getByRole('button', { name: '查看 2 个空文件夹' }).hover();
+  await mergedDrawer.waitFor();
+  for (const [id, name] of [['fold-empty', '空目录'], ['fold-empty-2', '空目录2']]) {
+    const emptyRow = mergedDrawer.locator(`[data-catalog-section="${id}"]`);
+    assert.deepEqual(await emptyRow.locator('.catalog-section-crumb').allTextContents(), ['Bowerbird', name]);
+    assert.equal(await emptyRow.locator('.catalog-section-title').getAttribute('data-library-count'), '00 项');
+    assert.equal(await emptyRow.getAttribute('data-file-import-collection-id'), id);
+    assert.equal(await emptyRow.getAttribute('data-file-import-collection-name'), name);
+    assert.equal(await emptyRow.getAttribute('data-file-import-collection-available'), 'true');
+    assert.deepEqual(await captureTargetAt(emptyRow.getByRole('button', { name, exact: true })),
+      { id, message: `素材即将采集到文件夹【${name}】中` });
+  }
+  await mergedDrawer.getByRole('button', { name: '空目录2', exact: true }).click();
+  await active('fold-empty-2');
+  await checkExpandedEmpty('fold-empty-2', '空目录2');
+  await navigate('fold-root');
   await page.locator('.catalog-scroller').evaluate(el => { el.scrollTop += 40; });
   await folded.locator('.is-pinned').waitFor();
   await foldedTitle.getByRole('button', { name: 'A文件夹', exact: true }).click();
@@ -341,7 +457,7 @@ try {
   await row('fold-leaf').waitFor({ state: 'detached' });
   assert.equal(await page.getByText('此文件夹当前不可用。', { exact: true }).count(), 0);
   assert.deepEqual(errors, []);
-  console.log('PASS production connected collections: paging, selection, file operations, folded navigation, removal fallback and dock clearance');
+  console.log('PASS production connected collections: responsive columns, empty dividers, paging, selection, file operations, folded navigation, removal fallback and dock clearance');
 } catch (error) {
   await page.screenshot({ path: '.tmp/connected-collections/failure.png' });
   console.error(await page.evaluate(() => ({ text: document.body.innerText, scroll: document.querySelector('.catalog-scroller')?.scrollTop, headings: [...document.querySelectorAll('.catalog-section-heading')].map(el => ({ text: el.textContent, className: el.className })), requests: window.requests.slice(-8) })), errors);

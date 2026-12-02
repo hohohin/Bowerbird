@@ -118,6 +118,12 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
     ? rows.filter(({ item }) => item.id === selectedFolderId) : connectedSubtreeRows(folders, selectedFolderId) : rows, [selectedFolderId, rows, folders, compact]);
   const foldersById = useMemo(() => new Map(folders.map(folder => [folder.id, folder])), [folders]);
   const canDropInFolder = useCallback((folder: FolderConnection) => folder.available && foldersById.get(folder.root_id)?.available !== false, [foldersById]);
+  const emptySection = useCallback((id: string) => {
+    const folder = foldersById.get(id);
+    if (!folder) return null;
+    if (!canDropInFolder(folder)) return "文件夹已离线";
+    return folder.scanning ? "正在读取文件夹…" : null;
+  }, [foldersById, canDropInFolder]);
   const selectedFolder = selectedFolderId ? foldersById.get(selectedFolderId) : undefined;
   const receipt = selectedFolder ? captureForScope(catalogPreview?.captureReceipts, "folder", selectedFolder.id) : undefined;
   const captureRevision = receipt?.revision;
@@ -500,10 +506,7 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
           {searching && !loading && !error && !searchCount && <p className="catalog-hint catalog-empty">没有匹配的素材。</p>}
           {!searching && !loading && !sections.length && !error && <p className="catalog-hint catalog-empty">{selectedFolderId ? "此文件夹当前不可用。" : "点击「建立连接」选择素材文件夹。"}</p>}
           {galleryReady && <VirtualCatalog key={compact ? `${folderQueryKey}:${selectedFolderId}:${captureRevision}` : folderQueryKey} browseScope={selectedFolderId} filter={pageFilter} sections={sections} headings={!compact || !selectedFolderId} compact={compact} responsive={thumbnailScope === "canvas"} width={width} revision={revision} scroll={scroll} selected={selected} jump={null} initialTop={previewTop} onActive={onActive} onNavigateSection={navigate}
-            readPage={readPage} pageScope="folders" itemKey={entryKey} emptySection={id => {
-              const folder = foldersById.get(id);
-              return folder && foldersById.get(folder.root_id)?.available === false ? "文件夹已离线" : folder?.scanning ? "正在读取文件夹…" : null;
-            }}
+            readPage={readPage} pageScope="folders" itemKey={entryKey} emptySection={emptySection}
             onAssetsChange={assetsChanged} onSelect={select} onActivate={onPickImages ? undefined : activate} onOpen={openAsset} onContextMenu={context}
             renderItem={(head, style, ratio, location, pageRevision) => <CatalogAssetCard key={entryKey(head)} asset={head} group={(head as EntryAsset).connectionGroup} itemKey={entryKey}
               style={style} ratio={ratio} selected={selected} revision={pageRevision} onBrowseGroup={onBrowseGroup}
