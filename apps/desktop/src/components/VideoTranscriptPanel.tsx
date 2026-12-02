@@ -1,10 +1,20 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { create } from "zustand";
 import { useStore } from "../store";
 import { accountEntitlement } from "../lib/entitlement";
 import { userErrorMessage } from "../lib/userError";
 import { formatMilliBcoin, quoteVideoTranscript, refreshVideoTranscriptTiming, startVideoTranscript, transcriptDurationPrice, useVideoTranscript, type useVideoTranscriptPrice } from "../lib/videoTranscript";
 import { VideoTranscriptReader } from "./VideoTranscriptReader";
 import { BcoinAmount } from "./BcoinAmount";
+
+// A confirmed click can outlive its preview while the local quote RPC is in flight.
+const useSubmissions = create<ReadonlySet<string>>(() => new Set<string>());
+function setSubmission(key: string, pending: boolean) {
+  const next = new Set(useSubmissions.getState());
+  if (pending) next.add(key);
+  else next.delete(key);
+  useSubmissions.setState(next, true);
+}
 
 export type VideoAnalysisView = "analysis" | "transcript";
 
@@ -21,7 +31,9 @@ export function VideoTranscriptPanel({ assetId, sourceKey, active, durationSecon
   const auth = useStore(state => state.cloudAuth);
   const owner = auth?.logged_in ? auth.user_id : null;
   const entitlement = useStore(state => accountEntitlement(state.cloudEntitlement, owner));
-  const { transcript, error: loadError, update, refresh } = useVideoTranscript(assetId, sourceKey, owner);
+  const submissionKey = JSON.stringify([assetId, sourceKey, owner]);
+  const submitting = useSubmissions(keys => keys.has(submissionKey));
+  const { transcript, error: loadError, update, refresh } = useVideoTranscript(assetId, sourceKey, owner, submitting);
   const balances = entitlement?.offline_state === "fresh" ? entitlement.balances : null;
   const balance = balances ? balances.daily + balances.sub + balances.topup : null;
   const displayed = transcriptDurationPrice(price, durationSeconds);
@@ -31,7 +43,6 @@ export function VideoTranscriptPanel({ assetId, sourceKey, active, durationSecon
   const overLimit = durationSeconds != null && Number.isFinite(durationSeconds) && durationLimit != null
     && durationSeconds * 1000 > durationLimit;
   const [startError, setStartError] = useState("");
-  const [submitting, setSubmitting] = useState(false);
   const [refreshingTiming, setRefreshingTiming] = useState(false);
   const [timingError, setTimingError] = useState<{ owner: string; message: string }>();
   const [lastAttempt, setLastAttempt] = useState<{ owner: string; priceRevision: number }>();
@@ -61,33 +72,28 @@ export function VideoTranscriptPanel({ assetId, sourceKey, active, durationSecon
   }
 
   async function start(resume: boolean) {
-    if (pending.current || !owner || !active) return;
+    if (pending.current || useSubmissions.getState().has(submissionKey) || !owner || !active) return;
     const expectedCredits = resume ? undefined : displayed.credits ?? undefined;
     if (!resume && (expectedCredits === undefined || overLimit || insufficient || priceNeedsRefresh)) return;
     const requestContext = context.current;
     if (!isCurrent(requestContext, owner)) return;
     pending.current = true;
     focusPanel();
-    setSubmitting(true);
+    setSubmission(submissionKey, true);
     setStartError("");
     let startInvoked = false;
     try {
       const quote = resume ? undefined : await quoteVideoTranscript(assetId);
-      if (!isCurrent(requestContext, owner)) return;
-      if (quote?.noAudio) {
-        update({ status: "no_audio", text: "", utterances: [] });
-        return;
+      const auth = useStore.getState().cloudAuth;
+      if (!auth?.logged_in || auth.user_id !== owner) return;
+      if (quote && !quote.noAudio && (!quote.chargeRequired || quote.cloudPending)) return;
+      if (expectedCredits !== undefined && isCurrent(requestContext, owner)) {
+        setLastAttempt({ owner, priceRevision: price.revision });
       }
-      if (quote && (!quote.chargeRequired || quote.cloudPending)) {
-        refresh();
-        return;
-      }
-      if (expectedCredits !== undefined) setLastAttempt({ owner, priceRevision: price.revision });
       startInvoked = true;
-      const current = await startVideoTranscript(assetId, owner, expectedCredits, quote);
+      const current = await startVideoTranscript(assetId, owner, quote?.noAudio ? undefined : expectedCredits, quote);
       if (!isCurrent(requestContext, owner)) return;
       update(current);
-      if (current.status === "running") refresh();
     } catch (reason) {
       if (isCurrent(requestContext, owner)) {
         setStartError(userErrorMessage(reason, "转录暂未完成，请检查原件和任务状态后重试。"));
@@ -96,7 +102,7 @@ export function VideoTranscriptPanel({ assetId, sourceKey, active, durationSecon
       }
     } finally {
       pending.current = false;
-      if (mounted.current) setSubmitting(false);
+      setSubmission(submissionKey, false);
     }
   }
 
@@ -127,8 +133,17 @@ export function VideoTranscriptPanel({ assetId, sourceKey, active, durationSecon
       <p role="alert">{userErrorMessage(loadError, "转录状态暂时无法读取，请刷新。")}</p>
       <button type="button" onClick={() => { focusPanel(); refresh(); }}>刷新转录状态</button>
     </>;
-  } else if (submitting || transcript?.status === "running") {
-    content = <p role="status">{submitting ? "正在准备转录…" : "正在转录，关闭窗口后可回来查看。"}</p>;
+  } else if (transcript?.status === "running") {
+    content = <>
+      <p role="status">{transcript.stageLabel || "正在转录，关闭窗口后可回来查看。"}</p>
+      {transcript.progressPercent != null && <div>
+        <progress aria-label="转录进度" className="w-full" max={100} value={transcript.progressPercent}/>
+        <span>{transcript.progressPercent}%</span>
+      </div>}
+      {transcript.stageLabel && <p>关闭窗口后任务会在后台继续，可随时回来查看。</p>}
+    </>;
+  } else if (submitting) {
+    content = <p role="status">正在提交转录任务…</p>;
   } else if (transcript === undefined) {
     content = <p role="status">正在读取转录文稿…</p>;
   } else if (transcript?.status === "completed") {
@@ -176,10 +191,10 @@ export function VideoTranscriptPanel({ assetId, sourceKey, active, durationSecon
     } else {
       action = <>
         {mediaKind === "audio" && <p>将完整音轨发送至 Bowerbird Cloud，文稿保存在素材库。</p>}
-        {displayed.metered && <p>按实际音轨时长 1.6× 结算{displayed.estimatedMilli != null && <> · 预计 {formatMilliBcoin(displayed.estimatedMilli)}</>}</p>}
+        {displayed.metered && <p>按实际音轨时长结算{displayed.estimatedMilli != null && <> · 预计 {formatMilliBcoin(displayed.estimatedMilli)}</>}</p>}
         {insufficient && <p role="status">可用积分不足，请补充积分后继续。</p>}
         <button type="button" className="app-button-primary" disabled={!active || insufficient} onClick={() => void start(false)}>
-          转录 · {displayed.metered && "预留上限 "}<BcoinAmount amount={displayed.credits}/>
+          转录 · <BcoinAmount amount={displayed.credits}/>
         </button>
       </>;
     }

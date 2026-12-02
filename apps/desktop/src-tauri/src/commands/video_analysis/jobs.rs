@@ -3,8 +3,7 @@ use crate::{
     cloud::{AuthClient, CloudClient},
     commands::video_asset_revision::{registration, save_revision, snapshot_source, Registration, RevisionGuard, SourceUsage},
     core::{
-        external_files::{fingerprint, preview_key},
-        folder_connections::registered_path_spelling,
+        external_files::fingerprint,
         library::Analysis,
         paths::LibraryPaths,
     },
@@ -42,8 +41,7 @@ fn invalid(message: &str) -> AppError {
 }
 
 pub(crate) fn source_version(path: &Path) -> AppResult<String> {
-    let key = preview_key(&registered_path_spelling(path), &std::fs::metadata(path)?)?;
-    Ok(format!("v1:{:x}", Sha256::digest(key.as_bytes())))
+    crate::commands::video_asset_revision::source_version_token(path)
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -225,7 +223,7 @@ async fn local_info(db: Arc<Database>, asset_id: String) -> AppResult<(PathBuf, 
     })
     .await
     .map_err(|_| invalid("无法读取视频原件"))??;
-    let duration_ms = transport::duration(&path, true).await?;
+    let duration_ms = transport::quote_duration(&path).await?;
     if source_version(&path)? != version {
         return Err(invalid("读取期间视频已变化，请重新获取报价"));
     }
@@ -246,7 +244,7 @@ pub async fn video_analysis_capabilities(
         owner: &owner,
     }
     .capabilities()
-    .await
+    .await.inspect_err(|error| tracing::warn!(%error, "video analysis capability lookup failed"))
 }
 
 #[tauri::command]
@@ -256,9 +254,14 @@ pub async fn video_analysis_quote(
     auth: State<'_, AuthClient>,
     asset_id: String,
 ) -> AppResult<Quote> {
-    let (_, version, duration_ms) = local_info(db.inner().clone(), asset_id.clone()).await?;
+    analysis_quote(&db, &cloud, &auth, &asset_id).await
+        .inspect_err(|error| tracing::warn!(%asset_id, %error, "video analysis quote failed"))
+}
+
+async fn analysis_quote(db: &Arc<Database>, cloud: &CloudClient, auth: &AuthClient, asset_id: &str) -> AppResult<Quote> {
+    let (_, version, duration_ms) = local_info(db.clone(), asset_id.to_owned()).await?;
     let owner = auth.snapshot().user_id;
-    let existing = load(&db, &asset_id)?.filter(|record| record.version == version);
+    let existing = load(db, asset_id)?.filter(|record| record.version == version);
     if existing.as_ref().is_some_and(|record| record.terminal) {
         return Err(invalid("原画面分析任务已结束，请先核对云端任务和账本"));
     }
@@ -269,13 +272,13 @@ pub async fn video_analysis_quote(
     {
         return Err(invalid("此视频有待恢复的分析，请登录原账号"));
     }
-    let complete = current_description(&db, &asset_id)?.is_some();
+    let complete = current_description(db, asset_id)?.is_some();
     let (credits, pricing_version, billing_mode) = match (pending.as_ref(), owner) {
         (Some(record), _) => (Some(record.credits), Some(record.pricing_version), record.billing_mode.clone()),
         (None, Some(owner)) if !complete => {
             let caps = Service {
-                cloud: &cloud,
-                auth: &auth,
+                cloud,
+                auth,
                 owner: &owner,
             }
             .capabilities()

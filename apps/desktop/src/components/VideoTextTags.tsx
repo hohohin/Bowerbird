@@ -120,7 +120,7 @@ export function VideoTextTags({ assetId, placement = "detail", onTagsChanged, on
       </>
       : price !== null
         ? <button type="button" className="app-button-primary" disabled={busy} onClick={() => setConfirmation(price)}>
-          云端打标签 · 预留上限 <BcoinAmount amount={price.credits}/>
+          云端打标签 · <BcoinAmount amount={price.credits}/>
         </button>
         : <p className="text-xs text-muted">服务暂未开放。</p>)}
     {error && <p role="alert" className="text-xs text-muted">{error}</p>}
@@ -133,7 +133,7 @@ export function VideoTextTags({ assetId, placement = "detail", onTagsChanged, on
           onClick={() => void submit(confirmation)}>{busy ? "正在打标签…" : "确认"}</button>
       </>}>
       <p>仅发送{sources.join("、")}的正文与标签定义。</p>
-      <p>按实际 Token 消耗 1.6× 结算 · 预留上限 <BcoinAmount amount={confirmation.credits}/></p>
+      <p>按实际 Token 消耗结算 · <BcoinAmount amount={confirmation.credits}/></p>
     </ModalShell>}
   </section>;
 }

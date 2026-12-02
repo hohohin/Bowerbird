@@ -9,7 +9,7 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
@@ -18,7 +18,8 @@ use tauri::{AppHandle, Emitter, State};
 
 use super::{
     video_asset_revision::{
-        registration, save_revision, snapshot_source, source, FileStamp, Registration, RevisionGuard,
+        quote_snapshot, registration, save_revision, snapshot_source, snapshot_source_with_progress,
+        source, source_version_token, FileStamp, Registration, RevisionGuard,
         SourceUsage,
     },
     video_replication::{speech, stage_for_owner, stage_recovery, StageRecovery},
@@ -27,7 +28,38 @@ use super::{
 mod file_speech;
 
 type ActiveKey = (PathBuf, String);
-static ACTIVE: LazyLock<Mutex<HashSet<ActiveKey>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+#[derive(Clone, Debug)]
+struct LiveProgress {
+    owner: Option<String>,
+    stage: &'static str,
+    stage_label: String,
+    progress_percent: Option<u8>,
+}
+
+impl LiveProgress {
+    fn checking(owner: &str) -> Self {
+        Self { owner: Some(owner.into()), stage: "checking", stage_label: "正在核对原件与音轨…".into(), progress_percent: None }
+    }
+
+    fn view(&self) -> VideoTranscript {
+        VideoTranscript {
+            stage: Some(self.stage.into()),
+            stage_label: Some(self.stage_label.clone()),
+            progress_percent: self.progress_percent,
+            ..VideoTranscript::new(Status::Running)
+        }
+    }
+}
+
+static ACTIVE: LazyLock<Mutex<HashMap<ActiveKey, LiveProgress>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn report(key: &ActiveKey, stage: &'static str, label: &str, percent: Option<u8>) {
+    if let Some(live) = ACTIVE.lock().unwrap().get_mut(key) {
+        live.stage = stage;
+        live.stage_label = label.into();
+        live.progress_percent = percent;
+    }
+}
 static STARTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Activity(ActiveKey);
@@ -109,6 +141,12 @@ impl Utterance {
 #[serde(rename_all = "camelCase")]
 pub struct VideoTranscript {
     status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    progress_percent: Option<u8>,
     text: String,
     utterances: Vec<Utterance>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,6 +171,9 @@ impl VideoTranscript {
     fn new(status: Status) -> Self {
         Self {
             status,
+            stage: None,
+            stage_label: None,
+            progress_percent: None,
             text: String::new(),
             utterances: vec![],
             error: None,
@@ -172,6 +213,8 @@ struct Record {
     #[serde(flatten)]
     view: VideoTranscript,
     source_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_version: Option<String>,
     stamp: FileStamp,
     #[serde(flatten)]
     registration: Registration,
@@ -304,12 +347,48 @@ pub(super) fn sequence_lines(db: &Database, asset_id: &str, stamp: &FileStamp, h
         .map(|line| (line.start_ms.round() as i64,line.end_ms.round() as i64,line.text)).collect())
 }
 
+// A check has no verified content hash yet. Keep it outside the selected revision so
+// an interrupted check cannot replace a saved transcript or a pending paid attempt.
+#[derive(Deserialize, Serialize)]
+struct CheckingRecord {
+    owner: String,
+    view: VideoTranscript,
+}
+
+fn checking_id(asset_id: &str) -> String {
+    format!("video-transcript-check:{asset_id}")
+}
+
+fn save_check(db: &Database, asset_id: &str, owner: &str, view: VideoTranscript) -> AppResult<()> {
+    save_revision(db, &Analysis {
+        id: checking_id(asset_id), asset_id: asset_id.into(), kind: "video_transcript".into(),
+        provider: None, created_at: None,
+        payload: serde_json::to_string(&CheckingRecord { owner: owner.into(), view })?,
+    }, false, None)
+}
+
 fn current_view(
     db: &Database,
     root: &Path,
     asset_id: &str,
     owner: Option<&str>,
 ) -> AppResult<Option<VideoTranscript>> {
+    let live = ACTIVE.lock().unwrap().get(&(root.into(), asset_id.into())).cloned();
+    if let Some(live) = &live {
+        if live.owner.as_deref() == owner {
+            return Ok(Some(live.view()));
+        }
+    } else if let Some(marker) = db.get_analysis(&checking_id(asset_id))? {
+        let check: CheckingRecord = serde_json::from_str(&marker.payload)?;
+        if Some(check.owner.as_str()) == owner {
+            let mut view = check.view;
+            if view.status == Status::Running {
+                let pending = load(db, asset_id, None)?.is_some_and(|r| cloud_pending(root, asset_id, &r));
+                view = VideoTranscript::interrupted("转录已中断，可重新核对原件后继续", pending);
+            }
+            return Ok(Some(view));
+        }
+    }
     let Some(mut record) = load(db, asset_id, None)? else {
         return Ok(None);
     };
@@ -320,45 +399,58 @@ fn current_view(
         return Ok(None);
     }
     if let Some(path) = db.get_asset(asset_id)?.and_then(|asset| asset.store_path) {
-        if FileStamp::read(Path::new(&path)).is_ok_and(|stamp| stamp != record.stamp)
-            || (Path::new(&path).is_file() && !db.connected_source_matches(asset_id, Path::new(&path))?) {
+        let path = Path::new(&path);
+        if FileStamp::read(path).is_ok_and(|stamp| stamp != record.stamp)
+            || (path.is_file() && (!db.connected_source_matches(asset_id, path)?
+                || record.source_version.as_ref().is_some_and(|version| source_version_token(path).as_ref().ok() != Some(version)))) {
             return Ok(None);
         }
     }
-    let active = ACTIVE
-        .lock()
-        .unwrap()
-        .contains(&(root.into(), asset_id.into()));
-    if record.view.status == Status::Running && !active {
+    if record.view.status == Status::Running && live.is_some() {
+        return Ok(None);
+    }
+    if record.view.status == Status::Running {
         let pending = cloud_pending(root, asset_id, &record);
         record.view.interrupt("转录已中断，可恢复原任务", pending);
     }
     record.view.can_refresh_timing =
-        (!active && owner.is_some_and(|id| record.timing_attempt(id).is_some())).then_some(true);
+        (live.is_none() && owner.is_some_and(|id| record.timing_attempt(id).is_some())).then_some(true);
     Ok(Some(record.view))
 }
 
 struct CheckedSource {
     path: PathBuf,
     hash: String,
+    version: String,
     stamp: FileStamp,
     registration: Registration,
     duration_seconds: f64,
 }
 
-async fn check_source(db: Arc<Database>, asset_id: String) -> AppResult<CheckedSource> {
-    let (path, hash, stamp, registered, video_duration) = tokio::task::spawn_blocking(move || {
-        let (path, hash, stamp) = snapshot_source(&db, &asset_id, SourceUsage::Transcript)
-            .map_err(|error| match error {
-                AppError::Other(_) => error,
-                _ => invalid("无法读取原件，请检查文件是否可用"),
-            })?;
+async fn check_source_with_progress(
+    db: Arc<Database>, asset_id: String, active_key: Option<ActiveKey>,
+) -> AppResult<CheckedSource> {
+    let (path, hash, version, stamp, registered, video_duration) = tokio::task::spawn_blocking(move || {
+        let version = source_version_token(&source(&db, &asset_id, SourceUsage::Transcript)?)?;
+        let snapshot = match &active_key {
+            Some(key) => snapshot_source_with_progress(&db, &asset_id, SourceUsage::Transcript, &mut |pct| {
+                report(key, "checking", "正在校验视频原件…", Some(pct));
+            }),
+            None => quote_snapshot(&db, &asset_id),
+        };
+        let (path, hash, stamp) = snapshot.map_err(|error| match error {
+            AppError::Other(_) => error,
+            _ => invalid("无法读取原件，请检查文件是否可用"),
+        })?;
+        if let Some(key) = &active_key {
+            report(key, "checking", "正在核对原件与音轨…", None);
+        }
         let video_duration = (!audio_path(&path)).then(|| {
             probe::probe(&path)
                 .map(|media| media.duration)
                 .map_err(|_| invalid("无法读取视频时长，请检查视频格式和完整性"))
         }).transpose()?;
-        Ok::<_, AppError>((path, hash, stamp, registration(&db, &asset_id)?, video_duration))
+        Ok::<_, AppError>((path, hash, version, stamp, registration(&db, &asset_id)?, video_duration))
     })
     .await
     .map_err(|_| invalid("无法读取原件"))??;
@@ -368,10 +460,10 @@ async fn check_source(db: Arc<Database>, asset_id: String) -> AppResult<CheckedS
         None => speech::audio_source_duration(&path).await?,
     };
     speech::validate_full_duration(duration_seconds)?;
-    if FileStamp::read(&path).as_ref().ok() != Some(&stamp) {
+    if FileStamp::read(&path).as_ref().ok() != Some(&stamp) || source_version_token(&path)? != version {
         return Err(invalid("读取期间原件已变化，请重新转录"));
     }
-    Ok(CheckedSource { path, hash, stamp, registration: registered, duration_seconds })
+    Ok(CheckedSource { path, hash, version, stamp, registration: registered, duration_seconds })
 }
 
 async fn verify_source(
@@ -513,11 +605,12 @@ fn cloud_pending(root: &Path, asset_id: &str, record: &Record) -> bool {
 
 fn confirmed_price(
     record: &Record,
+    version: &str,
     quote: Option<&ConfirmedQuote>,
     expected_credits: Option<i64>,
 ) -> AppResult<i64> {
     if let Some(quote) = quote {
-        if quote.source_hash != record.source_hash {
+        if quote.source_hash != record.source_hash && quote.source_hash != version {
             return Err(invalid("报价后原件已变化，请重新核对后再转录"));
         }
         if let Some(credits) = expected_credits.filter(|credits| *credits > 0) {
@@ -531,6 +624,7 @@ fn fresh_record(source: &CheckedSource, owner: Option<String>) -> Record {
     Record {
         view: VideoTranscript::new(Status::Running),
         source_hash: source.hash.clone(),
+        source_version: Some(source.version.clone()),
         stamp: source.stamp.clone(),
         registration: source.registration.clone(),
         owner,
@@ -584,9 +678,21 @@ struct TranscriptRun<'a> {
     auth: &'a AuthClient,
     owner: &'a str,
     source_duration_seconds: f64,
+    source_version: &'a str,
 }
 
 impl TranscriptRun<'_> {
+    fn report(&self, stage: &'static str, label: &str, percent: Option<u8>) {
+        report(&(self.root.into(), self.asset_id.into()), stage, label, percent);
+    }
+
+    async fn extract(&self, target: &Path) -> AppResult<Option<speech::FullMp3>> {
+        self.report("extracting", "正在提取音轨…", Some(0));
+        speech::prepare_full_mp3_with_progress(self.input, target, self.source_duration_seconds, |percent| {
+            self.report("extracting", "正在提取音轨…", Some(percent));
+        }).await
+    }
+
     fn service(&self) -> file_speech::Service<'_> {
         file_speech::Service {
             cloud: self.cloud,
@@ -596,13 +702,24 @@ impl TranscriptRun<'_> {
     }
 
     async fn verify(&self, record: &Record) -> AppResult<(FileStamp, Registration)> {
-        verify_source(
-            self.db.clone(),
-            self.asset_id,
-            self.input,
-            &record.source_hash,
-        )
-        .await
+        // Standalone audio has no video change-time in its preview key.
+        if audio_path(self.input) {
+            return verify_source(self.db.clone(), self.asset_id, self.input, &record.source_hash).await;
+        }
+        // This run already measured the full SHA. Tie each subsequent use to that
+        // same original and metadata version, including for non-connected imports.
+        let db = self.db.clone();
+        let id = self.asset_id.to_owned();
+        let (path, stamp, version, registered) = tokio::task::spawn_blocking(move || {
+            let path = source(&db, &id, SourceUsage::Transcript)?;
+            let stamp = FileStamp::read(&path)?;
+            let version = source_version_token(&path)?;
+            Ok::<_, AppError>((path, stamp, version, registration(&db, &id)?))
+        }).await.map_err(|_| invalid("无法核对原件"))??;
+        if path != self.input || version != self.source_version || stamp != record.stamp || !record.matches_registration(&registered) {
+            return Err(invalid("转录期间原件已变化，请转录当前版本"));
+        }
+        Ok((stamp, registered))
     }
 }
 
@@ -610,6 +727,7 @@ async fn recover_legacy(
     run: &TranscriptRun<'_>,
     record: &mut Record,
 ) -> AppResult<VideoTranscript> {
+    run.report("transcribing", "正在取回原转录任务…", None);
     while let Some(stage) = next_stage(run.root, run.asset_id, record) {
         if !matches!(
             stage.recovery()?,
@@ -667,7 +785,7 @@ async fn start_file_speech(
     fs::create_dir_all(audio_path.parent().expect("private audio directory"))?;
     let prepared = async {
         let Some(audio) =
-            speech::prepare_full_mp3(run.input, &audio_path, run.source_duration_seconds).await?
+            run.extract(&audio_path).await?
         else {
             return Ok(None);
         };
@@ -716,6 +834,7 @@ async fn run_file_speech(
     create: bool,
 ) -> AppResult<VideoTranscript> {
     use file_speech::Preparation;
+    if create { run.report("uploading", "正在上传音轨…", None); }
     let service = run.service();
     let original = {
         let attempt = record
@@ -771,6 +890,7 @@ async fn run_file_speech(
         .expect("active file speech attempt");
     let mut job = original;
     if job.status == "uploading" {
+        run.report("uploading", "正在上传音轨…", None);
         job = complete_file_upload(run, record, attempt, job).await?;
     }
     let source_duration_ms = attempt.audio.source_duration_ms as f64;
@@ -797,7 +917,8 @@ async fn run_file_speech(
                     .terminal = true;
                 return Err(job.message("原转录已结束，可以重新核对费用"));
             }
-            "queued" | "leased" | "running" | "cancel_requested" => {}
+            "queued" => run.report("transcribing", "云端排队中…", None),
+            "leased" | "running" | "processing" | "cancel_requested" => run.report("transcribing", "云端正在识别语音…", None),
             _ => return Err(job.message("原转录任务状态未确认，请稍后恢复")),
         }
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
@@ -841,10 +962,11 @@ async fn complete_file_upload(
     let audio_path = file_speech::audio_path(run.root, &attempt.key);
     if !audio_path.exists() {
         // A recreated file must still match the manifest's hash during upload.
-        speech::prepare_full_mp3(run.input, &audio_path, run.source_duration_seconds).await?;
+        run.extract(&audio_path).await?;
         run.verify(record).await?;
     }
     let bytes = file_speech::read_audio(&audio_path).await?;
+    run.report("uploading", "正在上传音轨…", None);
     let sent = service.upload(&signed, &attempt.audio, bytes).await;
     let committed = service.commit(&signed.job_id).await?;
     if committed.status == "uploading" {
@@ -878,9 +1000,11 @@ async fn refresh_completed_timing(
     let _activity = {
         let _start = STARTS.lock().await;
         let key = (root.to_owned(), asset_id.to_owned());
-        if !ACTIVE.lock().unwrap().insert(key.clone()) {
+        let mut active = ACTIVE.lock().unwrap();
+        if active.contains_key(&key) {
             return Err(invalid("转录正在处理，请稍后补齐字词时间"));
         }
+        active.insert(key.clone(), LiveProgress::checking(service.owner));
         Activity(key)
     };
     let record =
@@ -1041,13 +1165,19 @@ pub async fn video_transcript_quote(
 ) -> AppResult<TranscriptQuote> {
     let db = db.inner().clone();
     let root = paths.root.clone();
-    let source = check_source(db.clone(), asset_id.clone()).await?;
-    let record =
-        load(&db, &asset_id, Some(&source.hash))?.unwrap_or_else(|| fresh_record(&source, None));
+    let source = check_source_with_progress(db.clone(), asset_id.clone(), None).await?;
+    let saved = if source.hash.starts_with("v1:") {
+        load(&db, &asset_id, None)?.filter(|r| r.stamp == source.stamp
+            && r.source_version.as_ref().is_none_or(|version| version == &source.version)
+            && r.matches_registration(&source.registration))
+    } else {
+        load(&db, &asset_id, Some(&source.hash))?
+    };
+    let record = saved.unwrap_or_else(|| fresh_record(&source, None));
     let running = ACTIVE
         .lock()
         .unwrap()
-        .contains(&(root.clone(), asset_id.clone()));
+        .contains_key(&(root.clone(), asset_id.clone()));
     let pending =
         !running && !record.view.is_complete() && cloud_pending(&root, &asset_id, &record);
     let candidate = !record.view.is_complete() && !pending && !running;
@@ -1061,7 +1191,7 @@ pub async fn video_transcript_quote(
         None
     };
     let duration_ms = (source.duration_seconds * 1000.0).ceil() as u64;
-    if FileStamp::read(&source.path).as_ref().ok() != Some(&source.stamp) {
+    if FileStamp::read(&source.path).as_ref().ok() != Some(&source.stamp) || source_version_token(&source.path)? != source.version {
         return Err(invalid("读取期间原件已变化，请重新获取报价"));
     }
     Ok(TranscriptQuote {
@@ -1092,150 +1222,138 @@ pub async fn video_transcript_start(
     if expected_user_id.is_some() && expected_user_id != owner {
         return Err(invalid("账号已切换，请用原账号继续转录"));
     }
-    let root = paths.root.clone();
-    let key = (root.clone(), asset_id.clone());
-    let checked = check_source(db.inner().clone(), asset_id.clone()).await;
+    let owner = owner.ok_or_else(|| invalid("请登录 Bowerbird 后转录"))?;
+    let key = (paths.root.clone(), asset_id);
     let _start = STARTS.lock().await;
-    if ACTIVE.lock().unwrap().contains(&key) {
-        return Ok(load(&db, &asset_id, None)?.map_or_else(
-            || VideoTranscript::new(Status::Running),
-            |record| record.view,
-        ));
-    }
-    let checked = match checked {
-        Ok(source) => source,
-        Err(error) => {
-            let pending = load(&db, &asset_id, None)?
-                .is_some_and(|record| cloud_pending(&root, &asset_id, &record));
-            let message = if pending {
-                "原件暂不可用，请恢复后取回已提交的转录".to_owned()
+    let live = LiveProgress::checking(&owner);
+    let running = live.view();
+    {
+        let mut active = ACTIVE.lock().unwrap();
+        if let Some(other) = active.get(&key) {
+            return if other.owner.as_deref() == Some(&owner) {
+                Ok(other.view())
             } else {
-                error.to_string()
+                Err(invalid("请使用原账号查看此任务"))
             };
-            return Ok(VideoTranscript::interrupted(&message, pending));
         }
-    };
-    let mut record = load(&db, &asset_id, Some(&checked.hash))?
-        .unwrap_or_else(|| fresh_record(&checked, owner.clone()));
-    record.stamp = checked.stamp.clone();
-    record.registration = checked.registration;
-    record.current = true;
-    if record.view.is_complete() {
-        save(&db, &asset_id, &record, Some(&checked.path))?;
-        let _ = app.emit("library://assets-changed", ());
-        return Ok(record.view);
+        save_check(&db, &key.1, &owner, running.clone())?;
+        active.insert(key.clone(), live);
     }
-    let resume = cloud_pending(&root, &asset_id, &record);
-    let Some(owner) = owner else {
-        return Ok(VideoTranscript::interrupted(
-            "请登录 Bowerbird 后转录",
-            resume,
-        ));
-    };
-    let credits = if resume {
-        let original_owner = record
-            .full_attempts
-            .last()
-            .map(|attempt| attempt.owner.as_str())
-            .or(record.owner.as_deref());
-        if original_owner != Some(owner.as_str()) {
-            return Ok(VideoTranscript::interrupted(
-                "此素材有待取回的转录，请登录原账号后继续",
-                true,
-            ));
-        }
-        None
-    } else {
-        if quote
-            .as_ref()
-            .is_some_and(|quote| quote.source_hash == record.source_hash)
-            && !speech::has_audio_track(&checked.path).await?
-        {
-            if FileStamp::read(&checked.path).as_ref().ok() != Some(&checked.stamp) {
-                return Ok(VideoTranscript::interrupted(
-                    "读取期间原件已变化，请重新获取报价",
-                    false,
-                ));
-            }
-            record.view = VideoTranscript::new(Status::NoAudio);
-            save(&db, &asset_id, &record, Some(&checked.path))?;
-            let _ = app.emit("library://assets-changed", ());
-            return Ok(record.view);
-        }
-        match confirmed_price(&record, quote.as_ref(), expected_credits) {
-            Ok(credits) => Some(credits),
-            Err(error) => {
-                record.view.interrupt(&error.to_string(), false);
-                record.view.quote_required = Some(true);
-                return Ok(record.view);
-            }
-        }
-    };
-    record.view.status = Status::Running;
-    record.view.error = None;
-    record.view.cloud_pending = None;
-    record.view.quote_required = None;
-    record.view.price_changed = None;
-    let running = record.view.clone();
-    save(&db, &asset_id, &record, Some(&checked.path))?;
-    ACTIVE.lock().unwrap().insert(key.clone());
     let activity = Activity(key);
     let db = db.inner().clone();
     let cloud = cloud.inner().clone();
     let auth = auth.inner().clone();
     tauri::async_runtime::spawn(async move {
-        let _activity = activity;
-        let run = TranscriptRun {
-            db: db.clone(),
-            asset_id: &asset_id,
-            input: &checked.path,
-            root: &root,
-            cloud: &cloud,
-            auth: &auth,
-            owner: &owner,
-            source_duration_seconds: checked.duration_seconds,
-        };
-        let result = async {
-            let outcome = match credits {
-                Some(credits) => start_file_speech(&run, &mut record, credits).await?,
-                None if record.full_attempts.is_empty() => {
-                    recover_legacy(&run, &mut record).await?
-                }
-                None => run_file_speech(&run, &mut record, false).await?,
-            };
-            let (stamp, registered) = run.verify(&record).await?;
-            record.stamp = stamp;
-            record.registration = registered;
-            Ok::<_, AppError>(outcome)
-        }
-        .await;
-        match result {
-            Ok(value) => {
-                record.view = value;
-                if let Some(attempt) = record.full_attempts.last_mut() {
-                    attempt.terminal = true;
-                }
-            }
-            Err(error) => {
-                tracing::warn!(asset = %asset_id, %error, "media transcription did not complete");
-                let message = match &error {
-                    AppError::Other(message) if !message.starts_with("json:") => message.as_str(),
-                    AppError::Cloud(_) => "转录连接中断，请按原任务状态恢复",
-                    _ => "无法完成转录，请检查原件或音频工具后重试",
-                };
-                let pending = cloud_pending(&root, &asset_id, &record);
-                record.view.interrupt(message, pending);
-                if message == file_speech::PRICE_CHANGED {
-                    record.view.price_changed = Some(true);
-                }
+        let key = &activity.0;
+        let result = run_checked_transcript(&db, key, &cloud, &auth, &owner, expected_credits, quote).await;
+        if let Err(error) = result {
+            tracing::warn!(asset = %key.1, %error, "could not finish transcription");
+            let pending = load(&db, &key.1, None).ok().flatten()
+                .is_some_and(|record| cloud_pending(&key.0, &key.1, &record));
+            let view = VideoTranscript::interrupted(&error.to_string(), pending);
+            if let Err(error) = save_check(&db, &key.1, &owner, view) {
+                tracing::warn!(%error, "could not save transcription error");
             }
         }
-        if let Err(error) = save_final(&db, &root, &asset_id, &record) {
-            tracing::warn!(asset = %asset_id, %error, "could not save media transcription");
-        }
+        drop(activity);
         let _ = app.emit("library://assets-changed", ());
     });
     Ok(running)
+}
+
+async fn run_checked_transcript(
+    db: &Arc<Database>, key: &ActiveKey, cloud: &CloudClient, auth: &AuthClient,
+    owner: &str, expected_credits: Option<i64>, quote: Option<ConfirmedQuote>,
+) -> AppResult<()> {
+    let (root, asset_id) = key;
+    let checked = check_source_with_progress(db.clone(), asset_id.clone(), Some(key.clone())).await?;
+    let mut record = load(db, asset_id, Some(&checked.hash))?
+        .unwrap_or_else(|| fresh_record(&checked, Some(owner.into())));
+    record.stamp = checked.stamp.clone();
+    record.registration = checked.registration;
+    record.source_version = Some(checked.version.clone());
+    record.current = true;
+    let resume = !record.view.is_complete() && cloud_pending(root, asset_id, &record);
+    let mut credits = None;
+    if !record.view.is_complete() {
+        if auth.snapshot().user_id.as_deref() != Some(owner) {
+            return Err(invalid("账号已切换，请用原账号继续转录"));
+        }
+        if resume {
+            let original_owner = record.full_attempts.last().map(|a| a.owner.as_str()).or(record.owner.as_deref());
+            if original_owner != Some(owner) {
+                return Err(invalid("此素材有待取回的转录，请登录原账号后继续"));
+            }
+        } else if quote.as_ref().is_some_and(|q| q.source_hash == record.source_hash || q.source_hash == checked.version)
+            && !speech::has_audio_track(&checked.path).await?
+        {
+            record.view = VideoTranscript::new(Status::NoAudio);
+        } else {
+            match confirmed_price(&record, &checked.version, quote.as_ref(), expected_credits) {
+                Ok(amount) => credits = Some(amount),
+                Err(error) => {
+                    record.view.interrupt(&error.to_string(), false);
+                    record.view.quote_required = Some(true);
+                }
+            }
+        }
+    }
+    let execute = credits.is_some() || resume;
+    if execute {
+        record.view.status = Status::Running;
+        record.view.error = None;
+        record.view.cloud_pending = None;
+        record.view.quote_required = None;
+        record.view.price_changed = None;
+        record.owner = Some(owner.into());
+    }
+    if source_version_token(&checked.path)? != checked.version {
+        return Err(invalid("读取期间原件已变化，请重新获取报价"));
+    }
+    save(db, asset_id, &record, Some(&checked.path))?;
+    db.delete_analysis(&checking_id(asset_id))?;
+    if !execute { return Ok(()); }
+
+    let run = TranscriptRun {
+        db: db.clone(), asset_id, input: &checked.path, root, cloud, auth, owner,
+        source_duration_seconds: checked.duration_seconds, source_version: &checked.version,
+    };
+    let result = async {
+        let outcome = match credits {
+            Some(credits) => start_file_speech(&run, &mut record, credits).await?,
+            None if record.full_attempts.is_empty() => {
+                recover_legacy(&run, &mut record).await?
+            }
+            None => run_file_speech(&run, &mut record, false).await?,
+        };
+        let (stamp, registered) = run.verify(&record).await?;
+        record.stamp = stamp;
+        record.registration = registered;
+        Ok::<_, AppError>(outcome)
+    }
+    .await;
+    match result {
+        Ok(value) => {
+            record.view = value;
+            if let Some(attempt) = record.full_attempts.last_mut() {
+                attempt.terminal = true;
+            }
+        }
+        Err(error) => {
+            tracing::warn!(asset = %asset_id, %error, "media transcription did not complete");
+            let message = match &error {
+                AppError::Other(message) if !message.starts_with("json:") => message.as_str(),
+                AppError::Cloud(_) => "转录连接中断，请按原任务状态恢复",
+                _ => "无法完成转录，请检查原件或音频工具后重试",
+            };
+            let pending = cloud_pending(root, asset_id, &record);
+            record.view.interrupt(message, pending);
+            if message == file_speech::PRICE_CHANGED {
+                record.view.price_changed = Some(true);
+            }
+        }
+    }
+    save_final(db, root, asset_id, &record)
 }
 
 #[cfg(test)]
@@ -1248,6 +1366,7 @@ mod tests {
         Record {
             view: VideoTranscript::new(status),
             source_hash: source_hash.into(),
+            source_version: None,
             stamp: FileStamp::read(path).unwrap(),
             registration: registration(db, "vid").unwrap(),
             owner: Some("original-owner".into()),
@@ -1382,7 +1501,7 @@ mod tests {
                 "INSERT INTO assets(id,name,ext,store_path) VALUES(?1,'fixture',?1,?2)",
                 [ext, path.to_str().unwrap()],
             ).unwrap();
-            let checked = check_source(db.clone(), ext.into()).await.unwrap();
+            let checked = check_source_with_progress(db.clone(), ext.into(), None).await.unwrap();
             assert!((checked.duration_seconds - 1.0).abs() < 0.15, "{ext}");
             if ext == "mp3" {
                 let waveform = crate::media::audio::decode(&checked.path).unwrap();
@@ -1413,7 +1532,7 @@ mod tests {
             "INSERT INTO assets(id,name,ext,store_path) VALUES('over-limit','fixture','flac',?1)",
             [over_limit.to_str().unwrap()],
         ).unwrap();
-        let result = check_source(db.clone(), "over-limit".into()).await;
+        let result = check_source_with_progress(db.clone(), "over-limit".into(), None).await;
         assert!(matches!(result, Err(AppError::Other(message)) if message.contains("超过 2 小时") && message.contains("裁剪")));
 
         let boundary = dir.path().join("two-hours.mp3");
@@ -1426,7 +1545,7 @@ mod tests {
             "INSERT INTO assets(id,name,ext,store_path) VALUES('boundary','fixture','mp3',?1)",
             [boundary.to_str().unwrap()],
         ).unwrap();
-        let checked = check_source(db, "boundary".into()).await.unwrap();
+        let checked = check_source_with_progress(db, "boundary".into(), None).await.unwrap();
         assert_eq!(checked.duration_seconds, speech::MAX_FULL_AUDIO_SECONDS);
     }
 
@@ -1519,6 +1638,98 @@ mod tests {
     }
 
     #[test]
+    fn video_transcript_large_quote_uses_current_version_until_hash_is_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.mp4");
+        fs::File::create(&path).unwrap().set_len(crate::core::external_files::DEFERRED_FINGERPRINT_BYTES + 1).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        db.migrate().unwrap();
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO assets(id,name,ext,store_path) VALUES('vid','fixture','mp4',?1)", [path.to_str().unwrap()]
+        ).unwrap();
+        let (_, token, _) = quote_snapshot(&db, "vid").unwrap();
+        assert_eq!(token, source_version_token(&path).unwrap());
+        assert!(token.starts_with("v1:"));
+        let record = row(&fingerprint(&path).unwrap(), Status::Running, &db, &path);
+        let quote = ConfirmedQuote { source_hash: token.clone() };
+        assert_eq!(confirmed_price(&record, &token, Some(&quote), Some(4)).unwrap(), 4);
+        fs::write(&path, b"replacement").unwrap();
+        assert!(confirmed_price(&record, &source_version_token(&path).unwrap(), Some(&quote), Some(4)).is_err());
+    }
+
+    #[test]
+    fn video_transcript_live_progress_precedes_record_and_is_owner_scoped() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        db.migrate().unwrap();
+        let key = (dir.path().to_owned(), "vid".to_owned());
+        let guard = Activity(key.clone());
+        ACTIVE.lock().unwrap().insert(key.clone(), LiveProgress::checking("first"));
+        report(&key, "checking", "正在校验视频原件…", Some(37));
+        let read = |owner| current_view(&db, dir.path(), "vid", owner).unwrap();
+        let view = read(Some("first")).unwrap();
+        assert_eq!(view.status, Status::Running);
+        assert_eq!(view.stage.as_deref(), Some("checking"));
+        assert_eq!(view.stage_label.as_deref(), Some("正在校验视频原件…"));
+        assert_eq!(view.progress_percent, Some(37));
+        assert!(read(Some("other")).is_none());
+        assert!(read(None).is_none());
+        db.conn.lock().unwrap().execute("INSERT INTO assets(id,name,ext) VALUES('vid','fixture','mp4')", []).unwrap();
+        save_check(&db, "vid", "first", view).unwrap();
+        drop(guard);
+        assert_eq!(read(Some("first")).unwrap().status, Status::Interrupted);
+        assert!(read(Some("other")).is_none());
+    }
+
+    #[tokio::test]
+    async fn video_transcript_background_check_persists_changed_quote_and_no_audio() {
+        use crate::media::tools::{self, Tool};
+        if tools::resolve(Tool::Ffprobe).is_err() { return; }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.mp4");
+        fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/media/fragmented.mp4"), &path).unwrap();
+        let db = Arc::new(Database::open_in_memory().unwrap());
+        db.migrate().unwrap();
+        db.conn.lock().unwrap().execute("INSERT INTO assets(id,name,ext,store_path) VALUES('vid','clip','mp4',?1)",
+            [path.to_str().unwrap()]).unwrap();
+        let cloud = CloudClient::new(crate::cloud::config::CloudConfig {
+            supabase_url: None, supabase_publishable_key: None, account_api_url: None,
+        }).unwrap();
+        let auth = AuthClient::with_test_session(cloud.clone());
+        let key = (dir.path().to_owned(), "vid".to_owned());
+        for (hash, expected) in [("old-version".into(), Status::Interrupted), (source_version_token(&path).unwrap(), Status::NoAudio)] {
+            save_check(&db, &key.1, "test-user", LiveProgress::checking("test-user").view()).unwrap();
+            run_checked_transcript(&db, &key, &cloud, &auth, "test-user", None, Some(ConfirmedQuote {source_hash: hash})).await.unwrap();
+            assert!(db.get_analysis(&checking_id(&key.1)).unwrap().is_none());
+            let view = current_view(&db, &key.0, &key.1, Some("test-user")).unwrap().unwrap();
+            assert_eq!(view.status, expected);
+            if expected == Status::Interrupted { assert_eq!(view.quote_required, Some(true)); }
+        }
+    }
+
+    #[tokio::test]
+    async fn video_transcript_mp3_reports_encoder_progress() {
+        use crate::media::tools::{self, Tool};
+        if tools::resolve(Tool::Ffmpeg).is_err() || tools::resolve(Tool::Ffprobe).is_err() { return; }
+        let dir = tempfile::tempdir().unwrap();
+        let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/media/fragmented-audio.mp4");
+        let mut updates = vec![];
+        let duration = probe::probe(&input).unwrap().duration;
+        let target = dir.path().join("speech.mp3");
+        assert!(speech::prepare_full_mp3_with_progress(&input, &target, duration, |n| updates.push(n)).await.unwrap().is_some());
+        assert!(updates.last().is_some_and(|n| *n > 0 && *n <= 99));
+        assert!(updates.windows(2).all(|w| w[0] < w[1]));
+        assert!(!target.with_extension("pending.mp3").exists());
+
+        // The encoder reports 150 ms for this short track. A longer source clock
+        // lets us distinguish the measured percentage from final completion.
+        let audio = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/media/audio-preview-wav.wav");
+        updates.clear();
+        speech::prepare_full_mp3_with_progress(&audio, &dir.path().join("short.mp3"), 0.6, |n| updates.push(n)).await.unwrap().unwrap();
+        assert!(updates.iter().any(|n| *n > 0 && *n < 99), "{updates:?}");
+    }
+
+    #[test]
     fn video_transcript_full_quote_requires_confirmed_price_and_source() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("clip.mp4");
@@ -1537,14 +1748,14 @@ mod tests {
         let quote = ConfirmedQuote {
             source_hash: "content-v1".into(),
         };
-        assert_eq!(confirmed_price(&record, Some(&quote), Some(5)).unwrap(), 5);
-        assert!(confirmed_price(&record, None, Some(5)).is_err());
-        assert!(confirmed_price(&record, Some(&quote), None).is_err());
-        assert!(confirmed_price(&record, Some(&quote), Some(0)).is_err());
+        assert_eq!(confirmed_price(&record, "v1:token", Some(&quote), Some(5)).unwrap(), 5);
+        assert!(confirmed_price(&record, "v1:token", None, Some(5)).is_err());
+        assert!(confirmed_price(&record, "v1:token", Some(&quote), None).is_err());
+        assert!(confirmed_price(&record, "v1:token", Some(&quote), Some(0)).is_err());
         let changed = ConfirmedQuote {
             source_hash: "content-v2".into(),
         };
-        assert!(confirmed_price(&record, Some(&changed), Some(5)).is_err());
+        assert!(confirmed_price(&record, "v1:token", Some(&changed), Some(5)).is_err());
 
         let legacy = serde_json::to_value(&record).unwrap();
         assert!(legacy.get("fullAttempts").is_none());
@@ -1613,6 +1824,7 @@ mod tests {
         let source = CheckedSource {
             path: path.clone(),
             hash: "source".into(),
+            version: source_version_token(&path).unwrap(),
             stamp: FileStamp::read(&path).unwrap(),
             registration: registration(&db, "vid").unwrap(),
             duration_seconds: 250.0,
@@ -1685,6 +1897,7 @@ mod tests {
             cloud: &cloud,
             auth: &auth,
             owner: "test-user",
+            source_version: &source_version_token(&path).unwrap(),
             source_duration_seconds: 250.0,
         };
         auth.set_test_user("other-account");
@@ -1824,7 +2037,7 @@ mod tests {
             )
         };
         let active = (dir.path().to_owned(), "vid".to_owned());
-        ACTIVE.lock().unwrap().insert(active.clone());
+        ACTIVE.lock().unwrap().insert(active.clone(), LiveProgress::checking("test-user"));
         let activity = Activity(active);
         assert!(refresh("test-user").await.is_err());
         drop(activity);
@@ -1958,6 +2171,7 @@ mod tests {
             cloud: &cloud,
             auth: &auth,
             owner: "test-user",
+            source_version: &source_version_token(&path).unwrap(),
             source_duration_seconds: 7200.0,
         };
         assert!(run_file_speech(&run, &mut record, true).await.is_err());

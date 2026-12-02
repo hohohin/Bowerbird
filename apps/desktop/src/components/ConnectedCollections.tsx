@@ -136,7 +136,9 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
   const { openVideoBatch, openSelectedVideoBatch, videoBatchDialog } = useVideoBatchDialogs(showGallery);
   const showVideoBatch = !onPickImages && (media === "all" || media === "videos");
   const batchFolder = selectedFolderId === null
-    ? current && canDropInFolder(current) ? current : rows.find(({ item }) => canDropInFolder(item))?.item
+    ? current && canDropInFolder(current) && current.count > 0 ? current
+      : rows.find(({ item }) => canDropInFolder(item) && item.count > 0)?.item
+        ?? (current && canDropInFolder(current) ? current : rows.find(({ item }) => canDropInFolder(item))?.item)
     : selectedFolder && canDropInFolder(selectedFolder) ? selectedFolder : undefined;
   const connectionRoot = current && foldersById.get(current.root_id);
   const scanningFolder = current && folders.find(folder => folder.root_id === current.root_id && folder.scanning);

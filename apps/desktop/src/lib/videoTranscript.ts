@@ -5,6 +5,9 @@ type TranscriptWord = { startMs: number; endMs: number; text: string };
 
 export interface VideoTranscript {
   status: "running" | "completed" | "no_audio" | "no_speech" | "interrupted";
+  stage?: "checking" | "extracting" | "uploading" | "transcribing" | null;
+  stageLabel?: string | null;
+  progressPercent?: number | null;
   text: string;
   utterances: (TranscriptWord & { words?: TranscriptWord[] })[];
   error?: string;
@@ -105,13 +108,13 @@ export function getVideoTranscript(assetId: string) {
   return invoke<VideoTranscript | null>("video_transcript_get", { assetId });
 }
 
-export function useVideoTranscript(assetId: string | null, sourceKey: string, owner?: string | null) {
+export function useVideoTranscript(assetId: string | null, sourceKey: string, owner?: string | null, submitting = false) {
   const [state, setState] = useState<{ key: string; owner?: string | null; transcript?: VideoTranscript | null; error: unknown }>();
   const [revision, setRevision] = useState(0);
-  const current = state?.key === sourceKey ? state : undefined;
+  const current = state?.key === sourceKey && (state.owner === owner || state.transcript?.status === "completed") ? state : undefined;
 
   useEffect(() => {
-    if (!assetId) return;
+    if (!assetId || submitting) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     async function read(id: string) {
@@ -119,17 +122,17 @@ export function useVideoTranscript(assetId: string | null, sourceKey: string, ow
         const transcript = await getVideoTranscript(id);
         if (disposed) return;
         setState({ key: sourceKey, owner, transcript, error: null });
-        if (transcript?.status === "running") timer = setTimeout(() => void read(id), 1800);
+        if (transcript?.status === "running") timer = setTimeout(() => void read(id), 900);
       } catch (error) {
         if (!disposed) setState(previous => ({
-          key: sourceKey, owner: previous?.owner,
-          transcript: previous?.key === sourceKey ? previous.transcript : undefined, error,
+          key: sourceKey, owner,
+          transcript: previous?.key === sourceKey && previous.owner === owner ? previous.transcript : undefined, error,
         }));
       }
     }
     void read(assetId);
     return () => { disposed = true; clearTimeout(timer); };
-  }, [assetId, sourceKey, owner, revision]);
+  }, [assetId, sourceKey, owner, revision, submitting]);
 
   const transcript = current?.transcript;
   return {

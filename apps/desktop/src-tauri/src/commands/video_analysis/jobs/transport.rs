@@ -100,8 +100,10 @@ impl Service<'_> {
         let (status, value) = self
             .request(json!({"action":"library-visual-capabilities"}))
             .await?;
-        if !status.is_success()
-            || value["available"].as_bool() != Some(true)
+        if !status.is_success() {
+            return Err(response_error(&value));
+        }
+        if value["available"].as_bool() != Some(true)
             || value["max_segment_duration_ms"].as_u64() != Some(SEGMENT_MS)
         {
             return Ok(Capabilities::closed());
@@ -282,6 +284,36 @@ fn media_command(tool: Tool) -> AppResult<Command> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn video_analysis_duration_uses_valid_stream_or_container() {
+        for (duration, expected) in [("0.000000", 2500), ("N/A", 2500), ("NaN", 2500), ("1.2", 1200)] {
+            let info = json!({"streams":[{"codec_type":"video","duration":duration}], "format":{"duration":"2.5"}});
+            assert_eq!(parse_duration(&info, true).unwrap(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn video_analysis_quote_duration_without_ffprobe() {
+        // Resolve caches successes process-wide. Isolate the missing tool from other media tests.
+        if std::env::var_os("VIDEO_QUOTE_MISSING_TOOL_TEST").is_none() {
+            let temp = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "commands::video_analysis::jobs::transport::tests::video_analysis_quote_duration_without_ffprobe"])
+                .env("VIDEO_QUOTE_MISSING_TOOL_TEST", "1")
+                .env("BOWERBIRD_FFPROBE_BINARY", temp.path().join("missing-ffprobe"))
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/media/fragmented.mp4");
+        assert!(duration(&input, true).await.is_err());
+        assert!(quote_duration(&input).await.unwrap() > 0);
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing.mp4");
+        assert!(quote_duration(&missing).await.unwrap_err().to_string().contains("FFmpeg/ffprobe"));
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+
     #[tokio::test]
     async fn video_analysis_proxy_strips_audio_and_handles_short_tail() {
         if tools::resolve(Tool::Ffmpeg).is_err() || tools::resolve(Tool::Ffprobe).is_err() {
@@ -337,10 +369,31 @@ mod tests {
     }
 }
 
+pub(super) async fn quote_duration(path: &Path) -> AppResult<u64> {
+    let primary = match duration(path, true).await {
+        Ok(ms) => return Ok(ms),
+        Err(error) => error,
+    };
+    tracing::warn!(%primary, "ffprobe could not read video quote duration");
+    let path = path.to_owned();
+    let fallback = tokio::task::spawn_blocking(move || crate::media::probe::probe(&path)).await;
+    if let Ok(Ok(meta)) = &fallback {
+        if meta.width > 0 && meta.height > 0 && meta.duration.is_finite() && meta.duration > 0.0 {
+            return Ok((meta.duration * 1000.0).ceil() as u64);
+        }
+    }
+    tracing::warn!(?fallback, "video metadata fallback could not determine quote duration");
+    Err(match primary {
+        crate::error::AppError::Other(message) if !message.starts_with("json:") => invalid(&message),
+        _ => invalid("无法读取视频信息，请检查原件格式和完整性后重试"),
+    })
+}
+
 pub(super) async fn duration(path: &Path, source: bool) -> AppResult<u64> {
     let output = tokio::time::timeout(
         Duration::from_secs(30),
-        media_command(Tool::Ffprobe)?
+        media_command(Tool::Ffprobe).inspect_err(|error| tracing::warn!(%error, "ffprobe unavailable"))
+            .map_err(|_| invalid("本机未检测到可用的 FFmpeg/ffprobe，暂时无法读取视频信息"))?
             .args([
                 "-v",
                 "error",
@@ -355,9 +408,13 @@ pub(super) async fn duration(path: &Path, source: bool) -> AppResult<u64> {
     .await
     .map_err(|_| invalid("读取视频时长超时"))??;
     if !output.status.success() {
+        tracing::warn!(status = %output.status, detail = %String::from_utf8_lossy(&output.stderr).trim(), "ffprobe duration check failed");
         return Err(invalid("无法读取视频时长"));
     }
-    let value: Value = serde_json::from_slice(&output.stdout)?;
+    parse_duration(&serde_json::from_slice(&output.stdout)?, source)
+}
+
+fn parse_duration(value: &Value, source: bool) -> AppResult<u64> {
     let streams = value["streams"]
         .as_array()
         .ok_or_else(|| invalid("无法读取视频轨道"))?;
@@ -371,20 +428,11 @@ pub(super) async fn duration(path: &Path, source: bool) -> AppResult<u64> {
     if !source && streams.iter().any(|stream| stream["codec_type"] == "audio") {
         return Err(invalid("画面代理含有音轨"));
     }
-    let field = if source
-        && video["duration"]
-            .as_str()
-            .filter(|value| *value != "N/A")
-            .is_some()
-    {
-        &video["duration"]
-    } else {
-        &value["format"]["duration"]
-    };
-    let seconds = field
-        .as_str()
+    let seconds = |field: &Value| field.as_str()
         .and_then(|value| value.parse::<f64>().ok())
-        .filter(|value| value.is_finite() && *value > 0.0 && *value < u64::MAX as f64 / 1000.0)
+        .filter(|value| value.is_finite() && *value > 0.0 && *value < u64::MAX as f64 / 1000.0);
+    let seconds = (if source { seconds(&video["duration"]) } else { None })
+        .or_else(|| seconds(&value["format"]["duration"]))
         .ok_or_else(|| invalid("无法确认视频时长"))?;
     Ok((seconds * 1000.0).ceil() as u64)
 }

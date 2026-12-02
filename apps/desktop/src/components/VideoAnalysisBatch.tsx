@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { ScanLine } from "lucide-react";
 import { create } from "zustand";
 import { getVideoAnalysisCapabilities, getVideoAnalysisProgress, quoteVideoAnalysis, startVideoAnalysis, formatVideoAnalysisDuration, hasVideoAnalysisPrice, type PricedVideoAnalysisQuote } from "../lib/videoAnalysis";
-import { selectedVideoBatchScope, videoBatchScopeIds, type VideoBatchScope } from "../lib/videoBatchScope";
+import { selectedVideoBatchScope, type VideoBatchScope } from "../lib/videoBatchScope";
 import { isPendingOriginal } from "../lib/pendingOriginalDeletion";
 import { notify } from "../lib/notify";
 import type { Asset } from "../lib/types";
@@ -10,7 +10,7 @@ import { userErrorMessage } from "../lib/userError";
 import { useStore } from "../store";
 import { BcoinAmount } from "./BcoinAmount";
 import { ModalShell } from "./ModalShell";
-import { VideoTranscriptBatchButton, VideoTranscriptBatchDialog } from "./VideoTranscriptBatch";
+import { useVideoBatchFolderScope, VideoTranscriptBatchButton, VideoTranscriptBatchDialog } from "./VideoTranscriptBatch";
 import "./LibrarySidebar.css";
 
 type Plan = {
@@ -109,11 +109,11 @@ export function useVideoBatchDialogs(enabled = true) {
 }
 
 export function VideoAnalysisBatchDialog({ scope, onClose }: { scope: VideoBatchScope; onClose: () => void }) {
-  const { projectId, label, folderId, assetIds } = scope;
+  const { label, folderId, assetIds } = scope;
   const auth = useStore(state => state.cloudAuth);
   const owner = auth?.logged_in && auth.cloud_available ? auth.user_id : null;
   const task = useBatch(state => state.task?.owner === owner ? state.task : undefined);
-  const [descendants, setDescendants] = useState(false);
+  const { descendants, setDescendants, readScope } = useVideoBatchFolderScope(scope);
   const [plan, setPlan] = useState<Plan>();
   const currentPlan = plan?.owner === owner ? plan : undefined;
   const [error, setError] = useState("");
@@ -127,7 +127,7 @@ export function VideoAnalysisBatchDialog({ scope, onClose }: { scope: VideoBatch
       const capability = await getVideoAnalysisCapabilities();
       if (!current) return;
       if (!capability.available) { setError("画面分析服务暂未开放。"); return; }
-      const ids = await videoBatchScopeIds({ projectId, folderId, label, assetIds }, descendants, () => current);
+      const ids = await readScope(() => current);
       const next: Plan = { owner, videos: [], exclusions: new Map() };
       const exclude = (reason: string) => next.exclusions.set(reason, (next.exclusions.get(reason) ?? 0) + 1);
       for (const assetId of ids) {
@@ -138,14 +138,14 @@ export function VideoAnalysisBatchDialog({ scope, onClose }: { scope: VideoBatch
           else if (!quote.chargeRequired) exclude("已有当前版本的画面描述");
           else if (hasVideoAnalysisPrice(quote)) next.videos.push({ assetId, quote });
           else exclude("报价暂不可用");
-        } catch {
-          exclude("原件或报价暂不可用");
+        } catch (reason) {
+          exclude(userErrorMessage(reason, "原件或报价暂不可用。"));
         }
       }
       if (current) setPlan(next);
     })().catch(reason => { if (current) setError(userErrorMessage(reason, "无法读取当前范围的视频。")); });
     return () => { current = false; };
-  }, [projectId, folderId, label, assetIds, descendants, owner, task]);
+  }, [readScope, owner, task]);
 
   return <ModalShell title="批量画面分析" onClose={onClose} footer={task
     ? task.running

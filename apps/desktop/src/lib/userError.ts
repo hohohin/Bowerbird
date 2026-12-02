@@ -20,7 +20,7 @@ export function hasGenerationFailureReason(error?: string | null): boolean {
 }
 // English product names, keys and file formats can be useful in a Chinese instruction.
 // Everything else (including unfamiliar upstream prose) uses the caller's action-specific fallback.
-const DISPLAY_WORDS = /^(?:Bowerbird|Bcoin|Colab|Google|G4|A100|L4|T4|Free|Pro|Studio|Cloud|Codex|ChatGPT|ComfyUI|Jev|Jimeng|Dreamina|Seedream|Seedance|GPT|OpenAI|Agent|CLI|API|DSH|MCP|FFmpeg|Python|tar|x64|Windows|macOS|Mac|Apple|Intel|NVIDIA|AMD|GPU|CPU|RAM|H3|F\d{1,2}|Ctrl|Control|Alt|Shift|Command|Cmd|Option|Esc|Escape|Enter|Tab|Space|Backspace|Delete|PNG|JPE?G|WebP|GIF|AVIF|HEIC|SVG|PDF|PSD|MP4|MOV|WebM|MKV|MP3|WAV|ZIP|JSON|UTF|Markdown|Word|DOCX|XLSX|CSV|GB|MB|MiB|KB|TB|px|fps|\d{3,4}p|x)$/i;
+const DISPLAY_WORDS = /^(?:Bowerbird|Bcoin|Colab|Google|G4|A100|L4|T4|Free|Pro|Studio|Cloud|Codex|ChatGPT|ComfyUI|Jev|Jimeng|Dreamina|Seedream|Seedance|GPT|OpenAI|Agent|CLI|API|DSH|MCP|FFmpeg|ffprobe|Python|tar|x64|Windows|macOS|Mac|Apple|Intel|NVIDIA|AMD|GPU|CPU|RAM|H3|F\d{1,2}|Ctrl|Control|Alt|Shift|Command|Cmd|Option|Esc|Escape|Enter|Tab|Space|Backspace|Delete|PNG|JPE?G|WebP|GIF|AVIF|HEIC|SVG|PDF|PSD|MP4|MOV|WebM|MKV|MP3|WAV|ZIP|JSON|UTF|Markdown|Word|DOCX|XLSX|CSV|GB|MB|MiB|KB|TB|px|fps|\d{3,4}p|x)$/i;
 
 function clearChineseMessage(message: string): boolean {
   return /[\u3400-\u9fff]/.test(message) && message.length <= 240
@@ -108,7 +108,12 @@ export function colabErrorMessage(error: unknown, pinnedGpu?: string, fallback =
 export function userErrorMessage(error: unknown, fallback = DEFAULT_MESSAGE): string {
   const ended = cloudChatEndedMessage(error);
   if (ended) return ended;
-  const message = errorText(error).trim();
+  const message = errorText(error).trim()
+    .replace(/\s*\[requestId=[^;\]\r\n]+(?:;elapsedMs=\d+)?\]/g, "")
+    .replace(/(（(?:请求超时|连接未建立|请求未完成)）): [^\r\n]* \[version=[^\]\r\n]+\]$/, "$1");
+  if (/应用未找到 (?:ffmpeg|ffprobe)\b|BOWERBIRD_(?:FFMPEG|FFPROBE)_BINARY 指定的 (?:ffmpeg|ffprobe) 路径不存在|(?:ffmpeg|ffprobe) 已定位但无法启动/i.test(message)) {
+    return "当前电脑未检测到可用的 FFmpeg 工具，请检查安装后重试。";
+  }
   for (const [code, description] of textSkillValidationMessages) {
     if (message.includes(code)) return description;
   }

@@ -73,7 +73,7 @@ async function installMock({ available = false, loggedIn = true } = {}) {
       if (command === 'video_text_tags_status') return { available: false, hasTranscript: true, hasDescription: false, credits: null };
       if (command === 'video_analysis_quote') {
         window.visualCalls.push({ command, args });
-        if (args.assetId.endsWith('unavailable')) throw new Error('无法确认视频时长');
+        if (args.assetId.endsWith('unavailable')) throw new Error('无法确认视频时长 [requestId=test;elapsedMs=12]');
         const durationSeconds = args.assetId.endsWith('long') ? 7205 : 2;
         return { sourceHash: `visual-${args.assetId}`, durationSeconds, durationMs: durationSeconds * 1000,
           credits: 3, pricingVersion: 2, segmentCount: durationSeconds > 7200 ? 2 : 1,
@@ -304,6 +304,7 @@ try {
   await visual.getByText(/总时长 02:00:13 · 共 6 段/).waitFor();
   await visual.getByText(/预估上限 15 Bcoin/).waitFor();
   await visual.getByText(/已有当前版本的画面描述/).waitFor();
+  await visual.getByText('无法确认视频时长（1 个视频）', { exact: true }).waitFor();
   await visual.getByRole('button', { name: '开始分析', exact: true }).click();
   await visual.getByText(/剩余视频未提交/).waitFor();
   assert.equal(await page.evaluate(() => window.visualCalls.filter(call => call.command === 'video_analysis_start').length), 1);
@@ -345,11 +346,44 @@ try {
   const activeFolder = await openBatch('批量画面分析');
   await activeFolder.getByText('文件夹内视频 · 素材目录', { exact: true }).waitFor();
   await activeFolder.getByRole('button', { name: '关闭', exact: true }).click();
+  await selectMedia('视频');
+  const nonEmpty = await openBatch('批量画面分析');
+  await nonEmpty.getByText('文件夹内视频 · 另一目录', { exact: true }).waitFor();
+  await nonEmpty.getByText('本次可处理 1 个视频', { exact: true }).waitFor();
+  assert.equal(await nonEmpty.getByRole('checkbox').isChecked(), false);
+  await nonEmpty.getByRole('button', { name: '关闭', exact: true }).click();
+
+  await page.locator('[data-collection-id="root"]').click();
+  for (const { name } of actions) {
+    const empty = await openBatch(name);
+    await empty.getByText('当前文件夹及子文件夹中没有视频。', { exact: true }).waitFor();
+    await empty.getByRole('button', { name: '关闭', exact: true }).click();
+  }
+  await page.evaluate(() => {
+    const video = window.entries.find(entry => entry.id === 'video-0');
+    window.entries.push({ ...video, id: 'child-video-ref', folder_id: 'child', is_reference: true });
+    window.changed();
+  });
+  for (const { name, start } of actions) {
+    const nested = await openBatch(name);
+    await nested.getByText(/本次可处理 1 个视频/).waitFor();
+    const children = nested.getByRole('checkbox', { name: '包含子文件夹' });
+    assert.equal(await children.isChecked(), true);
+    await children.uncheck();
+    await nested.getByText('当前文件夹没有直属视频，可勾选「包含子文件夹」读取下级目录中的视频。', { exact: true }).waitFor();
+    assert.equal(await children.isChecked(), false);
+    assert.equal(await nested.getByRole('button', { name: start, exact: true }).isEnabled(), false);
+    await children.check();
+    await nested.getByText(/本次可处理 1 个视频/).waitFor();
+    await nested.getByRole('button', { name: '关闭', exact: true }).click();
+  }
   await page.locator('[data-collection-id="second"]').click();
   await checkToolbarLabels();
   await selectMedia('视频');
   await checkToolbarLabels();
   const folderVisual = await openBatch('批量画面分析');
+  await folderVisual.getByText(/本次可处理 1 个视频/).waitFor();
+  assert.equal(await folderVisual.getByRole('checkbox', { name: '包含子文件夹' }).isChecked(), false);
   await folderVisual.getByRole('checkbox', { name: '包含子文件夹' }).check();
   await folderVisual.getByText(/本次可处理 1 个视频/).waitFor();
   await folderVisual.getByRole('button', { name: '关闭', exact: true }).click();

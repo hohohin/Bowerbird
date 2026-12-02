@@ -1,13 +1,15 @@
 use crate::{
-    core::{external_files::{fingerprint, preview_key}, library::Analysis},
+    core::{external_files::{preview_key, DEFERRED_FINGERPRINT_BYTES}, folder_connections::registered_path_spelling, library::Analysis},
     db::Database,
     error::{AppError, AppResult},
     media::{audio, probe},
 };
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -95,21 +97,132 @@ pub(super) fn source(db: &Database, asset_id: &str, usage: SourceUsage) -> AppRe
     db.resolve_asset_original(asset_id)
 }
 
+pub(super) fn source_version_token(path: &Path) -> AppResult<String> {
+    let key = preview_key(&registered_path_spelling(path), &fs::metadata(path)?)?;
+    Ok(version_token(&key))
+}
+
+fn version_token(key: &str) -> String {
+    format!("v1:{:x}", Sha256::digest(key.as_bytes()))
+}
+
 pub(super) fn snapshot_source(
-    db: &Database,
-    asset_id: &str,
-    usage: SourceUsage,
+    db: &Database, asset_id: &str, usage: SourceUsage,
+) -> AppResult<(PathBuf, String, FileStamp)> {
+    snapshot_source_with_progress(db, asset_id, usage, &mut |_| {})
+}
+
+pub(super) fn snapshot_source_with_progress(
+    db: &Database, asset_id: &str, usage: SourceUsage, on_progress: &mut dyn FnMut(u8),
+) -> AppResult<(PathBuf, String, FileStamp)> {
+    snapshot(db, asset_id, usage, false, on_progress)
+}
+
+pub(super) fn quote_snapshot(
+    db: &Database, asset_id: &str,
+) -> AppResult<(PathBuf, String, FileStamp)> {
+    snapshot(db, asset_id, SourceUsage::Transcript, true, &mut |_| {})
+}
+
+fn snapshot(
+    db: &Database, asset_id: &str, usage: SourceUsage, defer_large: bool, on_progress: &mut dyn FnMut(u8),
 ) -> AppResult<(PathBuf, String, FileStamp)> {
     let path = source(db, asset_id, usage)?;
     let before = FileStamp::read(&path)?;
-    let canonical = crate::core::folder_connections::registered_path_spelling(&path);
-    let key = preview_key(&canonical, &fs::metadata(&path)?)?;
-    let hash = fingerprint(&path)?;
+    let canonical = registered_path_spelling(&path);
+    let metadata = fs::metadata(&path)?;
+    let key = preview_key(&canonical, &metadata)?;
+    let cached: Option<String> = db.conn.lock().unwrap().query_row(
+        "SELECT COALESCE(NULLIF(e.fingerprint,''), CASE WHEN f.asset_size=?3 THEN NULLIF(f.sha256,'') END)
+         FROM assets a LEFT JOIN external_assets e ON e.asset_id=a.id
+         LEFT JOIN creative_file_fingerprints f ON f.asset_id=a.id
+         WHERE a.id=?1 AND a.connected_scan_key=?2 AND a.size=?3
+         AND NOT EXISTS(SELECT 1 FROM trashed_asset_originals WHERE asset_id=a.id)
+         AND NOT EXISTS(SELECT 1 FROM removed_missing_asset_originals WHERE asset_id=a.id)",
+        params![asset_id, key, metadata.len() as i64], |row| row.get(0),
+    ).optional()?.flatten();
+    let cached = cached.filter(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+    let hash = if let Some(hash) = cached {
+        if !db.connected_source_matches(asset_id, &path)? {
+            return Err(invalid("读取期间原件已变化，请重试"));
+        }
+        hash.to_ascii_lowercase()
+    } else if defer_large && metadata.len() > DEFERRED_FINGERPRINT_BYTES {
+        version_token(&key)
+    } else {
+        let mut file = fs::File::open(&path)?;
+        let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut buffer = vec![0; 256 * 1024];
+        let mut total = 0u64;
+        let mut last = 0;
+        on_progress(0);
+        loop {
+            let count = file.read(&mut buffer)?;
+            if count == 0 { break; }
+            hash.update(&buffer[..count]);
+            total += count as u64;
+            let percent = (total.saturating_mul(100) / metadata.len().max(1)).min(99) as u8;
+            if percent != last {
+                on_progress(percent);
+                last = percent;
+            }
+        }
+        hash.finish().as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
+    };
     if FileStamp::read(&path)? != before || preview_key(&canonical, &fs::metadata(&path)?)? != key {
         return Err(invalid("读取期间原件已变化，请重试"));
     }
-    db.register_connected_fingerprint(asset_id, &path, &key, &hash)?;
+    if !hash.starts_with("v1:") {
+        db.register_connected_fingerprint(asset_id, &path, &key, &hash)?;
+    }
     Ok((path, hash, before))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_revision_reuses_only_registered_hash_for_unchanged_original() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("original.mp4");
+        fs::write(&path, b"first").unwrap();
+        let key = preview_key(&registered_path_spelling(&path), &fs::metadata(&path).unwrap()).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        db.migrate().unwrap();
+        let expected = crate::core::external_files::fingerprint(&path).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("INSERT INTO assets(id,name,ext,store_path,size,connected_scan_key) VALUES('v','clip','mp4',?1,5,?2)",
+                params![path.to_str().unwrap(), key]).unwrap();
+            conn.execute("INSERT INTO external_assets(asset_id,fingerprint) VALUES('v',?1)", [&expected]).unwrap();
+        }
+        let (_, cached, _) = snapshot_source_with_progress(&db, "v", SourceUsage::Transcript, &mut |_| panic!("unexpected file read")).unwrap();
+        assert_eq!(cached, expected);
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("UPDATE external_assets SET fingerprint='' WHERE asset_id='v'", []).unwrap();
+            conn.execute("INSERT INTO creative_file_fingerprints(asset_id,sha256,asset_size) VALUES('v',?1,5)", [&expected]).unwrap();
+        }
+        let (_, from_creative, _) = snapshot_source_with_progress(&db, "v", SourceUsage::Transcript, &mut |_| panic!("unexpected file read")).unwrap();
+        assert_eq!(from_creative, expected);
+        assert_eq!(registration(&db, "v").unwrap().indexed_hash.as_ref(), Some(&expected));
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("UPDATE external_assets SET fingerprint='' WHERE asset_id='v'", []).unwrap();
+            conn.execute("UPDATE creative_file_fingerprints SET asset_size=4,sha256=?1 WHERE asset_id='v'", ["a".repeat(64)]).unwrap();
+        }
+        let mut reread = false;
+        let (_, checked, _) = snapshot_source_with_progress(&db, "v", SourceUsage::Transcript, &mut |_| reread = true).unwrap();
+        assert!(reread);
+        assert_eq!(checked, expected);
+        fs::write(&path, b"replacement").unwrap();
+        let mut updates = vec![];
+        let (_, changed, _) = snapshot_source_with_progress(&db, "v", SourceUsage::Transcript, &mut |n| updates.push(n)).unwrap();
+        assert_eq!(changed, crate::core::external_files::fingerprint(&path).unwrap());
+        assert_ne!(changed, cached);
+        assert_eq!(updates, [0, 99]);
+    }
 }
 
 pub(super) struct RevisionGuard<'a> {

@@ -58,7 +58,7 @@ export function useVideoVisualAnalysis(assetId: string | undefined, sourceKey: s
           update({ quote: undefined });
         }
       } catch (reason) {
-        update({ error: userErrorMessage(reason, "无法读取画面分析报价。") });
+        update({ quote: undefined, error: userErrorMessage(reason, "无法读取画面分析报价。") });
       }
     })();
     return () => { stopped = true; clearTimeout(timer); };
@@ -143,7 +143,7 @@ export function VideoVisualAnalysis({ assetId, state }: { assetId: string; state
     </> : hasVideoAnalysisPrice(quote) && (quote.chargeRequired || pending) ? <>
       <p className="text-xs text-muted">原片 {formatVideoAnalysisDuration(quote.durationSeconds)} · {quote.segmentCount} 段</p>
       <button type="button" className="app-button-primary" onClick={() => pending ? void start(quote) : setConfirming(quote)}>
-        {pending ? "恢复原画面分析任务" : <>开始画面分析 · {quote.billingMode === "actual_token_1_6x" && "预留上限 "}<BcoinAmount amount={quote.credits}/></>}
+        {pending ? "恢复原画面分析任务" : <>开始画面分析 · <BcoinAmount amount={quote.credits}/></>}
       </button>
     </> : (!quote || quote.chargeRequired) && <p role="status">{error || (!owner ? "请先登录 Bowerbird 账号。" : available === false ? "画面分析服务暂未开放。" : quote ? "画面分析报价暂不可用。" : "正在读取画面分析报价…")}</p>}
     {actionError && <p role="alert">{actionError}</p>}
@@ -154,7 +154,7 @@ export function VideoVisualAnalysis({ assetId, state }: { assetId: string; state
         <button type="button" className="app-modal-button is-primary" onClick={() => void start(confirming)}>确认</button>
       </>}>
       <p>原片总时长 {formatVideoAnalysisDuration(confirming.durationSeconds)} · 共 {confirming.segmentCount} 段</p>
-      <p>{confirming.billingMode === "actual_token_1_6x" && "按实际 Token 消耗 1.6× 结算 · 预留上限 "}<BcoinAmount amount={confirming.credits}/></p>
+      <p>{confirming.billingMode === "actual_token_1_6x" && "按实际 Token 消耗结算 · "}<BcoinAmount amount={confirming.credits}/></p>
     </ModalShell>}
   </section>;
 }

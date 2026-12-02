@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Captions } from "lucide-react";
 import { create } from "zustand";
 import { videoBatchScopeIds, type VideoBatchScope } from "../lib/videoBatchScope";
@@ -129,9 +129,29 @@ export function VideoTranscriptBatchButton({ onClick, disabled }: { onClick: () 
   </button>;
 }
 
+export function useVideoBatchFolderScope(scope: VideoBatchScope) {
+  const [choice, setChoice] = useState<boolean | null>(null);
+  const [autoIncluded, setAutoIncluded] = useState(false);
+  const readScope = useCallback(async (isCurrent: () => boolean) => {
+    const ids = await videoBatchScopeIds(scope, choice === true, isCurrent);
+    if (!isCurrent() || !scope.folderId || scope.assetIds !== undefined) return ids;
+    if (ids.length) {
+      setAutoIncluded(false);
+      return ids;
+    }
+    const nested = choice === true ? [] : await videoBatchScopeIds(scope, true, isCurrent);
+    if (!isCurrent()) return [];
+    setAutoIncluded(choice === null && nested.length > 0);
+    if (!nested.length) throw new Error("当前文件夹及子文件夹中没有视频。");
+    if (choice === false) throw new Error("当前文件夹没有直属视频，可勾选「包含子文件夹」读取下级目录中的视频。");
+    return nested;
+  }, [scope, choice]);
+  return { descendants: choice ?? autoIncluded, setDescendants: setChoice, readScope };
+}
+
 export function VideoTranscriptBatchDialog({ scope, onClose }: { scope: VideoBatchScope; onClose: () => void }) {
-  const { projectId, folderId, label, assetIds } = scope;
-  const [descendants, setDescendants] = useState(false);
+  const { folderId, label, assetIds } = scope;
+  const { descendants, setDescendants, readScope } = useVideoBatchFolderScope(scope);
   const [plan, setPlan] = useState<BatchPlan | null>(null);
   const [progress, setProgress] = useState<{ checked: number; total: number } | null>(null);
   const [error, setError] = useState("");
@@ -150,7 +170,7 @@ export function VideoTranscriptBatchDialog({ scope, onClose }: { scope: VideoBat
     setProgress(null);
     setError("");
     void (async () => {
-      const ids = await videoBatchScopeIds({ projectId, folderId, label, assetIds }, descendants, () => current);
+      const ids = await readScope(() => current);
       if (!current) return;
       setProgress({ checked: 0, total: ids.length });
       const next = await prepareBatch(ids, owner, () => current, checked => setProgress({ checked, total: ids.length }));
@@ -159,7 +179,7 @@ export function VideoTranscriptBatchDialog({ scope, onClose }: { scope: VideoBat
       if (current) setError(userErrorMessage(reason, "无法读取当前范围的视频，请关闭后重试。"));
     });
     return () => { current = false; };
-  }, [projectId, folderId, label, assetIds, descendants, task, owner, canStartNew]);
+  }, [readScope, task, owner, canStartNew]);
 
   const canStart = Boolean(canStartNew && currentPlan?.videos.length && price.credits !== null);
   const start = () => {

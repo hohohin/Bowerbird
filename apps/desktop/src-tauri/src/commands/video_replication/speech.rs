@@ -126,6 +126,14 @@ pub(crate) async fn prepare_full_mp3(
     target: &Path,
     source_duration_seconds: f64,
 ) -> AppResult<Option<FullMp3>> {
+    prepare_full_mp3_with_progress(source, target, source_duration_seconds, |_| {}).await
+}
+
+pub(crate) async fn prepare_full_mp3_with_progress<F: FnMut(u8)>(
+    source: &Path, target: &Path, source_duration_seconds: f64, mut on_progress: F,
+) -> AppResult<Option<FullMp3>> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, BufReader};
     validate_full_duration(source_duration_seconds)?;
     if !has_audio_track(source).await? {
         return Ok(None);
@@ -143,39 +151,71 @@ pub(crate) async fn prepare_full_mp3(
         if !crate::core::external_files::audio_path(source) {
             command.arg("-copyts");
         }
-        let output = tokio::time::timeout(
-            Duration::from_secs(600),
-            command.arg("-i")
-                .arg(source)
-                .args([
-                    "-map",
-                    "0:a:0",
-                    "-vn",
-                    "-map_metadata",
-                    "-1",
-                    "-map_chapters",
-                    "-1",
-                    "-t",
-                    &duration,
-                    "-af",
-                    &filter,
-                    "-ac",
-                    "1",
-                    "-c:a",
-                    "libmp3lame",
-                    "-b:a",
-                    "32k",
-                    "-fs",
-                    &file_cap,
-                    "-f",
-                    "mp3",
-                ])
-                .arg(&temporary)
-                .output(),
-        )
-        .await
-        .map_err(|_| error("整段音轨提取超时，请检查文件是否可用后重试"))??;
-        if !output.status.success() {
+        let mut child = command.args(["-progress", "pipe:1", "-nostats", "-i"])
+            .arg(source)
+            .args([
+                "-map",
+                "0:a:0",
+                "-vn",
+                "-map_metadata",
+                "-1",
+                "-map_chapters",
+                "-1",
+                "-t",
+                &duration,
+                "-af",
+                &filter,
+                "-ac",
+                "1",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "32k",
+                "-fs",
+                &file_cap,
+                "-f",
+                "mp3",
+            ])
+            .arg(&temporary)
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let mut lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
+        let mut stderr = child.stderr.take().expect("piped stderr");
+        let mut sink = tokio::io::sink();
+        let mut last = None;
+        let read_progress = async {
+            let mut has_us = false;
+            while let Some(line) = lines.next_line().await? {
+                let time = if let Some(us) = line.strip_prefix("out_time_us=") {
+                    has_us = true;
+                    Some(us)
+                } else {
+                    line.strip_prefix("out_time_ms=").filter(|_| !has_us)
+                };
+                if let Some(us) = time.and_then(|value| value.parse::<u64>().ok()) {
+                    let percent = (us as f64 / 1_000_000.0 / source_duration_seconds * 100.0).min(99.0) as u8;
+                    if last != Some(percent) {
+                        on_progress(percent);
+                        last = Some(percent);
+                    }
+                }
+            }
+            Ok::<(), std::io::Error>(())
+        };
+        let result = tokio::time::timeout(Duration::from_secs(600), async {
+            tokio::try_join!(child.wait(), read_progress, tokio::io::copy(&mut stderr, &mut sink))
+        }).await;
+        let status = match result {
+            Ok(Ok((status, _, _))) => status,
+            Ok(Err(e)) => {
+                let _ = child.kill().await;
+                return Err(e.into());
+            }
+            Err(_) => {
+                let _ = child.kill().await;
+                return Err(error("整段音轨提取超时，请检查文件是否可用后重试"));
+            }
+        };
+        if !status.success() {
             return Err(error("无法提取整段音轨，请检查原文件和 FFmpeg 后重试"));
         }
         let size_bytes = fs::metadata(&temporary)?.len();
@@ -188,6 +228,8 @@ pub(crate) async fn prepare_full_mp3(
             return Err(error("提取的音轨时长超出原件范围，请检查文件后重试"));
         }
         fs::rename(&temporary, target)?;
+        // A short -copyts encode may emit only out_time_us=0 and progress=end.
+        if last != Some(99) { on_progress(99); }
         Ok(Some(FullMp3 {
             duration_seconds,
             size_bytes,
