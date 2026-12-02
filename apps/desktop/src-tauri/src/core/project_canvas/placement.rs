@@ -100,6 +100,12 @@ fn turn(data: &Value, output: bool) -> Option<(String, String)> {
     ))
 }
 
+fn gallery_key(payload: &Value) -> Option<&str> {
+    ["workflow_generation_group", "conversation_id", "job_id"]
+        .into_iter()
+        .find_map(|key| payload[key].as_str().filter(|key| !key.is_empty()))
+}
+
 /// Presentation-only history must not reserve invisible rectangles. Source IDs,
 /// files and persisted positions remain untouched.
 pub(super) fn obstacles(
@@ -136,17 +142,18 @@ pub(super) fn obstacles_in_snapshot(
         .filter(|t| t.archived_at.is_some())
         .map(|t| t.id.as_str())
         .collect();
-    let mut hidden: HashSet<String> = snapshot
+    let mut contained: HashSet<String> = snapshot
         .group_items
         .iter()
         .map(|i| i.node_id.clone())
         .collect();
+    let mut hidden = contained.clone();
     hidden.extend(excluded.iter().map(|id| id.to_string()));
     for node in workflow["nodes"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|n| n["generation"]["media"] == "video")
+        .filter(|n| n["kind"] == "comfy-video" || n["generation"]["media"] == "video")
     {
         hidden.extend(
             node["sessionNodeIds"]
@@ -155,6 +162,7 @@ pub(super) fn obstacles_in_snapshot(
                 .flatten()
                 .filter_map(|id| id.as_str().map(String::from)),
         );
+        hidden.extend(node["activeSessionNodeId"].as_str().map(String::from));
     }
     let mut nodes: Vec<_> = snapshot
         .nodes
@@ -189,7 +197,92 @@ pub(super) fn obstacles_in_snapshot(
                 })
         })
         .collect();
+    let nodes_by_id: HashMap<_, _> = nodes.iter().map(|(node, p)| (node.id.as_str(), p)).collect();
+    let workflow_nodes: HashMap<_, _> = array(&workflow["nodes"])
+        .filter_map(|node| Some((node["id"].as_str()?, node)))
+        .collect();
+    let image_sources: Vec<_> = array(&workflow["nodes"])
+        .filter(|node| node["kind"] == "generation" && node["generation"]["media"] != "video")
+        .filter_map(|node| Some((format!("workflow:{}", serde_json::json!([snapshot.canvas.project_id, node["id"].as_str()?])), node)))
+        .collect();
+    let outputs: Vec<_> = nodes.iter().filter(|(node, _)| {
+        node.kind == CreativeNodeKind::Asset && node.role == Some(CreativeNodeRole::Output) && node.asset_id.is_some()
+    }).collect();
+    for writer in array(&workflow["nodes"]) {
+        let target = &writer["textTarget"];
+        if target["image"] != true { continue; }
+        let Some(note) = target["nodeId"].as_str().and_then(|id| nodes_by_id.get(id)) else { continue; };
+        if !matches!(note["note_type"].as_str(), Some("text" | "images")) { continue; }
+        let assets: HashSet<_> = array(&note["cells"]).flat_map(array)
+            .filter(|cell| target["cellId"].is_string() && (cell["id"] == target["cellId"] || target["cellId"] == "*")
+                || array(&target["cellIds"]).any(|id| id == &cell["id"]))
+            .flat_map(|cell| array(&cell["image_refs"]).filter_map(|image| image["asset_id"].as_str()))
+            .collect();
+        if assets.is_empty() { continue; }
+        for input in array(&writer["inputs"]["image"]) {
+            let generator = input["nodeId"].as_str().and_then(|id| workflow_nodes.get(id))
+                .filter(|node| node["kind"] == "generation");
+            let session = match generator {
+                Some(node) if node.get("activeSessionNodeId").is_none() => array(&node["sessionNodeIds"]).last().and_then(Value::as_str),
+                Some(node) => node["activeSessionNodeId"].as_str(),
+                None => input["canvasNodeId"].as_str(),
+            };
+            let input_turn = session.and_then(|id| nodes_by_id.get(id)).and_then(|p| turn(p, false));
+            for (node, p) in &outputs {
+                let asset = node.asset_id.as_deref().unwrap();
+                if assets.contains(asset) && input["assetNodeId"].as_str().is_none_or(|id| id == node.id)
+                    && input["assetId"].as_str().map_or_else(|| input_turn.is_some() && turn(p, true) == input_turn, |id| id == asset)
+                {
+                    contained.insert(node.id.clone());
+                }
+            }
+        }
+    }
+    hidden.extend(contained.iter().cloned());
     hidden.extend(embedded.iter().cloned());
+    let mut delivered = HashMap::<_, Vec<_>>::new();
+    for (node, p) in outputs {
+        if !contained.contains(&node.id) {
+            if let Some(identity) = turn(p, true) {
+                delivered.entry(identity).or_default().push((node, p));
+            }
+        }
+    }
+    for (group, source) in image_sources {
+        let mut galleries = HashSet::new();
+        let mut empty_sessions = Vec::new();
+        for (node, p) in nodes.iter().filter(|(node, p)| node.kind == CreativeNodeKind::Prompt
+            && (p["workflow_generation_group"] == group.as_str() || owns_session(source, &node.id)))
+        {
+            if p["generation_group_dissolved"] == true {
+                hidden.insert(node.id.clone());
+                continue;
+            }
+            let key = gallery_key(p).filter(|key| !key.starts_with("asset:"));
+            let outputs = turn(p, false).and_then(|identity| delivered.get(&identity));
+            if let Some(outputs) = outputs {
+                let video_output = |output: &CanvasNode, data: &Value| output.output_is_video.unwrap_or_else(|| {
+                    output.id.starts_with("workflow-video:") || output.id.starts_with("workflow-comfy:")
+                        || data["snapshot"]["name"].as_str().and_then(|name| name.rsplit_once('.'))
+                            .is_some_and(|(_, ext)| crate::media::probe::is_video(ext))
+                });
+                if outputs.iter().any(|(output, data)| video_output(output, data)) {
+                    hidden.insert(node.id.clone());
+                } else if let Some(key) = key.filter(|_| outputs.iter().any(|(_, data)| data["generation_group_dissolved"] != true
+                    && data["workflow_source"].as_str().is_none_or(|id| source["id"] == id)
+                    && data["workflow_generation_group"].as_str().is_none_or(|key| !key.starts_with("workflow:") || key == group)
+                    && p["workflow_generation_group"].as_str().is_none_or(|key| !key.starts_with("workflow:") || key == group)))
+                {
+                    galleries.insert(key);
+                }
+            } else {
+                let video = p["provider"].as_str().is_some_and(|provider| provider.starts_with("bowerbird-cloud-video_"));
+                empty_sessions.push((node, if video { None } else { key }));
+            }
+        }
+        hidden.extend(empty_sessions.into_iter().filter(|(_, key)| key.is_none_or(|key| !galleries.contains(key)))
+            .map(|(node, _)| node.id.clone()));
+    }
     let mut galleries = HashSet::new();
     let mut anchors = HashMap::<String, String>::new();
     let mut anchor_sizes = HashMap::new();
@@ -220,11 +313,7 @@ pub(super) fn obstacles_in_snapshot(
             continue;
         }
         let mut anchor = node.id.clone();
-        if let Some(key) = p["workflow_generation_group"]
-            .as_str()
-            .or(p["conversation_id"].as_str())
-            .or(p["job_id"].as_str())
-        {
+        if let Some(key) = gallery_key(p) {
             anchor = anchors
                 .entry(key.to_owned())
                 .or_insert_with(|| node.id.clone())
@@ -234,14 +323,15 @@ pub(super) fn obstacles_in_snapshot(
             }
         }
         anchor_sizes.entry(anchor.clone()).or_insert((node.width, node.height));
-        image_only.insert(anchor.clone(), matches!(p["status"].as_str(), Some("done" | "failed")));
+        image_only.insert(anchor.clone(), matches!(p["status"].as_str(),
+            Some("done" | "failed" | "cancelled" | "canceled" | "stopped" | "cancelled_local")));
         if let Some(t) = turn(p, false) {
             folded_turns.insert(t, anchor);
         }
     }
     let mut gallery_heights = HashMap::new();
     for (node, p) in &nodes {
-        if node.kind != CreativeNodeKind::Asset || node.role != Some(CreativeNodeRole::Output) {
+        if node.kind != CreativeNodeKind::Asset || node.role != Some(CreativeNodeRole::Output) || contained.contains(&node.id) {
             continue;
         }
         if let Some(anchor) = turn(p, true).and_then(|t| folded_turns.get(&t)) {
@@ -266,6 +356,9 @@ pub(super) fn obstacles_in_snapshot(
     }
     let mut result = Vec::new();
     for (node, p) in nodes {
+        if hidden.contains(&node.id) {
+            continue;
+        }
         if node.kind == CreativeNodeKind::Asset
             && node.role == Some(CreativeNodeRole::Output)
             && turn(&p, true).is_some_and(|t| folded_turns.contains_key(&t))
@@ -281,9 +374,6 @@ pub(super) fn obstacles_in_snapshot(
                     continue;
                 }
             }
-        }
-        if hidden.contains(&node.id) {
-            continue;
         }
         if p["note_type"] == "section" && batch_source.is_none_or(|s|
             s.x >= node.x && s.y >= node.y && s.x < node.x + node.width && s.y < node.y + node.height)

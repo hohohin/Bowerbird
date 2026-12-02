@@ -42,7 +42,7 @@ function visibleOutputProjection(canvas: ProjectCanvasSnapshot, document: Canvas
   const grouped = new Set(canvas.groupItems.map(item => item.nodeId));
   const contained = new Set([...grouped, ...containedSessionOutputIds(canvas.nodes, document.nodes)]);
   const active = canvas.nodes.filter(node => !node.threadId || !archived.has(node.threadId));
-  const hidden = hiddenWorkflowSessionIds(document.nodes, active);
+  const hidden = hiddenWorkflowSessionIds(document.nodes, active, {}, contained);
   const conversations = canvasConversationCards(active, {}, hidden, contained, contentRoutedWorkflowSessionIds(active, document.nodes));
   return { active, contained, hidden, conversations, ...workflowGenerationCardProjection(document, active, conversations, contained) };
 }

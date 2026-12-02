@@ -885,6 +885,75 @@ fn gallery_with_failed_latest_turn_keeps_previous_image_bounds() {
 }
 
 #[test]
+fn workflow_image_placement_uses_visible_gallery_and_keeps_history() {
+    let db = db();
+    materialize(&db, "p");
+    db.create_creative_thread(&NewCreativeThread {
+        id: "t".into(), project_id: "p".into(), title: "test".into(), origin: CreativeThreadOrigin::Direct,
+    }).unwrap();
+    db.conn.lock().unwrap().execute("INSERT INTO assets(id,name,ext) VALUES('image','image','png')", []).unwrap();
+    for (index, id) in ["earliest", "success", "latest", "isolated", "independent"].into_iter().enumerate() {
+        let mut node = prompt("p", "t", id);
+        node.x = 100.0 * (index + 1) as f64;
+        node.payload_json = serde_json::json!({"schema_version":1,"text":id,"job_id":id,"turn_key":id,
+            "status":if id == "success" { "done" } else { "failed" },
+            "conversation_id":if id == "isolated" || id == "independent" { id } else { "gallery" }}).to_string();
+        db.create_canvas_node(&node).unwrap();
+    }
+    let mut image = output("p", "t", "output", "image");
+    image.x = 600.0;
+    image.payload_json = serde_json::json!({"schema_version":1,"snapshot":{"name":"image.png","width":400,"height":200},
+        "execution":{"job_id":"success","turn_key":"success"}}).to_string();
+    db.create_canvas_node(&image).unwrap();
+    let mut snapshot = db.project_canvas_snapshot("p").unwrap();
+    for node in &mut snapshot.nodes { node.created_at = node.x as i64; }
+    let workflow = serde_json::json!({"nodes":[{"id":"generator","kind":"generation","activeSessionNodeId":null,
+        "sessionNodeIds":["earliest","success","latest","isolated"]}]});
+    let rectangles = |snapshot: &ProjectCanvasSnapshot, workflow: &serde_json::Value| {
+        placement::obstacles_in_snapshot(snapshot, workflow, &[], None)
+    };
+
+    for status in ["failed", "cancelled", "canceled", "stopped", "cancelled_local"] {
+        let latest = snapshot.nodes.iter_mut().find(|node| node.id == "latest").unwrap();
+        let mut payload: serde_json::Value = serde_json::from_str(&latest.payload_json).unwrap();
+        payload["status"] = status.into();
+        latest.payload_json = payload.to_string();
+        let visible = rectangles(&snapshot, &workflow);
+        assert_eq!(visible.iter().map(|rect| rect.x).collect::<Vec<_>>(), [100.0, 500.0, 0.0], "{status}");
+        assert_eq!(visible[0].height, visible[0].width / 2.0, "{status} keeps the earliest gallery anchor and image bounds");
+    }
+
+    snapshot.group_items.push(CanvasGroupItem { node_id: "output".into(), project_id: "p".into(), group_id: "folder".into(), ordinal: 0 });
+    assert_eq!(rectangles(&snapshot, &workflow).iter().map(|rect| rect.x).collect::<Vec<_>>(), [500.0, 0.0]);
+    snapshot.group_items.clear();
+
+    let mut table = note("p", "table");
+    table.x = 700.0;
+    table.payload_json = serde_json::json!({"schema_version":1,"note_type":"images","text":"@图片1","cells":[[{"id":"cell",
+        "content_type":"image","text":"@图片1","bold":false,"italic":false,"align":"left",
+        "image_refs":[{"asset_id":"image","token":"@图片1"}]}]]}).to_string();
+    db.create_canvas_node(&table).unwrap();
+    snapshot.nodes.push(db.get_canvas_node("table").unwrap().unwrap());
+    let mut routed = workflow.clone();
+    routed["nodes"].as_array_mut().unwrap().push(serde_json::json!({"id":"writer","kind":"text",
+        "textTarget":{"nodeId":"table","cellId":"cell","image":true},"inputs":{"image":[{"canvasNodeId":"success"}]}}));
+    let mut positions = rectangles(&snapshot, &routed).iter().map(|rect| rect.x as i32).collect::<Vec<_>>();
+    positions.sort_unstable();
+    assert_eq!(positions, [0, 500, 700]);
+    snapshot.nodes.retain(|node| node.id != "table");
+
+    for node in snapshot.nodes.iter_mut().filter(|node| ["success", "output"].contains(&node.id.as_str())) {
+        let mut payload: serde_json::Value = serde_json::from_str(&node.payload_json).unwrap();
+        payload["generation_group_dissolved"] = true.into();
+        node.payload_json = payload.to_string();
+    }
+    assert_eq!(rectangles(&snapshot, &workflow).iter().map(|rect| rect.x).collect::<Vec<_>>(), [500.0, 600.0, 0.0]);
+    snapshot.nodes.iter_mut().find(|node| node.id == "output").unwrap().hidden_at = Some(1);
+    assert_eq!(rectangles(&snapshot, &workflow).iter().map(|rect| rect.x).collect::<Vec<_>>(), [500.0, 0.0]);
+    assert_eq!(db.project_canvas_snapshot("p").unwrap().nodes.len(), 7, "placement changes only the projected rectangles");
+}
+
+#[test]
 fn failed_retry_turn_stacks_on_anchor_card() {
     let db = db(); materialize(&db, "p1");
     db.create_creative_thread(&NewCreativeThread { id: "t1".into(), project_id: "p1".into(), title: "retry".into(), origin: CreativeThreadOrigin::Direct }).unwrap();

@@ -37,6 +37,7 @@ export interface WorkflowLayerProps {
   knownAssets?: ReadonlyMap<string, Asset>;
   loadAssets?: (ids: string[]) => Promise<Asset[]>;
   visibleGraphNodeIds?: ReadonlySet<string>;
+  hiddenWorkflowSessions?: ReadonlySet<string>;
   conversationCards?: ReturnType<typeof canvasConversationCards>;
   selectedConversationOutputs?: ReadonlyMap<string, { id: string; video: boolean }>;
   imageOnlyConversationIds?: ReadonlySet<string>;
