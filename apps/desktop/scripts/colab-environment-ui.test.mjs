@@ -16,8 +16,8 @@ const server = await createServer({
 await server.listen();
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 
-async function fixture(cohort, status = {}, { loggedIn = true } = {}) {
-  const page = await browser.newPage();
+async function fixture(cohort, status = {}, { loggedIn = true, context = browser } = {}) {
+  const page = await context.newPage();
   page.setDefaultTimeout(12_000);
   await page.route("**/*", request => request.request().url().startsWith(origin + "/") ? request.continue() : request.abort());
   await page.goto(origin + "/scripts/fixtures/canvas-reference/preview.html");
@@ -189,6 +189,32 @@ async function assertNoColabPolling(page) {
   assert.equal(await count(), calls);
 }
 
+async function openColabPanel(page, entry = "card") {
+  await page.locator(`[data-entry="${entry}"] button`).click();
+  const panel = page.getByRole("dialog", { name: "本地部署工作流环境设置" });
+  await panel.getByRole("radio", { name: /Google Colab/ }).click();
+  return panel;
+}
+
+const gpuGroup = panel => panel.getByRole("group", { name: "GPU 优先级" });
+const gpuCheckbox = (panel, gpu) => gpuGroup(panel).getByRole("checkbox", { name: `启用 ${gpu}`, exact: true });
+const gpuOrder = panel => gpuGroup(panel).getByRole("checkbox").evaluateAll(inputs => inputs.map(input => input.getAttribute("aria-label").slice(3)));
+const launchButton = panel => panel.getByRole("button", { name: "启动", exact: true });
+
+async function attemptLaunchWithoutSelection(page) {
+  await page.evaluate(async () => {
+    const { colabEnvironment } = await import("/src/lib/comfyEnvironmentState.ts");
+    await colabEnvironment.run("start", "frames");
+  });
+  assert.equal(await page.evaluate(() => window.colabCalls.some(([action]) => action === "colab_create_runtime")), false);
+}
+
+async function assertLaunchRequest(page, gpus) {
+  await page.waitForFunction(() => !!window.cancelCreate);
+  assert.deepEqual(await page.evaluate(() => window.colabCalls.findLast(([action]) => action === "colab_create_runtime")[1]),
+    { selection: { mode: "priority", gpus }, mode: "frames" });
+}
+
 try {
   await test("关闭态保持本机弹窗及键盘焦点，并拦截新提交", async () => {
     const page = await fixture(true, { enabled: false });
@@ -272,7 +298,10 @@ try {
       await panel.getByRole("button", { name: "取消授权" }).waitFor();
       await page.evaluate(() => window.completeAuthorization());
       await panel.getByText("Colab Free", { exact: true }).waitFor();
-      assert.equal(await panel.getByRole("button", { name: "启动", exact: true }).count(), 0);
+      await panel.getByText("Colab Free 当前无可用 GPU，请升级至 Colab Pro 或 Pro+。").waitFor();
+      assert.equal(await gpuGroup(panel).count(), 0);
+      assert.equal(await launchButton(panel).count(), 0);
+      await attemptLaunchWithoutSelection(page);
       await panel.getByRole("button", { name: "升级 Colab" }).click();
       assert.equal(await page.evaluate(() => window.colabCalls.some(([action]) => action === "plugin:shell|open")), true);
       await panel.getByRole("button", { name: "解除 Google 绑定" }).click();
@@ -280,30 +309,37 @@ try {
     } finally { await page.close(); }
   });
 
-  await test("冷启动可取消，热实例显示实际卡、降级、计时和释放", async () => {
-    const page = await fixture(true, { phase: "idle", tier: "pro_plus", eligible_gpus: ["G4", "A100", "L4"] });
+  await test("轮询保留勾选、排序和焦点，运行时可取消、显示降级和释放", async () => {
+    const page = await fixture(true, { phase: "idle", tier: "pro_plus", eligible_gpus: ["G4", "A100", "L4", "T4"] });
     try {
-      await page.locator('[data-entry="composer"] button').click();
-      const panel = page.getByRole("dialog", { name: "本地部署工作流环境设置" });
-      await panel.getByRole("radio", { name: /Google Colab/ }).click();
-      const gpu = panel.getByLabel("GPU 规格");
-      await gpu.press("Enter");
-      await clickStableColabOption(panel, "A100", async () => {
-        const polls = await page.evaluate(() => window.colabCalls.filter(([action]) => action === "colab_status").length);
-        await page.waitForFunction(count => window.colabCalls.filter(([action]) => action === "colab_status").length >= count + 2, polls);
-      });
-      await panel.getByRole("button", { name: "启动", exact: true }).click();
-      await page.waitForFunction(() => !!window.cancelCreate);
+      const panel = await openColabPanel(page, "composer");
+      await panel.getByText("按顺序尝试：G4 → A100 → L4").waitFor();
+      assert.equal(await gpuCheckbox(panel, "T4").isChecked(), false);
+      assert.equal(await gpuGroup(panel).getByRole("button", { name: "上移 G4" }).isDisabled(), true);
+      assert.equal(await gpuGroup(panel).getByRole("button", { name: "下移 T4" }).isDisabled(), true);
+      await gpuCheckbox(panel, "G4").uncheck();
+      await gpuGroup(panel).getByRole("button", { name: "上移 L4" }).click();
+      await gpuGroup(panel).getByRole("button", { name: "下移 A100" }).click();
+      assert.deepEqual(await gpuOrder(panel), ["G4", "L4", "T4", "A100"]);
+      const t4 = gpuCheckbox(panel, "T4");
+      await t4.press("Space");
+      await page.evaluate(() => { window.colabState.idle_minutes = 30; });
+      await panel.getByRole("combobox", { name: "空闲自动释放" }).filter({ hasText: "30 分钟" }).waitFor();
+      assert.equal(await t4.evaluate(input => document.activeElement === input && input.checked), true);
+      await panel.getByText("按顺序尝试：L4 → T4 → A100").waitFor();
+      assert.deepEqual(await gpuGroup(panel).locator(".comfy-colab-gpu-rank").allTextContents(), ["--", "1", "2", "3"]);
+      await launchButton(panel).click();
+      await assertLaunchRequest(page, ["L4", "T4", "A100"]);
+      assert.equal(await t4.isDisabled(), true);
+      assert.equal(await gpuGroup(panel).getByRole("button", { name: "上移 T4" }).isDisabled(), true);
       await page.evaluate(() => Object.assign(window.colabState, { phase: "bootstrapping", managed: true,
         bootstrap_progress: { phase: "downloading", mode: "frames", completedBytes: 2, totalBytes: 10 } }));
       await panel.getByRole("progressbar", { name: "Colab 环境准备进度" }).waitFor();
       await panel.getByRole("button", { name: "取消启动" }).click();
       await panel.getByText("Colab 操作已取消，可以重新开始。").waitFor();
-      assert.deepEqual(await page.evaluate(() => window.colabCalls.find(([action]) => action === "colab_create_runtime")[1]),
-        { selection: { mode: "pinned", gpu: "A100" }, mode: "frames" });
       await page.evaluate(() => Object.assign(window.colabState, { managed: true, phase: "ready",
-        resolved_gpu: "L4", fallback_from: "A100", started_at: new Date(Date.now() - 61000).toISOString() }));
-      await panel.getByText("A100 暂无库存，已自动切换至 L4。").waitFor();
+        resolved_gpu: "T4", fallback_from: "L4", started_at: new Date(Date.now() - 61000).toISOString() }));
+      await panel.getByText("L4 暂无库存，已自动切换至 T4。").waitFor();
       assert.match(await panel.locator("time").innerText(), /^01:\d\d$/);
       await panel.getByLabel("空闲自动释放").press("End");
       await clickStableColabOption(panel, "60 分钟", async () => {
@@ -313,12 +349,116 @@ try {
       await page.waitForFunction(() => window.colabState.idle_minutes === 60);
       await panel.press("Escape");
       const badge = page.locator('[data-entry="card"] button');
-      assert.match(await badge.innerText(), /Colab · L4/);
+      assert.match(await badge.innerText(), /Colab · T4/);
       await badge.click();
       await panel.getByRole("button", { name: "释放显卡" }).click();
       await panel.getByRole("button", { name: "正在释放…" }).waitFor();
       await page.evaluate(() => window.completeRelease());
       await panel.getByRole("button", { name: "启动", exact: true }).waitFor();
+    } finally { await page.close(); }
+  });
+
+  await test("空选择拦截启动，库存错误显示实际请求的单卡或多卡", async () => {
+    const page = await fixture(true, { phase: "idle", tier: "pro", eligible_gpus: ["A100", "L4", "T4"] });
+    try {
+      const panel = await openColabPanel(page);
+      await gpuCheckbox(panel, "A100").uncheck();
+      await gpuCheckbox(panel, "L4").uncheck();
+      await panel.getByText("请至少勾选一张显卡").waitFor();
+      assert.equal(await launchButton(panel).isDisabled(), true);
+      await attemptLaunchWithoutSelection(page);
+
+      await gpuCheckbox(panel, "L4").check();
+      await panel.getByText("仅尝试：L4（无卡不降级）").waitFor();
+      for (const gpus of [["L4"], ["A100", "L4"]]) {
+        if (gpus.length > 1) await gpuCheckbox(panel, "A100").check();
+        await launchButton(panel).click();
+        await assertLaunchRequest(page, gpus);
+        await page.evaluate(() => {
+          Object.assign(window.colabState, { phase: "failed", error: "no_runtimes" });
+          const reject = window.cancelCreate;
+          window.cancelCreate = undefined;
+          reject("no_runtimes");
+        });
+        await panel.getByText(gpus.length === 1 ? "L4 暂无库存，请选择其它规格或稍后重试。"
+          : "所选显卡（A100、L4）暂无库存，请稍后重试或调整优先级。").waitFor();
+      }
+    } finally { await page.close(); }
+  });
+
+  await test("显卡偏好跨重启按账号保存，隐藏规格不挡排序", async () => {
+    const context = await browser.newContext();
+    const base = { phase: "idle", tier: "pro_plus" };
+    try {
+      let page = await fixture(true, { ...base, eligible_gpus: ["G4", "L4", "T4"] }, { context });
+      let panel = await openColabPanel(page);
+      await gpuGroup(panel).getByRole("button", { name: "下移 G4" }).click();
+      assert.deepEqual(await gpuOrder(panel), ["L4", "G4", "T4"]);
+      await gpuCheckbox(panel, "L4").uncheck();
+      await gpuCheckbox(panel, "T4").check();
+      await page.close();
+
+      page = await fixture(true, { ...base, eligible_gpus: ["G4", "A100", "L4", "T4"] }, { context });
+      await page.setViewportSize({ width: 320, height: 600 });
+      await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+      panel = await openColabPanel(page);
+      await panel.getByText("按顺序尝试：A100 → G4 → T4").waitFor();
+      assert.deepEqual(await gpuOrder(panel), ["L4", "A100", "G4", "T4"]);
+      assert.equal(await gpuCheckbox(panel, "L4").isChecked(), false);
+      assert.equal(await gpuGroup(panel).evaluate(group => group.scrollWidth <= group.clientWidth), true);
+      const switchAccount = userId => page.evaluate(userId => {
+        window.store.setState(state => ({
+          cloudAuth: { user_id: userId, logged_in: true },
+          cloudEntitlement: { ...state.cloudEntitlement, user_id: userId },
+        }));
+      }, userId);
+      await page.evaluate(() => localStorage.setItem("bowerbird.colab.gpuPreferences:other", "invalid-json"));
+      await switchAccount("other");
+      await panel.getByRole("radio", { name: /Google Colab/ }).click();
+      await panel.getByText("按顺序尝试：G4 → A100 → L4").waitFor();
+      assert.deepEqual(await gpuOrder(panel), ["G4", "A100", "L4", "T4"]);
+      assert.equal(await gpuCheckbox(panel, "T4").isChecked(), false);
+      await gpuCheckbox(panel, "G4").uncheck();
+      await switchAccount("owner");
+      await panel.getByRole("radio", { name: /Google Colab/ }).click();
+      await panel.getByText("按顺序尝试：A100 → G4 → T4").waitFor();
+      assert.deepEqual(await gpuOrder(panel), ["L4", "A100", "G4", "T4"]);
+
+      await page.evaluate(async () => {
+        const { colabEnvironment } = await import("/src/lib/comfyEnvironmentState.ts");
+        const invoke = window.__TAURI_INTERNALS__.invoke;
+        window.__TAURI_INTERNALS__.invoke = (command, args) => {
+          if (command !== "colab_status") return invoke(command, args);
+          window.__TAURI_INTERNALS__.invoke = invoke;
+          const status = invoke(command, args);
+          return new Promise(resolve => { window.finishStartAdmission = () => resolve(status); });
+        };
+        window.pendingColabLaunch = colabEnvironment.run("start", "frames");
+      });
+      await page.waitForFunction(() => !!window.finishStartAdmission);
+      await switchAccount("other");
+      await page.evaluate(async () => {
+        window.finishStartAdmission();
+        await window.pendingColabLaunch;
+      });
+      assert.equal(await page.evaluate(() => window.colabCalls.some(([action]) => action === "colab_create_runtime")), false);
+      await panel.getByRole("radio", { name: /Google Colab/ }).click();
+      await panel.getByText("按顺序尝试：A100 → L4").waitFor();
+    } finally { await context.close(); }
+  });
+
+  await test("Colab Free 有 T4 时可显式勾选并启动", async () => {
+    const page = await fixture(true, { phase: "idle", tier: "free", eligible_gpus: ["T4"] });
+    try {
+      const panel = await openColabPanel(page);
+      await panel.getByRole("combobox", { name: "空闲自动释放" }).waitFor();
+      assert.deepEqual(await gpuOrder(panel), ["T4"]);
+      assert.equal(await gpuCheckbox(panel, "T4").isChecked(), false);
+      assert.equal(await launchButton(panel).isDisabled(), true);
+      assert.equal(await panel.getByText(/Colab Free 当前无可用 GPU/).count(), 0);
+      await gpuCheckbox(panel, "T4").check();
+      await launchButton(panel).click();
+      await assertLaunchRequest(page, ["T4"]);
     } finally { await page.close(); }
   });
 

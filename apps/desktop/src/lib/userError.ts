@@ -82,9 +82,9 @@ const colabMessages: Record<string, string> = {
   timeout: "Colab 响应超时，请先确认原实例状态后重试。",
   transport: "暂时无法连接 Colab，请检查网络后重试。",
   invalid_response: "Colab 环境准备未完成，请核对进度，释放原显卡后重试。",
-  free_tier: "Colab Free 无法启动 GPU。请升级至 Colab Pro 或 Pro+。",
+  free_tier: "Colab Free 当前无可用 GPU，请升级至 Colab Pro 或 Pro+。",
   unknown_tier: "无法确认 Colab 订阅档位，请检查 Google 账号的订阅状态。",
-  no_eligible_gpu: "当前账号没有符合要求的 GPU 规格，请核对订阅资格或选择自动选卡。",
+  no_eligible_gpu: "当前账号没有符合要求的 GPU 规格，请核对订阅资格或调整显卡选择。",
   no_runtimes: "合格显卡暂无库存，请稍后重试或改用本机显卡。",
   resource_exhausted: "Colab 算力额度不足或服务繁忙，请检查账号额度后重试。",
   ownership_unconfirmed: "原 Colab 实例的归属尚未确认，请使用原账号重试核对。",
@@ -92,9 +92,13 @@ const colabMessages: Record<string, string> = {
   release_unconfirmed: "尚未确认 Colab 显卡已释放，请用原账号重试释放。",
   runtime_released: "原 Colab 实例已释放，无法继续取回。可以重新生成。",
 };
-export function colabErrorMessage(error: unknown, pinnedGpu?: string, fallback = "Colab 操作未完成，请稍后重试。"): string {
+export function colabErrorMessage(error: unknown, requestedLabel?: string, fallback = "Colab 操作未完成，请稍后重试。"): string {
   const code = errorText(error).trim().replace(/^Error:\s*/i, "");
-  if (code === "no_runtimes" && pinnedGpu) return pinnedGpu + " 暂无库存，请选择其它规格或稍后重试。";
+  if (code === "no_runtimes" && requestedLabel) {
+    return requestedLabel.includes("、")
+      ? `所选显卡（${requestedLabel}）暂无库存，请稍后重试或调整优先级。`
+      : `${requestedLabel} 暂无库存，请选择其它规格或稍后重试。`;
+  }
   if (Object.prototype.hasOwnProperty.call(colabMessages, code)) return colabMessages[code];
   const envelope = typeof error === "object" && error !== null ? error as { http?: number; rpc?: number } : undefined;
   if (envelope?.http === 401 || envelope?.rpc === 16) return colabMessages.authentication_required;

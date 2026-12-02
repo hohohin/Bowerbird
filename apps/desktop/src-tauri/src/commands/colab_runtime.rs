@@ -90,7 +90,7 @@ impl OwnerReceipt {
         let receipt: Self = serde_json::from_slice(&fs::read(path)?)?;
         if Account::parse(&receipt.owner).is_err()
             || receipt.runtime_id != format!("bb-colab-{}", receipt.request_id.simple())
-            || ![Gpu::G4, Gpu::A100, Gpu::L4].into_iter().any(|gpu| {
+            || !colab_api::GPU_ORDER.into_iter().any(|gpu| {
                 [Spec::for_gpu(gpu, false), Spec::for_gpu(gpu, true)].contains(&receipt.spec)
             })
         {
@@ -155,11 +155,12 @@ impl ReceiptStore {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "mode", content = "gpu", rename_all = "snake_case")]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
 pub enum GpuSelection {
     Auto,
-    Pinned(Gpu),
+    Pinned { gpu: Gpu },
+    Priority { gpus: Vec<Gpu> },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -578,10 +579,10 @@ impl Core {
 
     async fn load_capabilities(&self, access: &Secret) -> Result<(Tier, Vec<Spec>)> {
         let tier = self.api.subscription(access).await?;
-        let specs = if tier == Tier::Free { Vec::new() } else { self.api.specs(access).await? };
+        let specs = self.api.specs(access).await?;
         let mut session = self.session.lock().unwrap();
         session.status.tier = Some(match tier { Tier::Free => "free", Tier::Pro => "pro", Tier::ProPlus => "pro_plus" });
-        session.status.eligible_gpus = colab_api::candidates(tier, &specs, None).into_iter().map(|(gpu, _)| gpu).collect();
+        session.status.eligible_gpus = colab_api::eligible_gpus(tier, &specs);
         Ok((tier, specs))
     }
 
@@ -724,6 +725,9 @@ impl Core {
         selection: GpuSelection,
         is_current: impl Fn() -> bool,
     ) -> Result<ColabStatus> {
+        if let GpuSelection::Priority { gpus } = &selection {
+            colab_api::validate_priority(gpus)?;
+        }
         let _lock = self.action.try_lock().map_err(|_| ColabError::Busy)?;
         self.switch_locked(Some(owner)).await?;
         if self.session.lock().unwrap().tracked.is_some() {
@@ -733,7 +737,7 @@ impl Core {
         {
             let mut session = self.session.lock().unwrap();
             session.status.phase = Phase::Provisioning;
-            session.status.requested_mode = Some(selection);
+            session.status.requested_mode = Some(selection.clone());
             session.status.resolved_gpu = None;
             session.status.fallback_from = None;
             session.status.started_at = Some(Utc::now());
@@ -741,7 +745,7 @@ impl Core {
             session.status.error = None;
         }
         let result = self
-            .provision(owner, selection, &mut control, &is_current)
+            .provision(owner, &selection, &mut control, &is_current)
             .await;
         let outcome = if result.is_ok() && (!is_current() || *control.borrow()) {
             Err(if *control.borrow() {
@@ -770,22 +774,19 @@ impl Core {
     async fn provision(
         &self,
         owner: &Account,
-        choice: GpuSelection,
+        choice: &GpuSelection,
         control: &mut watch::Receiver<bool>,
         is_current: &impl Fn() -> bool,
     ) -> Result<()> {
         let access = self.auth.access(owner).await?;
         let (tier, specs) = self.load_capabilities(&access).await?;
-        if tier == Tier::Free {
-            return Err(ColabError::FreeTier);
-        }
-        let pinned = match choice {
-            GpuSelection::Auto => None,
-            GpuSelection::Pinned(gpu) => Some(gpu),
+        let candidates = match choice {
+            GpuSelection::Auto => colab_api::candidates(tier, &specs, None),
+            GpuSelection::Pinned { gpu } => colab_api::candidates(tier, &specs, Some(*gpu)),
+            GpuSelection::Priority { gpus } => colab_api::candidates_for_priority(tier, &specs, gpus)?,
         };
-        let candidates = colab_api::candidates(tier, &specs, pinned);
         if candidates.is_empty() {
-            return Err(ColabError::NoEligibleGpu);
+            return Err(colab_api::no_candidate_error(tier, &specs));
         }
         let mut fallback = None;
         for (gpu, spec) in candidates {
@@ -1337,7 +1338,7 @@ impl Core {
             session.bridge = Some(bridge);
             session.status.phase = Phase::Ready;
             session.status.error = None;
-            session.status.resolved_gpu = [Gpu::G4, Gpu::A100, Gpu::L4].into_iter().find(|gpu| spec.matches_gpu(*gpu));
+            session.status.resolved_gpu = colab_api::GPU_ORDER.into_iter().find(|gpu| spec.matches_gpu(*gpu));
         }
         self.session.lock().unwrap().runtime_checked = Some(Instant::now());
         let (access, activity) = self.task(owner, Some(id))?;
@@ -1659,10 +1660,9 @@ impl Core {
             if session.status.phase != Phase::Bootstrapping {
                 return Err(ColabError::Busy);
             }
-            if observed_gpu.is_some()
-                && session.status.resolved_gpu == observed_gpu
-                && vram_mib >= 22 * 1024
-            {
+            if observed_gpu.is_some_and(|gpu| {
+                session.status.resolved_gpu == Some(gpu) && vram_mib >= colab_bootstrap::min_vram_mib(gpu)
+            }) {
                 session.status.phase = Phase::Ready;
                 touch(&mut session);
                 return Ok(());
@@ -2154,12 +2154,21 @@ mod tests {
         tier: Tier,
         replies: impl IntoIterator<Item = Reply>,
     ) -> (Arc<Core>, Arc<MockApi>, Account, Account) {
+        fixture_with_specs(
+            tier,
+            colab_api::GPU_ORDER.into_iter().map(|gpu| Spec::for_gpu(gpu, false)).collect(),
+            replies,
+        )
+    }
+
+    fn fixture_with_specs(
+        tier: Tier,
+        specs: Vec<Spec>,
+        replies: impl IntoIterator<Item = Reply>,
+    ) -> (Arc<Core>, Arc<MockApi>, Account, Account) {
         let api = Arc::new(MockApi {
             tier,
-            specs: [Gpu::G4, Gpu::A100, Gpu::L4]
-                .into_iter()
-                .map(|gpu| Spec::for_gpu(gpu, false))
-                .collect(),
+            specs,
             replies: Mutex::new(replies.into_iter().collect()),
             runtimes: Mutex::default(),
             calls: Mutex::default(),
@@ -2237,22 +2246,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn colab_owner_receipt_survives_restart_and_closed_state_releases_only_original() {
+    async fn colab_t4_owner_receipt_survives_restart_and_closed_state_releases_only_original() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("colab-runtime-owner.json");
         let (mut core, api, owner, other) = fixture(Tier::Pro, [Reply::Allocated]);
         Arc::get_mut(&mut core).unwrap().receipt = Some(ReceiptStore(path.clone()));
-        core.create(&owner, GpuSelection::Auto, || true).await.unwrap();
+        core.create(&owner, GpuSelection::Priority { gpus: vec![Gpu::T4] }, || true).await.unwrap();
         let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         let fields = value.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>();
         assert_eq!(fields, ["owner", "request_id", "runtime_id", "spec"]);
         assert_eq!(value["owner"], owner.as_str());
+        assert_eq!(value["spec"]["accelerator"], "T4");
         let id = value["runtime_id"].as_str().unwrap().to_owned();
 
         let mut restored = Core::new(core.auth.clone(), api.clone());
         let store = ReceiptStore(path.clone());
         let (receipt, owned) = store.load().unwrap().unwrap();
         assert!(owned);
+        assert_eq!(receipt.spec, Spec::for_gpu(Gpu::T4, false));
         restored.restore_receipt(receipt, owned).unwrap();
         restored.receipt = Some(store);
         let state = ColabState::default();
@@ -2491,34 +2502,98 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn colab_auth_tier_and_no_runtimes_stop_without_disallowed_allocation() {
-        let (core, api, owner, _) = fixture(Tier::Free, []);
+    async fn colab_free_only_starts_explicit_t4_when_eligible() {
+        let selection = GpuSelection::Priority { gpus: vec![Gpu::T4] };
+        let (core, api, owner, _) = fixture_with_specs(Tier::Free, vec![Spec::for_gpu(Gpu::L4, false)], []);
         assert!(matches!(
-            core.create(&owner, GpuSelection::Auto, || true).await,
+            core.create(&owner, selection.clone(), || true).await,
             Err(ColabError::FreeTier)
         ));
+        assert!(core.status(Some(&owner)).eligible_gpus.is_empty());
         assert!(create_ids(&api).is_empty());
+
+        let (core, api, owner, _) = fixture(Tier::Free, [Reply::Allocated]);
+        assert_eq!(core.create(&owner, GpuSelection::Auto, || true).await.unwrap_err(), ColabError::NoEligibleGpu);
+        assert_eq!(core.status(Some(&owner)).eligible_gpus, [Gpu::T4]);
+        assert!(create_ids(&api).is_empty());
+        let view = core.create(&owner, selection, || true).await.unwrap();
+        assert_eq!(view.resolved_gpu, Some(Gpu::T4));
+        core.mark_ready(&owner, Some(Gpu::T4), 14_848).await.unwrap();
+        assert_eq!(core.status(Some(&owner)).phase, Phase::Ready);
+    }
+
+    #[tokio::test]
+    async fn colab_auto_exhausts_high_vram_cards_without_trying_eligible_t4() {
         let (core, api, owner, _) = fixture(Tier::ProPlus, [Reply::NoRuntimes; 3]);
         assert!(matches!(
             core.create(&owner, GpuSelection::Auto, || true).await,
             Err(ColabError::NoRuntimes)
         ));
-        let names = api
+        assert_eq!(core.status(Some(&owner)).eligible_gpus, colab_api::GPU_ORDER);
+        assert_eq!(created_gpus(&api), colab_api::HIGH_VRAM_ORDER);
+    }
+
+    fn created_gpus(api: &MockApi) -> Vec<Gpu> {
+        api
             .calls
             .lock()
             .unwrap()
             .iter()
             .filter_map(|call| {
                 if let Call::Create(_, spec) = call {
-                    [Gpu::G4, Gpu::A100, Gpu::L4]
+                    colab_api::GPU_ORDER
                         .into_iter()
                         .find(|gpu| spec.matches_gpu(*gpu))
                 } else {
                     None
                 }
             })
-            .collect::<Vec<_>>();
-        assert_eq!(names, [Gpu::G4, Gpu::A100, Gpu::L4]);
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn colab_priority_attempts_only_selected_gpus_in_order() {
+        let gpus = vec![Gpu::L4, Gpu::T4, Gpu::A100];
+        let selection = GpuSelection::Priority { gpus: gpus.clone() };
+        let (core, api, owner, _) = fixture(Tier::ProPlus, [Reply::NoRuntimes, Reply::Allocated]);
+        let view = core.create(&owner, selection.clone(), || true).await.unwrap();
+        assert_eq!(view.requested_mode, Some(selection.clone()));
+        assert_eq!(view.resolved_gpu, Some(Gpu::T4));
+        assert_eq!(view.fallback_from, Some(Gpu::L4));
+        assert_eq!(created_gpus(&api), [Gpu::L4, Gpu::T4]);
+
+        let (core, api, owner, _) = fixture(Tier::ProPlus, [Reply::NoRuntimes; 3]);
+        assert_eq!(core.create(&owner, selection.clone(), || true).await.unwrap_err(), ColabError::NoRuntimes);
+        assert_eq!(created_gpus(&api), gpus);
+
+        let (core, api, owner, _) = fixture(Tier::ProPlus, [Reply::Rpc(9)]);
+        assert_eq!(core.create(&owner, selection, || true).await.unwrap_err(), ColabError::Rpc(9));
+        assert_eq!(created_gpus(&api), [Gpu::L4]);
+    }
+
+    #[tokio::test]
+    async fn colab_rejects_empty_or_duplicate_priority_before_provisioning() {
+        let (core, api, owner, _) = fixture(Tier::ProPlus, []);
+        for gpus in [vec![], vec![Gpu::T4, Gpu::T4]] {
+            assert_eq!(
+                core.create(&owner, GpuSelection::Priority { gpus }, || true).await.unwrap_err(),
+                ColabError::Configuration
+            );
+            assert!(core.status(Some(&owner)).requested_mode.is_none());
+        }
+        assert!(api.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn colab_gpu_selection_preserves_existing_wire_formats() {
+        for (selection, value) in [
+            (GpuSelection::Auto, serde_json::json!({"mode": "auto"})),
+            (GpuSelection::Pinned { gpu: Gpu::A100 }, serde_json::json!({"mode": "pinned", "gpu": "A100"})),
+            (GpuSelection::Priority { gpus: vec![Gpu::L4, Gpu::T4] }, serde_json::json!({"mode": "priority", "gpus": ["L4", "T4"]})),
+        ] {
+            assert_eq!(serde_json::to_value(&selection).unwrap(), value);
+            assert_eq!(serde_json::from_value::<GpuSelection>(value).unwrap(), selection);
+        }
     }
 
     #[tokio::test]
@@ -2556,7 +2631,7 @@ mod tests {
         ] {
             let (core, api, owner, _) = fixture(Tier::Pro, [reply]);
             let mode = if matches!(reply, Reply::NoRuntimes) {
-                GpuSelection::Pinned(Gpu::A100)
+                GpuSelection::Pinned { gpu: Gpu::A100 }
             } else {
                 GpuSelection::Auto
             };
@@ -2581,7 +2656,7 @@ mod tests {
             Tier::Pro,
             [Reply::Rpc(4), Reply::Transport, Reply::Allocated],
         );
-        core.create(&owner, GpuSelection::Pinned(Gpu::A100), || true)
+        core.create(&owner, GpuSelection::Pinned { gpu: Gpu::A100 }, || true)
             .await
             .unwrap();
         let attempts = create_ids(&api);

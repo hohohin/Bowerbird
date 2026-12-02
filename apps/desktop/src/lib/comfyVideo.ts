@@ -102,8 +102,8 @@ export async function comfyVideo(action: "start" | "status" | "cancel", projectI
   return invoke<ComfyVideoStatus>("comfy_video", { action, projectId, requestId, input: input ?? null });
 }
 
-export type ColabGpu = "G4" | "A100" | "L4";
-export type ColabGpuSelection = { mode: "auto" } | { mode: "pinned"; gpu: ColabGpu };
+export type ColabGpu = "G4" | "A100" | "L4" | "T4";
+export type ColabGpuSelection = { mode: "auto" } | { mode: "pinned"; gpu: ColabGpu } | { mode: "priority"; gpus: ColabGpu[] };
 export type ColabTier = "free" | "pro" | "pro_plus";
 export type ColabIdleMinutes = 15 | 30 | 60;
 export interface ColabStatus {
@@ -136,8 +136,9 @@ export async function colabStartAuthorization() {
   return invoke<void>("colab_start_authorization");
 }
 export const colabCancel = () => invoke<void>("colab_cancel");
-export async function colabCreateRuntime(selection: ColabGpuSelection, mode: ComfyEnvironmentMode) {
+export async function colabCreateRuntime(selection: ColabGpuSelection, mode: ComfyEnvironmentMode, isCurrent?: () => boolean) {
   await requireColabEnabled();
+  if (isCurrent && !isCurrent()) throw new Error("account_changed");
   return invoke<ColabStatus>("colab_create_runtime", { selection, mode });
 }
 export const colabReleaseRuntime = () => invoke<ColabStatus>("colab_release_runtime");

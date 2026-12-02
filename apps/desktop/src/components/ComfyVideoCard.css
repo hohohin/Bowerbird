@@ -78,7 +78,24 @@
 .comfy-colab-actions .release { color: var(--bb-danger-strong); }
 .comfy-colab-form { display: grid; grid-template-columns: 86px minmax(0, 1fr); align-items: center; gap: 10px 8px; }
 .comfy-colab-form label { color: var(--bb-muted); }
-.comfy-colab-form small { grid-column: 2; text-align: right; }
+.comfy-colab-gpus { grid-column: 1 / -1; min-width: 0; }
+.comfy-colab-gpu-heading, .comfy-colab-gpu-summary { color: var(--bb-muted); }
+.comfy-colab-gpu-list { list-style: none; margin: 6px 0; padding: 0; border-block-start: 1px solid var(--bb-line); }
+.comfy-colab-gpu-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: stretch; border-block-end: 1px solid var(--bb-line); background: var(--bb-surface); }
+.comfy-colab-gpu-row > label { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; padding: 4px 6px; min-height: 28px; min-width: 0; }
+.comfy-colab-gpu-row input { margin: 0; width: 14px; height: 14px; accent-color: var(--bb-blue); }
+.comfy-colab-gpu-row input:focus-visible { outline: 2px solid var(--bb-blue); outline-offset: 2px; }
+.comfy-colab-gpu-rank { width: 2ch; text-align: center; font-family: ui-monospace, Consolas, monospace; }
+.comfy-colab-gpu-row strong { color: var(--bb-ink); font-weight: 600; }
+.comfy-colab-gpu-row input:checked + .comfy-colab-gpu-rank { color: var(--bb-blue); }
+.comfy-colab-gpu-row button { display: grid; place-items: center; min-width: 28px; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--bb-muted); }
+.comfy-colab-gpu-row button:enabled:hover { background: var(--bb-surface-2); color: var(--bb-blue); }
+.comfy-colab-gpu-row button:focus-visible { outline-offset: -2px; }
+.comfy-colab-gpu-row button:disabled { opacity: .45; }
+.comfy-colab-gpus p { margin: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .comfy-colab-gpu-row button { transition: background-color 160ms ease-out, color 160ms ease-out; }
+}
 .comfy-colab-account { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
 .comfy-colab-account strong { font-weight: 500; }
 .comfy-colab-runtime { padding: 8px 0 10px; border-block: 1px solid var(--bb-line); margin-bottom: 12px; }

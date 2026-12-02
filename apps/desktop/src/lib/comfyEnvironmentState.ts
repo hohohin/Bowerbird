@@ -227,15 +227,47 @@ export function useComfyEnvironment(mode: ComfyEnvironmentMode, endpoint: string
 const inactiveSubscription = () => () => {};
 
 type ColabOperation = "authorization" | "start" | "cancel" | "release" | "unlink" | "idle";
+type GpuPreference = { gpu: ColabGpu; enabled: boolean };
+const defaultGpuPreferences: readonly GpuPreference[] = [
+  { gpu: "G4", enabled: true },
+  { gpu: "A100", enabled: true },
+  { gpu: "L4", enabled: true },
+  { gpu: "T4", enabled: false },
+];
+const gpuPreferencesKey = (userId: string) => `bowerbird.colab.gpuPreferences:${userId}`;
+
+function loadGpuPreferences(userId: string): readonly GpuPreference[] {
+  if (!userId) return defaultGpuPreferences;
+  try {
+    const saved: unknown = JSON.parse(window.localStorage.getItem(gpuPreferencesKey(userId)) ?? "null");
+    if (!Array.isArray(saved)) return defaultGpuPreferences;
+    const preferences: GpuPreference[] = [];
+    for (const entry of saved) {
+      if (typeof entry !== "object" || entry === null) continue;
+      const { gpu, enabled } = entry as { gpu?: unknown; enabled?: unknown };
+      if (typeof enabled !== "boolean") continue;
+      const defaults = defaultGpuPreferences.find(item => item.gpu === gpu);
+      if (defaults && !preferences.some(item => item.gpu === defaults.gpu)) {
+        preferences.push({ gpu: defaults.gpu, enabled });
+      }
+    }
+    return [...preferences, ...defaultGpuPreferences.filter(item => !preferences.some(saved => saved.gpu === item.gpu))];
+  } catch {
+    return defaultGpuPreferences;
+  }
+}
+
 type ColabSnapshot = {
   target: ComputeTarget;
   status?: ColabStatus;
   operation?: ColabOperation;
-  gpu: "auto" | ColabGpu;
+  gpuPreferences: readonly GpuPreference[];
   error: string;
   cancelling: boolean;
 };
-const initialColab: ColabSnapshot = { target: "local", gpu: "auto", error: "", cancelling: false };
+const initialColab: ColabSnapshot = {
+  target: "local", status: undefined, operation: undefined, gpuPreferences: defaultGpuPreferences, error: "", cancelling: false,
+};
 const colabListeners = new Set<Listener>();
 let colabSnapshot = initialColab;
 let colabScope = "";
@@ -248,6 +280,25 @@ let unsubscribeColabAccount: (() => void) | undefined;
 function publishColab(patch: Partial<ColabSnapshot>) {
   colabSnapshot = { ...colabSnapshot, ...patch };
   for (const listener of colabListeners) listener();
+}
+
+function visibleGpuPreferences(snapshot = colabSnapshot) {
+  return snapshot.gpuPreferences.filter(item => snapshot.status?.eligible_gpus.includes(item.gpu));
+}
+
+function selectedGpuOrder(preferences: readonly GpuPreference[]) {
+  return preferences.filter(item => item.enabled).map(item => item.gpu);
+}
+
+function saveGpuPreferences(gpuPreferences: GpuPreference[]) {
+  if (colabScope) {
+    try {
+      window.localStorage.setItem(gpuPreferencesKey(colabScope), JSON.stringify(gpuPreferences));
+    } catch {
+      // Retain the in-memory preferences when storage is unavailable.
+    }
+  }
+  publishColab({ gpuPreferences, error: "" });
 }
 
 function colabAccountEligible(state = useStore.getState()) {
@@ -269,11 +320,12 @@ function reconcileColabAccount(state = useStore.getState()) {
   colabEligibilityKey = eligibilityKey;
   colabVersion++;
   colabRead = undefined;
-  const { status, target } = colabSnapshot;
-  colabSnapshot = sameAccount && status?.managed
-    ? { ...initialColab, target, status: { ...status, enabled: false } }
-    : initialColab;
-  for (const listener of colabListeners) listener();
+  const { status, target, gpuPreferences } = colabSnapshot;
+  publishColab({
+    ...initialColab,
+    gpuPreferences: sameAccount ? gpuPreferences : loadGpuPreferences(scope),
+    ...(sameAccount && status?.managed ? { target, status: { ...status, enabled: false } } : {}),
+  });
   return true;
 }
 
@@ -294,13 +346,12 @@ async function refreshColab() {
     if (version !== colabVersion || !status || typeof status.enabled !== "boolean") return;
     const previous = colabSnapshot;
     const target = !colabCanStart(status) && !status.managed ? "local" : previous.target;
-    const gpu = previous.gpu !== "auto" && !status.eligible_gpus.includes(previous.gpu) ? "auto" : previous.gpu;
-    if (target === previous.target && gpu === previous.gpu && JSON.stringify(status) === JSON.stringify(previous.status)) return;
+    if (target === previous.target && JSON.stringify(status) === JSON.stringify(previous.status)) return;
 
     const previousGpus = previous.status?.eligible_gpus;
     const sameGpus = previousGpus?.length === status.eligible_gpus.length
       && previousGpus.every((eligible, index) => eligible === status.eligible_gpus[index]);
-    publishColab({ status: sameGpus ? { ...status, eligible_gpus: previousGpus } : status, target, gpu });
+    publishColab({ status: sameGpus ? { ...status, eligible_gpus: previousGpus } : status, target });
   }).catch(() => {
     // Old Local-only hosts may not have the command.
   }).finally(() => {
@@ -349,13 +400,26 @@ export const colabEnvironment = {
     if (target === "colab" && !colabCanStart() && !colabSnapshot.status?.managed) return;
     publishColab({ target, error: "" });
   },
-  selectGpu(gpu: "auto" | ColabGpu) {
-    if (gpu !== "auto" && !colabSnapshot.status?.eligible_gpus.includes(gpu)) return;
-    publishColab({ gpu, error: "" });
+  toggleGpu(gpu: ColabGpu) {
+    reconcileColabAccount();
+    if (!colabSnapshot.status?.eligible_gpus.includes(gpu)) return;
+    saveGpuPreferences(colabSnapshot.gpuPreferences.map(item => item.gpu === gpu ? { ...item, enabled: !item.enabled } : item));
+  },
+  moveGpu(gpu: ColabGpu, direction: "up" | "down") {
+    reconcileColabAccount();
+    const visible = visibleGpuPreferences();
+    const index = visible.findIndex(item => item.gpu === gpu);
+    if (index < 0) return;
+    const neighbor = visible[index + (direction === "up" ? -1 : 1)];
+    if (!neighbor) return;
+    saveGpuPreferences(colabSnapshot.gpuPreferences.map(item => {
+      if (item.gpu === gpu) return neighbor;
+      return item.gpu === neighbor.gpu ? visible[index] : item;
+    }));
   },
   async run(action: ColabOperation, mode: ComfyEnvironmentMode, idleMinutes?: ColabIdleMinutes) {
     reconcileColabAccount();
-    const { status, operation, gpu, cancelling } = colabSnapshot;
+    const { status, operation, cancelling } = colabSnapshot;
     if (!status || !colabScope) return;
     const cleanup = action === "release" && status.managed;
     if (!colabCanStart(status) && !cleanup) return;
@@ -364,20 +428,26 @@ export const colabEnvironment = {
       if (cancelling || !["authorization", "start"].includes(operation ?? "")
           && !status.authorization_pending && !["provisioning", "bootstrapping"].includes(status.phase)) return;
     } else if (operation || cancelling) return;
-    if (action === "start" && (status.managed || !status.tier || status.tier === "free" || !status.eligible_gpus.length)) return;
+    const selectedGpus = action === "start" ? selectedGpuOrder(visibleGpuPreferences()) : [];
+    if (action === "start" && (status.managed || !status.tier || !selectedGpus.length)) return;
     const version = colabVersion;
     publishColab(action === "cancel" ? { cancelling: true, error: "" } : { operation: action, error: "" });
     try {
       switch (action) {
         case "authorization": await colabStartAuthorization(); break;
-        case "start": await colabCreateRuntime(gpu === "auto" ? { mode: "auto" } : { mode: "pinned", gpu }, mode); break;
+        case "start":
+          await colabCreateRuntime({ mode: "priority", gpus: selectedGpus }, mode, () => {
+            reconcileColabAccount();
+            return version === colabVersion;
+          });
+          break;
         case "cancel": await colabCancel(); break;
         case "release": await colabReleaseRuntime(); break;
         case "unlink": await colabUnlink(); break;
         case "idle": if (idleMinutes !== undefined) await colabSetIdleMinutes(idleMinutes); break;
       }
     } catch (error) {
-      if (version === colabVersion) publishColab({ error: colabErrorMessage(error, gpu === "auto" ? undefined : gpu) });
+      if (version === colabVersion) publishColab({ error: colabErrorMessage(error, selectedGpus.join("、")) });
     } finally {
       if (version === colabVersion) {
         // Read back after the action even if an older poll has not returned yet.
@@ -390,10 +460,11 @@ export const colabEnvironment = {
   },
 };
 
-const readColab = () => colabSnapshot;
+const readColab = () => accountScope(useStore.getState()) === colabScope ? colabSnapshot : initialColab;
 export function useColabEnvironment() {
   const snapshot = useSyncExternalStore(subscribeColab, readColab);
   const allowed = colabCanStart(snapshot.status);
   const visible = allowed || Boolean(snapshot.status?.managed);
-  return { ...snapshot, allowed, visible, target: visible ? snapshot.target : "local" as const };
+  const gpuPreferences = visibleGpuPreferences(snapshot);
+  return { ...snapshot, gpuPreferences, selectedGpus: selectedGpuOrder(gpuPreferences), allowed, visible, target: visible ? snapshot.target : "local" as const };
 }

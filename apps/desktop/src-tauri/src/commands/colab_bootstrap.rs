@@ -239,6 +239,13 @@ fn safe_part(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
+pub(crate) fn min_vram_mib(gpu: Gpu) -> u64 {
+    match gpu {
+        Gpu::T4 => 14_848,
+        Gpu::G4 | Gpu::A100 | Gpu::L4 => MIN_VRAM_MIB,
+    }
+}
+
 fn validate_gpu(gpu: Gpu, report: &str) -> Result<u64, BootstrapError> {
     let invalid = BootstrapError::Guest(Code::UnexpectedGuestGpu);
     let line = report.trim_end_matches(['\r', '\n']);
@@ -248,6 +255,7 @@ fn validate_gpu(gpu: Gpu, report: &str) -> Result<u64, BootstrapError> {
     let valid = match gpu {
         Gpu::G4 => name == "RTX PRO 6000 BLACKWELL SERVER EDITION",
         Gpu::L4 => name == "L4",
+        Gpu::T4 => matches!(name, "TESLA T4" | "T4"),
         Gpu::A100 => matches!(
             name,
             "A100"
@@ -270,7 +278,7 @@ fn validate_gpu(gpu: Gpu, report: &str) -> Result<u64, BootstrapError> {
         return Err(invalid);
     }
     let vram = memory.parse::<u64>().map_err(|_| invalid)?;
-    if vram < MIN_VRAM_MIB {
+    if vram < min_vram_mib(gpu) {
         return Err(BootstrapError::Guest(Code::InsufficientGuestVram));
     }
     Ok(vram)

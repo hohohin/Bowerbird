@@ -103,7 +103,12 @@ pub enum Gpu {
     A100,
     #[serde(rename = "L4")]
     L4,
+    #[serde(rename = "T4")]
+    T4,
 }
+
+pub(crate) const GPU_ORDER: [Gpu; 4] = [Gpu::G4, Gpu::A100, Gpu::L4, Gpu::T4];
+pub(crate) const HIGH_VRAM_ORDER: [Gpu; 3] = [Gpu::G4, Gpu::A100, Gpu::L4];
 
 impl Gpu {
     pub(crate) fn name(self) -> &'static str {
@@ -111,6 +116,7 @@ impl Gpu {
             Self::G4 => "G4",
             Self::A100 => "A100",
             Self::L4 => "L4",
+            Self::T4 => "T4",
         }
     }
 }
@@ -148,20 +154,78 @@ impl Spec {
     }
 }
 
-pub(crate) fn candidates(tier: Tier, specs: &[Spec], pinned: Option<Gpu>) -> Vec<(Gpu, Spec)> {
-    [Gpu::G4, Gpu::A100, Gpu::L4]
+pub(crate) fn tier_allows_gpu(tier: Tier, gpu: Gpu) -> bool {
+    match tier {
+        Tier::Free => gpu == Gpu::T4,
+        Tier::Pro => matches!(gpu, Gpu::A100 | Gpu::L4 | Gpu::T4),
+        Tier::ProPlus => true,
+    }
+}
+
+fn eligible_spec(tier: Tier, specs: &[Spec], gpu: Gpu) -> Option<Spec> {
+    if !tier_allows_gpu(tier, gpu) {
+        return None;
+    }
+    let prefer_high_memory = gpu == Gpu::T4;
+    [prefer_high_memory, !prefer_high_memory]
         .into_iter()
-        .filter(|gpu| {
-            tier != Tier::Free
-                && (*gpu != Gpu::G4 || tier == Tier::ProPlus)
-                && pinned.is_none_or(|selected| selected == *gpu)
-        })
-        .filter_map(|gpu| {
-            [Spec::for_gpu(gpu, false), Spec::for_gpu(gpu, true)]
-                .into_iter()
-                .find(|spec| specs.contains(spec))
-                .map(|spec| (gpu, spec))
-        })
+        .map(|high_memory| Spec::for_gpu(gpu, high_memory))
+        .find(|spec| specs.contains(spec))
+}
+
+pub(crate) fn eligible_gpus(tier: Tier, specs: &[Spec]) -> Vec<Gpu> {
+    GPU_ORDER
+        .into_iter()
+        .filter(|&gpu| eligible_spec(tier, specs, gpu).is_some())
+        .collect()
+}
+
+pub(crate) fn no_candidate_error(tier: Tier, specs: &[Spec]) -> ColabError {
+    if tier == Tier::Free && eligible_gpus(tier, specs).is_empty() {
+        ColabError::FreeTier
+    } else {
+        ColabError::NoEligibleGpu
+    }
+}
+
+pub(crate) fn validate_priority(priority: &[Gpu]) -> Result<()> {
+    if priority.is_empty()
+        || priority.len() > GPU_ORDER.len()
+        || priority
+            .iter()
+            .enumerate()
+            .any(|(index, gpu)| priority[..index].contains(gpu))
+    {
+        return Err(ColabError::Configuration);
+    }
+    Ok(())
+}
+
+pub(crate) fn candidates_for_priority(
+    tier: Tier,
+    specs: &[Spec],
+    priority: &[Gpu],
+) -> Result<Vec<(Gpu, Spec)>> {
+    validate_priority(priority)?;
+    let candidates = candidates_in_order(tier, specs, priority);
+    if candidates.is_empty() {
+        return Err(no_candidate_error(tier, specs));
+    }
+    Ok(candidates)
+}
+
+pub(crate) fn candidates(tier: Tier, specs: &[Spec], pinned: Option<Gpu>) -> Vec<(Gpu, Spec)> {
+    let order = match &pinned {
+        Some(gpu) => std::slice::from_ref(gpu),
+        None => &HIGH_VRAM_ORDER,
+    };
+    candidates_in_order(tier, specs, order)
+}
+
+fn candidates_in_order(tier: Tier, specs: &[Spec], order: &[Gpu]) -> Vec<(Gpu, Spec)> {
+    order
+        .iter()
+        .filter_map(|&gpu| eligible_spec(tier, specs, gpu).map(|spec| (gpu, spec)))
         .collect()
 }
 
@@ -555,14 +619,11 @@ mod tests {
     }
 
     #[test]
-    fn colab_auto_candidates_never_include_noneligible_or_unknown_vram_class() {
+    fn colab_auto_candidates_only_use_eligible_high_vram_gpus() {
         let specs = [
             Spec::for_gpu(Gpu::G4, true),
             Spec::for_gpu(Gpu::L4, false),
-            serde_json::from_value(
-                json!({"variant":"VARIANT_GPU", "accelerator":"T4", "shape":"SHAPE_STANDARD"}),
-            )
-            .unwrap(),
+            Spec::for_gpu(Gpu::T4, false),
         ];
         assert_eq!(
             candidates(Tier::ProPlus, &specs, None)
@@ -574,5 +635,33 @@ mod tests {
         assert_eq!(candidates(Tier::Pro, &specs, None)[0].0, Gpu::L4);
         assert!(candidates(Tier::Free, &specs, None).is_empty());
         assert!(candidates(Tier::ProPlus, &specs, Some(Gpu::A100)).is_empty());
+    }
+
+    #[test]
+    fn colab_priority_filters_specs_and_tiers_with_per_gpu_memory_order() {
+        let g4 = Spec::for_gpu(Gpu::G4, false);
+        let a100 = Spec::for_gpu(Gpu::A100, false);
+        let l4 = Spec::for_gpu(Gpu::L4, true);
+        let t4 = Spec::for_gpu(Gpu::T4, false);
+        let t4_high = Spec::for_gpu(Gpu::T4, true);
+        let specs = [g4, Spec::for_gpu(Gpu::A100, true), a100.clone(), l4.clone(), t4.clone(), t4_high.clone()];
+        assert_eq!(eligible_gpus(Tier::ProPlus, &specs), GPU_ORDER);
+        assert_eq!(eligible_gpus(Tier::Pro, &specs), [Gpu::A100, Gpu::L4, Gpu::T4]);
+        assert_eq!(eligible_gpus(Tier::Free, &specs), [Gpu::T4]);
+        assert_eq!(
+            candidates_for_priority(Tier::Pro, &specs, &[Gpu::L4, Gpu::G4, Gpu::T4, Gpu::A100]).unwrap(),
+            [(Gpu::L4, l4), (Gpu::T4, t4_high.clone()), (Gpu::A100, a100)]
+        );
+        for spec in [t4, t4_high] {
+            assert_eq!(
+                candidates_for_priority(Tier::Free, std::slice::from_ref(&spec), &[Gpu::T4]).unwrap(),
+                [(Gpu::T4, spec)]
+            );
+        }
+        assert_eq!(candidates_for_priority(Tier::Free, &specs, &[Gpu::L4]), Err(ColabError::NoEligibleGpu));
+        assert_eq!(candidates_for_priority(Tier::Pro, &specs[..2], &[Gpu::L4]), Err(ColabError::NoEligibleGpu));
+        for priority in [&[][..], &[Gpu::G4, Gpu::G4][..]] {
+            assert_eq!(candidates_for_priority(Tier::Free, &[], priority), Err(ColabError::Configuration));
+        }
     }
 }

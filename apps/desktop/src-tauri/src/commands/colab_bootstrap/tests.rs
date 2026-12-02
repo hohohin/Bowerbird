@@ -68,6 +68,21 @@ fn colab_hardware_gate_requires_one_exact_supported_gpu_and_22_gib() {
 }
 
 #[test]
+fn colab_t4_hardware_gate_accepts_both_names_at_its_own_vram_minimum() {
+    assert_eq!(validate_gpu(Gpu::T4, "Tesla T4, 15360"), Ok(15_360));
+    assert_eq!(validate_gpu(Gpu::T4, "NVIDIA Tesla T4, 15360"), Ok(15_360));
+    assert_eq!(validate_gpu(Gpu::T4, "T4, 14848"), Ok(14_848));
+    assert_eq!(
+        validate_gpu(Gpu::T4, "T4, 14847"),
+        Err(BootstrapError::Guest(Code::InsufficientGuestVram))
+    );
+    assert_eq!(
+        validate_gpu(Gpu::T4, "NVIDIA L4, 22528"),
+        Err(BootstrapError::Guest(Code::UnexpectedGuestGpu))
+    );
+}
+
+#[test]
 fn colab_progress_is_bound_to_the_attempt_nonce_and_enum_values() {
     let scope = GuestScope::new(Attempt::new());
     let plan = plan(Mode::Frames);

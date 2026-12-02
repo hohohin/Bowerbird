@@ -2,7 +2,7 @@
 import { CanvasTextarea } from "./CanvasTextarea";
 import { colabErrorMessage, userErrorMessage } from "../lib/userError";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowLeftRight, AudioLines, Check, CircleAlert, Ellipsis, Film, Gauge, Images, Timer, UserRound, X } from "lucide-react";
+import { ArrowLeftRight, AudioLines, Check, ChevronDown, ChevronUp, CircleAlert, Ellipsis, Film, Gauge, Images, Timer, UserRound, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -11,7 +11,7 @@ import { comfyAudioHint, comfyAudioLabel, comfyEnvironmentReady, comfyVideoMode,
 import { isAudioAsset } from "../lib/audioMedia";
 import { api } from "../lib/api";
 import { colabEnvironment, useColabEnvironment, useComfyEnvironment } from "../lib/comfyEnvironmentState";
-import type { ColabGpu, ColabIdleMinutes, ComfyEnvironmentMode } from "../lib/comfyVideo";
+import type { ColabIdleMinutes, ComfyEnvironmentMode } from "../lib/comfyVideo";
 import { getDragAssets } from "../lib/dragPayload";
 import { notifyError } from "../lib/notify";
 import type { Asset } from "../lib/types";
@@ -84,15 +84,10 @@ const COLAB_STAGES = {
 };
 
 function ColabPanel({ cloud, mode, dialog }: { cloud: ReturnType<typeof useColabEnvironment>; mode: ComfyEnvironmentMode; dialog: HTMLDialogElement }) {
-  const { status, allowed, gpu, operation, cancelling, error } = cloud;
+  const { status, allowed, gpuPreferences, selectedGpus, operation, cancelling, error } = cloud;
   const fieldId = useId();
   const [now, setNow] = useState(Date.now);
-  const eligibleGpus = status?.eligible_gpus;
   const tier = status?.tier;
-  const gpuOptions = useMemo(() => <>
-    <option value="auto">自动选卡（推荐）</option>
-    {eligibleGpus?.filter(item => item !== "G4" || tier === "pro_plus").map(item => <option value={item} key={item}>{item}</option>)}
-  </>, [eligibleGpus, tier]);
   const idleOptions = useMemo(() => [15, 30, 60].map(minutes => <option value={minutes} key={minutes}>{minutes} 分钟</option>), []);
   const starting = operation === "start" || status?.phase === "provisioning" || status?.phase === "bootstrapping";
   const releasing = operation === "release" || status?.phase === "stopping" || (operation === "unlink" && status?.managed);
@@ -108,25 +103,29 @@ function ColabPanel({ cloud, mode, dialog }: { cloud: ReturnType<typeof useColab
   const seconds = Number.isFinite(started) ? Math.max(0, Math.floor((now - started) / 1000)) : null;
   const elapsed = seconds === null ? null : String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
   const authenticating = operation === "authorization" || status.authorization_pending;
-  const pinned = status.requested_mode?.mode === "pinned" ? status.requested_mode.gpu : gpu === "auto" ? undefined : gpu;
+  const requested = status.requested_mode;
+  const requestedLabel = requested?.mode === "priority" ? requested.gpus.join("、") : requested?.mode === "pinned" ? requested.gpu : undefined;
   const changed = status.error === "account_changed";
-  const paid = allowed && (tier === "pro" || tier === "pro_plus");
+  const hasEligibleGpu = status.eligible_gpus.length > 0;
+  const freeWithoutGpu = tier === "free" && !hasEligibleGpu;
   const cleanup = status.managed && !starting && !changed;
-  const canLaunch = paid && !status.managed && !!status.eligible_gpus.length && !starting && !operation;
+  const showConfiguration = allowed && !!tier && !changed && (hasEligibleGpu || starting || hot);
+  const showStart = showConfiguration && hasEligibleGpu && !status.managed && !starting && !releasing && !authenticating;
+  const canLaunch = showStart && !operation && !cancelling;
   const login = allowed && !status.managed && !starting && !authenticating &&
     (status.phase === "unauthenticated" || ["authentication_required", "credentials", "oauth_denied", "cancelled", "transport", "timeout"].includes(String(status.error)) && !tier);
   const progress = status.bootstrap_progress;
   const notice = releasing ? "正在释放显卡…" : authenticating ? "正在等待 Google 授权…" :
     status.phase === "bootstrapping" ? "正在准备 Colab 环境…" : starting ? "正在申请显卡…" :
-    error || (status.error ? colabErrorMessage(status.error, pinned) :
+    error || (status.error ? colabErrorMessage(status.error, requestedLabel) :
       status.phase === "ready" ? "环境已就绪" :
-      tier === "free" ? colabErrorMessage("free_tier") :
+      freeWithoutGpu ? colabErrorMessage("free_tier") :
       login ? "请先登录 Google 账号。" :
       !tier && status.phase === "idle" ? "正在检查 Colab 订阅和显卡资格…" :
-      paid && !status.eligible_gpus.length ? colabErrorMessage("no_eligible_gpu") : "环境未就绪");
+      allowed && tier && !hasEligibleGpu ? colabErrorMessage("no_eligible_gpu") : "环境未就绪");
   return <section aria-label="Google Colab 环境" className="comfy-colab-panel">
     {tier && <div className="comfy-colab-account"><UserRound size={14} aria-hidden="true" /><strong>{COLAB_TIERS[tier]}</strong></div>}
-    <p role="status" aria-live="polite" className={tier === "free" || status.error || error ? "comfy-colab-warning" : undefined}>{notice}</p>
+    <p role="status" aria-live="polite" className={freeWithoutGpu || status.error || error ? "comfy-colab-warning" : undefined}>{notice}</p>
     {hot && <div className="comfy-colab-runtime">
       <div className="comfy-colab-runtime-line">
         <strong>Colab · {status.resolved_gpu}</strong>
@@ -135,13 +134,29 @@ function ColabPanel({ cloud, mode, dialog }: { cloud: ReturnType<typeof useColab
       {status.fallback_from && status.fallback_from !== status.resolved_gpu &&
         <p className="comfy-colab-warning">{status.fallback_from} 暂无库存，已自动切换至 {status.resolved_gpu}。</p>}
     </div>}
-    {paid && !changed && (canLaunch || starting || hot) && <div className="comfy-colab-form">
-      <label htmlFor={fieldId + "-gpu"}>GPU 规格</label>
-      <TacticalSelect id={fieldId + "-gpu"} portalContainer={dialog} aria-label="GPU 规格" value={gpu} disabled={!canLaunch}
-        onValueChange={value => colabEnvironment.selectGpu(value as "auto" | ColabGpu)}>
-        {gpuOptions}
-      </TacticalSelect>
-      {gpu === "auto" && canLaunch && <small>优先高配，无卡自动降级至 L4</small>}
+    {showConfiguration && <div className="comfy-colab-form">
+      {gpuPreferences.length > 0 && <div className="comfy-colab-gpus" role="group" aria-label="GPU 优先级">
+        <span className="comfy-colab-gpu-heading">GPU 优先级</span>
+        <ol className="comfy-colab-gpu-list" role="list">
+          {gpuPreferences.map((item, index) => <li key={item.gpu} className="comfy-colab-gpu-row">
+            <label>
+              <input type="checkbox" aria-label={`启用 ${item.gpu}`} checked={item.enabled} disabled={!canLaunch}
+                onChange={() => colabEnvironment.toggleGpu(item.gpu)} />
+              <span className="comfy-colab-gpu-rank" aria-hidden="true">{item.enabled ? selectedGpus.indexOf(item.gpu) + 1 : "--"}</span>
+              <strong>{item.gpu}</strong>
+              {item.gpu === "T4" && <small>16 GB · 低显存兜底</small>}
+            </label>
+            <button type="button" aria-label={`上移 ${item.gpu}`} disabled={!canLaunch || index === 0}
+              onClick={() => colabEnvironment.moveGpu(item.gpu, "up")}><ChevronUp size={16} aria-hidden="true" /></button>
+            <button type="button" aria-label={`下移 ${item.gpu}`} disabled={!canLaunch || index === gpuPreferences.length - 1}
+              onClick={() => colabEnvironment.moveGpu(item.gpu, "down")}><ChevronDown size={16} aria-hidden="true" /></button>
+          </li>)}
+        </ol>
+        <p aria-live="polite" className={selectedGpus.length ? "comfy-colab-gpu-summary" : "comfy-colab-warning"}>
+          {selectedGpus.length > 1 ? `按顺序尝试：${selectedGpus.join(" → ")}` : selectedGpus.length === 1
+            ? `仅尝试：${selectedGpus[0]}（无卡不降级）` : "请至少勾选一张显卡"}
+        </p>
+      </div>}
       <label htmlFor={fieldId + "-idle"}>空闲自动释放</label>
       <TacticalSelect id={fieldId + "-idle"} portalContainer={dialog} aria-label="空闲自动释放" value={status.idle_minutes} disabled={!!operation || starting || releasing}
         onValueChange={value => void colabEnvironment.run("idle", mode, Number(value) as ColabIdleMinutes)}>
@@ -153,9 +168,9 @@ function ColabPanel({ cloud, mode, dialog }: { cloud: ReturnType<typeof useColab
         <small>{COLAB_STAGES[progress.phase]}</small></div> : <div className="comfy-colab-stage" aria-hidden="true" />)}
     <div className="comfy-environment-actions comfy-colab-actions">
       {login && <button className="primary" type="button" onClick={() => void colabEnvironment.run("authorization", mode)}>登录 Google</button>}
-      {tier === "free" && allowed && <button className="primary" type="button"
+      {tier === "free" && allowed && <button className={freeWithoutGpu ? "primary" : undefined} type="button"
         onClick={() => void openExternal("https://colab.research.google.com/signup").catch(error => notifyError(error, "无法打开 Colab 升级页面。"))}>升级 Colab</button>}
-      {canLaunch && <button className="primary" type="button" onClick={() => void colabEnvironment.run("start", mode)}>启动</button>}
+      {showStart && <button className="primary" type="button" disabled={!canLaunch || !selectedGpus.length} onClick={() => void colabEnvironment.run("start", mode)}>启动</button>}
       {allowed && (starting || authenticating) && <button type="button" disabled={cancelling}
         onClick={() => void colabEnvironment.run("cancel", mode)}>{authenticating ? "取消授权" : "取消启动"}</button>}
       {cleanup && <button className="release" type="button" disabled={releasing || !!operation}
