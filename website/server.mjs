@@ -403,7 +403,8 @@ async function handleAuthenticatedGenerate(request, response, accessToken) {
 async function serveStatic(request, response, root) {
   const url = new URL(request.url, "http://localhost");
   const decoded = decodeURIComponent(url.pathname);
-  const page = ["/", "/admin/", "/pricing/"].includes(decoded) ? decoded + "index.html" : decoded;
+  const path = ["/privacy", "/terms"].includes(decoded) ? decoded + "/" : decoded;
+  const page = ["/", "/admin/", "/pricing/", "/privacy/", "/terms/"].includes(path) ? path + "index.html" : path;
   const relativePath = page.replace(/^\/+/, "");
   const filePath = resolve(root, relativePath);
   const normalizedRoot = resolve(root).toLowerCase();

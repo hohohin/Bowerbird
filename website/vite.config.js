@@ -29,7 +29,7 @@ export default defineConfig({
   ],
   build: {
     rollupOptions: {
-      input: ["index.html", "index-v2.html", "pricing/index.html"],
+      input: ["index.html", "index-v2.html", "pricing/index.html", "privacy/index.html", "terms/index.html"],
       output: {
         manualChunks(id) {
           // Pricing retains its approved base + upgrade CSS. The public

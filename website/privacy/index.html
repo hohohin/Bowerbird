@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#100e0e" />
+    <meta name="description" content="了解 Bowerbird 如何处理本地素材、账号与云端任务数据，以及可选 Google Colab 接入如何使用 Google API 用户数据。" />
+    <title>隐私政策 · Bowerbird 园丁鸟</title>
+    <link rel="canonical" href="https://bowerbird.cn/privacy" />
+    <link rel="icon" type="image/png" href="../assets/logo.png" />
+    <link rel="stylesheet" href="../styles.css" />
+    <link rel="stylesheet" href="../homepage-nav.css" />
+    <link rel="stylesheet" href="../legal.css" />
+  </head>
+  <body class="legal-page">
+    <a class="legal-skip" href="#main">跳到正文</a>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="/" aria-label="Bowerbird 首页">
+          <span class="brand-mark"><img src="../assets/logo.png" alt="" width="34" height="34" /></span><span>Bowerbird</span>
+        </a>
+        <nav class="site-nav" aria-label="主导航">
+          <a href="/privacy" aria-current="page">隐私政策</a>
+          <a href="/terms">服务条款</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="legal-document" id="main" tabindex="-1">
+      <header class="legal-intro">
+        <h1>隐私政策</h1>
+        <p class="legal-date">更新及生效日期 <time datetime="2026-12-02">2026-12-02</time></p>
+        <p>猫九条科技有限公司运营 Bowerbird（园丁鸟）。本政策说明我们如何处理数据，以及你如何管理和删除数据。</p>
+      </header>
+
+      <nav class="legal-contents" aria-labelledby="contents-title">
+        <h2 id="contents-title">目录</h2>
+        <ul>
+          <li><a href="#local-data">本地素材与项目</a></li>
+          <li><a href="#account-cloud">账号与 Bowerbird Cloud</a></li>
+          <li><a href="#google-colab">Google Colab 与 Google API 用户数据</a></li>
+          <li><a href="#diagnostics">诊断与日志</a></li>
+          <li><a href="#your-data">数据管理与联系方式</a></li>
+          <li><a href="#english-summary" lang="en">English Summary</a></li>
+        </ul>
+      </nav>
+
+      <section class="legal-section" aria-labelledby="local-data">
+        <h2 id="local-data">本地素材与项目</h2>
+        <p>Bowerbird 采用本地优先架构。素材库原件、SQLite 索引、项目和画板保存在你设备上的本机目录。应用不会自动上传整个素材库。你主动使用 Bowerbird Cloud 或选择可选的外部算力时，应用才会按所选服务传输完成本次任务所需的数据。</p>
+      </section>
+
+      <section class="legal-section" aria-labelledby="account-cloud">
+        <h2 id="account-cloud">账号与 Bowerbird Cloud</h2>
+        <p>你使用邮箱或微信登录时，我们处理相应的登录身份和 Bowerbird 账号标识，用于验证身份及管理账号。我们处理 Pro 订阅权益、购买记录及 Bcoin 账务，用于发放权益、扣费、结算和核对订单。</p>
+        <p>你主动提交 Cloud 任务时，我们按所选功能处理必要输入，例如提示词、指定的参考素材和任务参数，用于执行任务、交付结果及按适用规则结算。</p>
+      </section>
+
+      <section class="legal-section" aria-labelledby="google-colab">
+        <h2 id="google-colab">Google Colab 与 Google API 用户数据</h2>
+        <p>Google Colab 是桌面端可选的外部算力集成，按批次向获准账号开放。它独立于 Bowerbird Cloud 和 Bcoin 体系。你自行承担 Colab 订阅费用，并使用自己 Google 账号下的计算额度。</p>
+
+        <h3>授权范围与用途</h3>
+        <p>Bowerbird 仅申请 <code>https://www.googleapis.com/auth/colaboratory</code> 这一项 OAuth 授权范围。我们用它查询 Colab 订阅档位及可用 GPU 规格，并按你的操作创建、管理、轮询和释放归属本次任务的运行时，以及取回任务产物。我们不读取 Gmail、Google Drive、Google 个人资料或邮箱地址，也不用 Google 作为 Bowerbird 账号登录方式。</p>
+
+        <h3>令牌存储与账号隔离</h3>
+        <p>在 Bowerbird 中，授权码、PKCE verifier、OAuth state、Access Token 和 Proxy Token 仅驻留于本机原生进程内存。仅用于续期的 Refresh Token 持久化于系统凭据库（Windows 凭据管理器或 macOS Keychain）的独立服务 <code>com.bowerbird.desktop.colab</code> 下，并按 Bowerbird <code>user_id</code> 隔离。我们不会把这些授权数据写入设置文件、SQLite、前端存储、遥测或诊断日志。</p>
+        <p>为在重启后识别并释放原实例，应用会在本机保存运行时归属记录，内容包括 Bowerbird 账号标识、运行时和请求标识及规格。应用确认运行时已释放后清除该记录。</p>
+
+        <h3>任务素材与产物</h3>
+        <p>仅当你明确选择 Colab 算力并提交任务时，Bowerbird 才将本次任务的提示词、你选定的参考素材及参数发送到你授权的 Google Colab 运行时。任务完成后，应用取回产物并保存到本机素材库。Google 基础设施上的运行和数据留存受 Google 条款与隐私政策约束。<a href="https://research.google.com/colaboratory/tos_v5.html">Google Colab 附加服务条款</a> · <a href="https://policies.google.com/privacy?hl=zh-CN">Google 隐私权政策</a></p>
+
+        <h3>Google API Limited Use</h3>
+        <p>Bowerbird 对通过 Google API 获取的信息的使用与传输遵守 <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>，包括 Limited Use 要求。我们不出售这些用户数据，不将其用于广告投放或训练通用 AI / ML 模型。仅在执行你主动请求的 Colab 算力生命周期操作所必需且经你授权，或法律要求时，才会向第三方传输相关信息。</p>
+
+        <h3>释放运行时与解除 Google 绑定</h3>
+        <p>在桌面端「环境设置」中，可选择「释放显卡」手动释放运行时，或选择「解除 Google 绑定」。解绑时，应用在凭据有效且能连接 Google 时先释放归属该账号的实例，再尝试撤销授权。撤销成功后，应用清除本机凭据库中该账号的条目。</p>
+        <p>如果设备离线、授权已撤销或应用无法确认释放，请在 Google 账号权限页 <a href="https://myaccount.google.com/permissions">https://myaccount.google.com/permissions</a> 核对并撤销授权，在 <a href="https://colab.research.google.com/">Colab 控制台</a> 核对仍在运行的实例并按需停止。</p>
+      </section>
+
+      <section class="legal-section" aria-labelledby="diagnostics">
+        <h2 id="diagnostics">诊断与日志</h2>
+        <p>Colab 接入的诊断日志仅保留运行阶段、状态和脱敏错误码，用于定位故障。诊断日志不收集提示词正文、素材内容、令牌或带鉴权的 URL。</p>
+      </section>
+
+      <section class="legal-section" aria-labelledby="your-data">
+        <h2 id="your-data">数据管理与联系方式</h2>
+        <p>你可以在桌面端移除素材，也可以退出应用后，在操作系统中删除本机素材库目录以清除该目录中的数据。原位连接的素材原件保存在你选定的外部目录，需在对应目录单独处理。</p>
+        <p>如需访问、更正或删除 Bowerbird 账号数据，或有隐私相关问题，请联系 <a href="mailto:support@bowerbird.cn">support@bowerbird.cn</a>。我们会在核实账号归属后处理请求，并按适用法律保留必须留存的记录。</p>
+        <p>政策更新会在本页公布。若变更涉及 Google 用户数据的新用途，我们会先告知你并征得同意。</p>
+      </section>
+
+      <section class="legal-section" lang="en" aria-labelledby="english-summary">
+        <h2 id="english-summary">English Summary (Google OAuth &amp; API User Data Disclosure)</h2>
+        <p>Bowerbird, operated by 猫九条科技有限公司, offers an optional desktop Google Colab integration in a phased rollout. It uses your own Colab subscription and compute quota, independently of Bowerbird Cloud and Bcoin.</p>
+        <ul>
+          <li><strong>Access and purpose.</strong> The only scope is <code>https://www.googleapis.com/auth/colaboratory</code>. Bowerbird uses it to check your Colab plan and available GPUs and, at your direction, create, manage, poll and release task runtimes and retrieve results. Bowerbird does not access Gmail, Google Drive, your Google profile or email address, or use Google for Bowerbird sign-in.</li>
+          <li><strong>Storage and transfer.</strong> Authorization codes, PKCE verifier and OAuth state, access tokens and proxy tokens stay in native process memory. Only the refresh token is persisted in Windows Credential Manager or macOS Keychain under <code>com.bowerbird.desktop.colab</code>, isolated by Bowerbird user ID. A local ownership record tracks the runtime until its release is confirmed. On an explicit Colab submission, the prompt, selected references and parameters go to your authorized Colab runtime. Results return to your local library. Google’s terms and privacy policy govern processing and retention on its infrastructure.</li>
+          <li><strong>Limited Use.</strong> Bowerbird follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements, when using and transferring information obtained through Google APIs. We do not sell it, use it for ads or train general-purpose AI or ML models with it. We share it only as needed to perform the Colab operations you request and authorize, or as required by law.</li>
+          <li><strong>Control and deletion.</strong> Use Environment Settings in the desktop app to release the runtime or unlink Google. The app releases the associated runtime when it can, attempts to revoke access and removes the stored credential after successful revocation. If that cannot be confirmed, use <a href="https://myaccount.google.com/permissions">Google Account permissions</a> and check active runtimes in Colab. You can delete your local library and email <a href="mailto:support@bowerbird.cn">support@bowerbird.cn</a> to request access to, correction of or deletion of your Bowerbird account data.</li>
+        </ul>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="footer-main">
+        <a class="brand" href="/" aria-label="Bowerbird 首页">
+          <span class="brand-mark"><img src="../assets/logo.png" alt="" width="34" height="34" /></span><span>Bowerbird</span>
+        </a>
+        <nav class="legal-footer-nav" aria-label="页脚导航">
+          <a href="/pricing/">订阅与充值</a>
+          <a href="/privacy" aria-current="page">隐私政策</a>
+          <a href="/terms">服务条款</a>
+        </nav>
+      </div>
+      <div class="footer-bottom">
+        <span>© 猫九条科技有限公司</span>
+        <span>ICP备案/许可证号：<a class="footer-record-link" href="https://beian.miit.gov.cn/">粤ICP备2026118842号-1</a></span>
+      </div>
+    </footer>
+  </body>
+</html>
