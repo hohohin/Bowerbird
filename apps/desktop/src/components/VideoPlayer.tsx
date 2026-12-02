@@ -4,7 +4,6 @@ import { VideoExportMenu } from "./VideoExportMenu";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { createVideoAudioExport } from "../lib/videoAudio";
 import { useStore } from "../store";
-import { startScrub, moveScrub } from "../lib/videoFineScrub";
 import { userErrorMessage } from "../lib/userError";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
@@ -17,6 +16,9 @@ import type { SaveVideoTrim } from "../lib/videoTrim";
 import { captureVideoFrame, invalidateVideoStrip, loadVideoStrip, seekVideoLastFrame, videoTime, type VideoFrame } from "../lib/videoFrame";
 import "./VideoPlayer.css";
 
+const SEEK_EPSILON = 0.001;
+const SEEK_FALLBACK_MS = 180;
+
 export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAddFrame, onAddFrameToCanvas, onReferenceFrame, onSaveTrim, embedded = false, fitContainer = false, showTrim = !embedded, frameTarget = "canvas" }: { path: string; sourceKey?: string; onMediaElement?: (element: HTMLVideoElement | null) => void; seekRequest?: { time: number; revision: number }; onAddFrame?: (frame: VideoFrame) => Promise<void>; onAddFrameToCanvas?: (frame: VideoFrame) => Promise<void>; onReferenceFrame?: (frame: VideoFrame) => Promise<void>; onSaveTrim?: SaveVideoTrim; embedded?: boolean; fitContainer?: boolean; showTrim?: boolean; frameTarget?: "canvas" | "reference" | "library" }) {
   const playerRef = useRef<HTMLElement>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -24,30 +26,19 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
     videoRef.current = element;
     onMediaElement?.(element);
   }, [onMediaElement]);
-  const controlsRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video || !seekRequest || !Number.isFinite(seekRequest.time)) return;
-    const seek = () => { if (Number.isFinite(video.duration) && video.duration > 0) {
-      video.pause(); video.currentTime = Math.max(0, Math.min(seekRequest.time, video.duration - 0.001));
-    } };
-    if (video.readyState >= 1) seek();
-    else video.addEventListener("loadedmetadata", seek, { once: true });
-    return () => video.removeEventListener("loadedmetadata", seek);
-  }, [path, seekRequest]);
-
-  const [dimensions, setDimensions] = useState({ width: 720, height: 405 });
-  const [controlsHeight, setControlsHeight] = useState(230);
-  const [controlsWidth, setControlsWidth] = useState(1000);
-  const drag = useRef<{ id: number; time: number; moved: boolean; gesture: ReturnType<typeof startScrub> } | null>(null);
+  const drag = useRef<{ id: number; time: number; target: HTMLDivElement } | null>(null);
+  const pendingSeekRef = useRef<number | null>(null);
+  const scrubbingRef = useRef(false);
+  const seekFallbackTimerRef = useRef<number | null>(null);
   const savingRef = useRef(false);
   const [duration, setDuration] = useState(0);
   const [time, setTime] = useState(0);
+  const [hoverTime, setHoverTime] = useState<number | null>(null);
+  const [buffered, setBuffered] = useState<{ start: number; end: number }[]>([]);
   const [paused, setPaused] = useState(true);
-  const [ready, setReady] = useState(false);
+  const [readySource, setReadySource] = useState<string | null>(null);
   const [seeking, setSeeking] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [fine, setFine] = useState(false);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(1);
   const [speed, setSpeed] = useState(1);
@@ -79,50 +70,124 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
   const fileSrc = convertFileSrc(path);
   const mediaRevision = [sourceKey, revision || ""].filter(Boolean).join(":");
   const src = fileSrc + (mediaRevision ? `${fileSrc.includes("?") ? "&" : "?"}media=${encodeURIComponent(mediaRevision)}` : "");
+  const ready = readySource === src;
   const trimChanged = duration > 0 && (inPoint > 0 || outPoint < duration) && outPoint > inPoint;
-  const length = Math.max(720, Math.min(4800, duration * 48)) * (fine ? 4 : 1);
-  const pixelsPerSecond = duration > 0 ? length / duration : 1;
-  // Quarter-window steps keep nearby timeupdates on the same cached strip.
-  // Keep two visible widths in a fine window, including contained/fullscreen players.
-  const stripSpan = fine && !trimming && !dragging ? Math.min(duration, Math.max(12, Math.ceil(controlsWidth * 2 / pixelsPerSecond))) : duration;
-  const stripStep = stripSpan / 4;
-  const stripStart = fine && stripStep ? Math.max(0, Math.min(duration - stripSpan, Math.floor(time / stripStep) * stripStep - stripStep)) : 0;
-  const stripEnd = stripStart + stripSpan;
-  const stripKey = `${src}|${duration}|${stripStart}:${stripEnd}`;
+  const stripKey = `${src}|${duration}`;
   const thumbnails = strip.key === stripKey ? strip.images : [];
+  const progress = duration > 0 ? time / duration : 0;
 
-  useEffect(() => {
-    const cancel = () => { drag.current=null; setDragging(false); setFine(false); };
-    const hidden = () => { if (document.hidden) cancel(); };
-    window.addEventListener("blur",cancel); document.addEventListener("visibilitychange",hidden);
-    return () => { window.removeEventListener("blur",cancel); document.removeEventListener("visibilitychange",hidden); };
+  const clearSeekFallback = useCallback(() => {
+    if (seekFallbackTimerRef.current !== null) window.clearTimeout(seekFallbackTimerRef.current);
+    seekFallbackTimerRef.current = null;
   }, []);
+  const clearScrub = useCallback(() => {
+    clearSeekFallback();
+    pendingSeekRef.current = null;
+    scrubbingRef.current = false;
+    drag.current = null;
+  }, [clearSeekFallback]);
+
+  const settleSeek = useCallback(function settleSeek(video: HTMLVideoElement) {
+    clearSeekFallback();
+    if (videoRef.current !== video) return;
+    if (video.seeking) setSeeking(true);
+    else {
+      const next = pendingSeekRef.current;
+      pendingSeekRef.current = null;
+      if (next === null || Math.abs(video.currentTime - next) <= SEEK_EPSILON) {
+        setSeeking(false);
+        if (!scrubbingRef.current) setTime(video.currentTime);
+        return;
+      }
+      setSeeking(true);
+      if (scrubbingRef.current && typeof video.fastSeek === "function") video.fastSeek(next);
+      else video.currentTime = next;
+    }
+    // Poll if a WebView drops seeked. Leave the decoder alone while it is busy.
+    seekFallbackTimerRef.current = window.setTimeout(() => settleSeek(video), SEEK_FALLBACK_MS);
+  }, [clearSeekFallback]);
+
+  const queueSeek = useCallback((video: HTMLVideoElement, next: number) => {
+    if (!video.paused) video.pause();
+    setTime(next);
+    pendingSeekRef.current = next;
+    if (!video.seeking || seekFallbackTimerRef.current === null) settleSeek(video);
+  }, [settleSeek]);
+
+  const seek = useCallback((value: number) => {
+    const video = videoRef.current;
+    if (!video || !ready || !duration || !Number.isFinite(value) || savingRef.current) return;
+    queueSeek(video, Math.max(0, Math.min(duration, value)));
+  }, [duration, ready, queueSeek]);
+
+  function beginScrub() {
+    scrubbingRef.current = true;
+    setDragging(true);
+    videoRef.current?.pause();
+  }
+
+  function scrubSeek(value: number) {
+    if (scrubbingRef.current) seek(value);
+  }
+
+  const finishScrub = useCallback((value: number) => {
+    if (!scrubbingRef.current) return;
+    scrubbingRef.current = false;
+    setDragging(false);
+    seek(value);
+  }, [seek]);
 
   useEffect(() => {
-    if (!duration || !ready || dragging) return;
-    let current = true;
-    let dispose: (() => void) | undefined;
-    const load = () => {
-      dispose = loadVideoStrip(src, duration, (index, url) => {
-        if (!current) return;
-        setStrip(previous => {
-          const images = previous.key === stripKey ? [...previous.images] : [];
-          images[index] = url;
-          return { key: stripKey, images };
-        });
-      }, { start: stripStart, end: stripEnd });
+    const cancel = () => {
+      const current = drag.current;
+      if (current) {
+        drag.current = null;
+        finishScrub(current.time);
+        if (current.target.hasPointerCapture(current.id)) current.target.releasePointerCapture(current.id);
+      }
+      setHoverTime(null);
     };
-    const timer = fine ? window.setTimeout(load, 160) : undefined;
-    if (!fine) load();
-    return () => { current = false; clearTimeout(timer); dispose?.(); };
-  }, [src, duration, ready, dragging, fine, stripStart, stripEnd, stripKey]);
+    const hidden = () => { if (document.hidden) cancel(); };
+    window.addEventListener("blur", cancel);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      window.removeEventListener("blur", cancel);
+      document.removeEventListener("visibilitychange", hidden);
+    };
+  }, [finishScrub]);
+
   useEffect(() => {
+    if (!trimming || duration <= 0 || !ready || dragging) return;
+    return loadVideoStrip(src, duration, (index, url) => {
+      setStrip(previous => {
+        const images = previous.key === stripKey ? [...previous.images] : [];
+        images[index] = url;
+        return { key: stripKey, images };
+      });
+    });
+  }, [src, duration, ready, dragging, trimming, stripKey]);
+  useLayoutEffect(() => {
     const video = videoRef.current;
+    setReadySource(null); setSeeking(false); setDragging(false); setPaused(true);
+    setBuffering(false); setPlaybackFailure(null); setTime(0); setDuration(0); setHoverTime(null); setBuffered([]);
+    retryTime.current = 0;
     // StrictMode and Fast Refresh replay cleanup/setup on the same DOM node.
     // Restore the source that cleanup removed so the opened preview loads its first frame.
     if (video && video.getAttribute("src") !== src) video.src = src;
-    return () => { video?.pause(); video?.removeAttribute("src"); video?.load(); };
-  }, [src]);
+    return () => { clearScrub(); video?.pause(); video?.removeAttribute("src"); video?.load(); };
+  }, [src, clearScrub]);
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !seekRequest || !Number.isFinite(seekRequest.time)) return;
+    const seekRequestedTime = () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) {
+        queueSeek(video, Math.max(0, Math.min(seekRequest.time, video.duration - SEEK_EPSILON)));
+      }
+    };
+    if (video.readyState >= 1) seekRequestedTime();
+    else video.addEventListener("loadedmetadata", seekRequestedTime, { once: true });
+    return () => video.removeEventListener("loadedmetadata", seekRequestedTime);
+  }, [src, seekRequest, queueSeek]);
   useEffect(() => {
     const video = videoRef.current;
     if (video) { video.volume = volume; video.playbackRate = speed; }
@@ -148,8 +213,10 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
   function retryPlayback() {
     const video = videoRef.current;
     if (!video || savingRef.current) return;
-    retryTime.current = video.currentTime;
-    video.pause(); setReady(false); setSeeking(false); setBuffering(false); setPlaybackFailure(null); setError("");
+    retryTime.current = pendingSeekRef.current ?? video.currentTime;
+    clearScrub();
+    video.pause(); setReadySource(null); setSeeking(false); setDragging(false); setHoverTime(null); setBuffered([]);
+    setBuffering(false); setPlaybackFailure(null); setError("");
     setReload(value => value + 1); video.load();
   }
   async function toggleFullscreen() {
@@ -159,24 +226,43 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
   }
 
-  const seek = useCallback((value: number) => {
-    const video = videoRef.current;
-    if (!video || !duration || savingRef.current) return;
-    video.pause();
-    const next = Math.max(0, Math.min(duration, value));
-    setTime(next);
-    if (Math.abs(video.currentTime - next) > 0.00001) { setSeeking(true); video.currentTime = next; }
-  }, [duration]);
   const togglePlay = useCallback(async () => {
     const video = videoRef.current;
-    if (!video || savingRef.current) return;
+    if (!video || savingRef.current || scrubbingRef.current) return;
     setError("");
     if (!video.paused) video.pause();
     else {
-      if (trimming && (video.currentTime < inPoint || video.currentTime >= outPoint)) video.currentTime = inPoint;
+      const position = pendingSeekRef.current ?? video.currentTime;
+      if (trimming && (position < inPoint || position >= outPoint)) queueSeek(video, inPoint);
       try { await video.play(); } catch (cause) { failPlayback("视频暂时无法播放，请重新加载后再试。", cause); }
     }
-  }, [trimming, inPoint, outPoint, failPlayback]);
+  }, [trimming, inPoint, outPoint, failPlayback, queueSeek]);
+  const stopAtOutPoint = useCallback((video: HTMLVideoElement) => {
+    if (!trimming || video.currentTime < outPoint) return false;
+    queueSeek(video, outPoint);
+    return true;
+  }, [trimming, outPoint, queueSeek]);
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || paused || dragging || !ready) return;
+    let frame: number;
+    const tick = () => {
+      if (video.paused || scrubbingRef.current) return;
+      if (!video.seeking && seekFallbackTimerRef.current === null) {
+        if (stopAtOutPoint(video)) return;
+        setTime(video.currentTime);
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [src, paused, dragging, ready, stopAtOutPoint]);
+
+  const seekWithKey = useCallback((event: { key: string; shiftKey: boolean }) => {
+    if (scrubbingRef.current) return;
+    const position = pendingSeekRef.current ?? videoRef.current?.currentTime ?? 0;
+    seek(event.key === "Home" ? 0 : event.key === "End" ? duration : position + (event.key === "ArrowLeft" ? -1 : 1) * (event.shiftKey ? 0.01 : 0.1));
+  }, [duration, seek]);
   useEffect(() => {
     function onPlaybackKey(event: KeyboardEvent) {
       if (confirmingOverwrite || savingTarget === "overwrite") return;
@@ -197,7 +283,7 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
       event.stopPropagation();
       if (event.type !== "keydown") return;
       if (space) { if (!event.repeat) void togglePlay(); }
-      else seek(event.key === "Home" ? 0 : event.key === "End" ? duration : (videoRef.current?.currentTime ?? 0) + (event.key === "ArrowLeft" ? -1 : 1) * (fine ? 0.01 : 0.1));
+      else seekWithKey(event);
     }
     window.addEventListener("keydown", onPlaybackKey, true);
     window.addEventListener("keyup", onPlaybackKey, true);
@@ -205,7 +291,7 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
       window.removeEventListener("keydown", onPlaybackKey, true);
       window.removeEventListener("keyup", onPlaybackKey, true);
     };
-  }, [togglePlay, embedded, fine, duration, seek, confirmingOverwrite, savingTarget]);
+  }, [togglePlay, embedded, seekWithKey, confirmingOverwrite, savingTarget]);
 
   useLayoutEffect(() => {
     // Lightbox captures Escape and stops Tab before the shared modal's bubble listener.
@@ -232,27 +318,26 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
     window.addEventListener("keydown", onPreviewKey, true);
     return () => window.removeEventListener("keydown", onPreviewKey, true);
   }, [overwriteDialogHostId]);
-  useEffect(() => {
-    const controls = controlsRef.current;
-    if (!controls) return;
-    const observer = new ResizeObserver(() => {
-      const bounds = controls.getBoundingClientRect();
-      setControlsHeight(bounds.height); setControlsWidth(bounds.width);
-    });
-    observer.observe(controls);
-    return () => observer.disconnect();
-  }, []);
+  function timeAtPointer(event: PointerEvent<HTMLDivElement>) {
+    const { left, width } = event.currentTarget.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (event.clientX - left) / width)) * duration;
+  }
+
   function endDrag(event: PointerEvent<HTMLDivElement>, cancelled = false) {
     const current = drag.current;
     if (!current || current.id !== event.pointerId) return;
     drag.current = null;
-    setDragging(false);
-    setFine(false);
-    if (!cancelled && !current.moved) {
-      const bounds = event.currentTarget.getBoundingClientRect();
-      seek(current.time + (event.clientX - bounds.left - bounds.width / 2) / pixelsPerSecond);
-    }
+    const target = cancelled ? current.time : timeAtPointer(event);
+    finishScrub(target);
+    const bounds = event.currentTarget.getBoundingClientRect();
+    setHoverTime(!cancelled && event.pointerType === "mouse" && event.clientX >= bounds.left && event.clientX <= bounds.right
+      && event.clientY >= bounds.top && event.clientY <= bounds.bottom ? target : null);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  }
+
+  function updateBuffered(video: HTMLVideoElement) {
+    const ranges = video.buffered;
+    setBuffered(Array.from({ length: ranges.length }, (_, index) => ({ start: ranges.start(index), end: ranges.end(index) })));
   }
   async function addFrame(last = false, toCanvas = false) {
     const video = videoRef.current;
@@ -304,13 +389,14 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
   }
   async function saveTrim(overwrite: boolean) {
     const video = videoRef.current;
-    if (!video || savingRef.current || !trimChanged) return;
+    if (!video || savingRef.current || scrubbingRef.current || !trimChanged) return;
     savingRef.current = true;
     setSavingTarget(overwrite ? "overwrite" : "copy"); setError(""); setSavedMessage("");
     video.pause();
     if (overwrite) {
       // Release both decoders before replacing a file held by the native WebView.
-      setReady(false);
+      clearScrub(); setSeeking(false);
+      setReadySource(null);
       video.removeAttribute("src"); video.load();
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     }
@@ -328,8 +414,6 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
   }
 
   return <><section ref={playerRef} className={`video-player${trimming ? " is-trimming" : ""}${fitContainer ? " is-contained" : embedded ? " is-embedded" : ""}`} aria-label="视频播放器" onClick={event => event.stopPropagation()}
-    style={{ "--video-width": `${dimensions.width}px`, "--video-ratio": dimensions.width / dimensions.height,
-      "--video-controls-height": `${controlsHeight}px` } as CSSProperties}
     onPointerDown={event => event.stopPropagation()} tabIndex={0}>
     <div className="video-player-screen">
       <video ref={attachVideo} crossOrigin="anonymous" src={src} preload="auto" playsInline muted={muted}
@@ -341,21 +425,32 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
           setInPoint(restored && restored.start < video.duration ? restored.start : 0);
           setOutPoint(Number.isFinite(video.duration) ? Math.min(restored?.end ?? video.duration, video.duration) : 0);
           trimRestoreRef.current = null;
-          if (video.videoWidth && video.videoHeight) setDimensions({ width: video.videoWidth, height: video.videoHeight });
           video.volume = volume; video.playbackRate = speed;
-          if (retryTime.current) { video.currentTime = Math.min(retryTime.current, video.duration); retryTime.current = 0; }
+          if (retryTime.current && video.duration > 0) {
+            queueSeek(video, Math.min(retryTime.current, video.duration));
+            retryTime.current = 0;
+          }
         }}
-        onLoadedData={() => { setReady(true); setPlaybackFailure(null); setBuffering(false); }} onPlay={() => setPaused(false)} onPause={() => setPaused(true)}
+        onLoadedData={event => { setReadySource(src); setPlaybackFailure(null); setBuffering(false); updateBuffered(event.currentTarget); }}
+        onProgress={event => updateBuffered(event.currentTarget)} onPlay={() => setPaused(false)} onPause={() => setPaused(true)}
         onWaiting={() => setBuffering(true)} onStalled={() => setBuffering(true)} onCanPlay={() => setBuffering(false)} onPlaying={() => setBuffering(false)}
-        onEnded={() => setPaused(true)} onSeeking={() => setSeeking(true)}
-        onSeeked={event => { setSeeking(false); if (!drag.current) setTime(event.currentTarget.currentTime); }}
+        onEnded={event => {
+          setPaused(true);
+          const video = event.currentTarget;
+          if (scrubbingRef.current || pendingSeekRef.current !== null) return;
+          if (trimming && video.currentTime > outPoint) queueSeek(video, outPoint);
+          else setTime(video.currentTime);
+        }} onSeeking={event => {
+          if (event.currentTarget.seeking && seekFallbackTimerRef.current === null) settleSeek(event.currentTarget);
+        }} onSeeked={event => settleSeek(event.currentTarget)}
         onTimeUpdate={event => {
           const video = event.currentTarget;
-          if (trimming && !video.paused && video.currentTime >= outPoint) { video.pause(); video.currentTime = outPoint; }
-          if (!drag.current) setTime(video.currentTime);
+          if (video.seeking || scrubbingRef.current || seekFallbackTimerRef.current !== null) return;
+          if (video.paused) setTime(video.currentTime);
+          else stopAtOutPoint(video);
         }}
         onError={event => {
-          setReady(false);
+          clearScrub(); setReadySource(null); setDragging(false); setSeeking(false); setHoverTime(null);
           const code = event.currentTarget.error?.code;
           failPlayback(code === 3 ? "视频解码失败，请检查文件是否完整，或尝试兼容的编码格式。"
             : code === 4 ? "当前视频格式无法播放，或原文件不可访问，请检查原文件。"
@@ -363,7 +458,7 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
         }} />
       {(!ready || buffering) && !playbackFailure && <div className="video-player-start" role="status">{ready ? "正在缓冲…" : "正在加载视频…"}</div>}
     </div>
-    <div ref={controlsRef} className="video-player-controls">
+    <div className="video-player-controls">
       <div className="video-player-toolbar">
         <button aria-label={paused ? "播放" : "暂停"} title={paused ? "播放（空格）" : "暂停（空格）"} aria-keyshortcuts="Space" disabled={saving} onClick={() => void togglePlay()}>{paused ? <Play size={18} /> : <Pause size={18} />}</button>
         <output className="video-player-time" aria-label="当前播放时间">{videoTime(time)} <span>/ {videoTime(duration)}</span></output>
@@ -376,47 +471,51 @@ export function VideoPlayer({ path, sourceKey, seekRequest, onMediaElement, onAd
         <button aria-label={fullscreen ? "退出全屏" : "全屏"} onClick={() => void toggleFullscreen()}>{fullscreen ? <Minimize size={17} /> : <Maximize size={17} />}</button>
 
       </div>
-      {trimming && <VideoTrimTimeline duration={duration} start={inPoint} end={outPoint} time={time} images={thumbnails} disabled={saving || !ready} change={changeTrim} seek={seek} />}
-      <div className={`video-player-timeline ${dragging ? "is-dragging" : ""} ${fine ? "is-fine" : ""}`} role="slider" tabIndex={0}
-        title="拖动定位 · 长按后轻拖细调 · Shift + 方向键微调"
+      {trimming ? <VideoTrimTimeline key={`${src}|${reload}`} duration={duration} start={inPoint} end={outPoint} time={time}
+        images={thumbnails} disabled={saving || !ready} change={changeTrim} seek={scrubSeek} onScrubStart={beginScrub} onScrubEnd={finishScrub} /> :
+      <div className={`video-player-progress${dragging ? " is-dragging" : ""}`} role="slider" tabIndex={0}
         aria-label="视频时间轴" aria-valuemin={0} aria-valuemax={duration} aria-valuenow={time} aria-valuetext={videoTime(time)}
         aria-disabled={!ready || saving} onPointerDown={event => {
-          if (event.button !== 0 || !ready || saving) return;
-          event.preventDefault(); event.currentTarget.focus(); videoRef.current?.pause();
-          drag.current = { id: event.pointerId, time, moved: false, gesture: startScrub(event.clientX, performance.now()) };
-          setDragging(true); event.currentTarget.setPointerCapture(event.pointerId);
+          if (event.button !== 0 || drag.current || !ready || saving) return;
+          event.preventDefault(); event.currentTarget.focus();
+          const target = timeAtPointer(event);
+          drag.current = { id: event.pointerId, time: target, target: event.currentTarget };
+          event.currentTarget.setPointerCapture(event.pointerId);
+          beginScrub(); setHoverTime(target); scrubSeek(target);
         }} onPointerMove={event => {
+          if (!ready || saving) return;
           const current = drag.current;
-          if (!current || current.id !== event.pointerId) return;
-          const delta = moveScrub(current.gesture, event.clientX, performance.now());
-          if (Math.abs(event.clientX - current.gesture.origin) >= 3) current.moved = true;
-          setFine(current.gesture.fine);
-          if (current.moved) {
-            const basePixels = Math.max(720, Math.min(4800, duration * 48)) / duration;
-            current.time = Math.max(0, Math.min(duration, current.time - delta / basePixels));
-            seek(current.time);
-          }
+          if (current && current.id !== event.pointerId) return;
+          const target = timeAtPointer(event);
+          if (current || event.pointerType === "mouse" || event.pointerType === "pen") setHoverTime(target);
+          if (current) { current.time = target; scrubSeek(target); }
+        }} onPointerLeave={() => {
+          if (!drag.current) setHoverTime(null);
         }} onPointerUp={event => endDrag(event)} onPointerCancel={event => endDrag(event, true)}
         onLostPointerCapture={event => endDrag(event, true)} onKeyDown={event => {
           if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
           event.preventDefault(); event.stopPropagation();
-          seek(event.key === "Home" ? 0 : event.key === "End" ? duration : time + (event.key === "ArrowLeft" ? -1 : 1) * (event.shiftKey ? 0.01 : 0.1));
+          seekWithKey(event);
         }}>
-        <div className="video-player-film" style={{ width: stripSpan * pixelsPerSecond, transform: `translateX(${(stripStart - time) * pixelsPerSecond}px)` }} aria-hidden="true">
-          {Array.from({ length: 12 }, (_, index) => <div key={index}>{thumbnails[index] && <img src={thumbnails[index]} alt="" draggable={false} />}</div>)}
+        <div className="video-player-progress-track" aria-hidden="true">
+          {duration > 0 && buffered.map(({ start, end }) => <span className="video-player-progress-buffered" key={start}
+            style={{ left: `${start / duration * 100}%`, width: `${(end - start) / duration * 100}%` }} />)}
+          <span className="video-player-progress-fill" style={{ transform: `scaleX(${progress})` }} />
         </div>
-        <div className="video-player-playhead" aria-hidden="true" />
-      </div>
+        <span className="video-player-progress-thumb" style={{ left: `${progress * 100}%` }} aria-hidden="true" />
+        {hoverTime !== null && ready && !saving && <span className="video-player-progress-tooltip" aria-hidden="true"
+          style={{ "--video-hover-position": `${hoverTime / duration * 100}%` } as CSSProperties}>{videoTime(hoverTime).padStart(9, "0")}</span>}
+      </div>}
       <div className="video-player-footer">
         <div className="video-player-tools">
           {showTrim && <button aria-label="裁剪视频" title="调整入点和出点" aria-pressed={trimming} disabled={!ready || saving || dragging}
-            onClick={() => { videoRef.current?.pause(); setTrimming(!trimming); setSavedMessage(""); }}><Scissors size={16} />{trimming ? "结束裁剪" : "裁剪"}</button>}
+            onClick={() => { videoRef.current?.pause(); setTrimming(!trimming); setHoverTime(null); setSavedMessage(""); }}><Scissors size={16} />{trimming ? "结束裁剪" : "裁剪"}</button>}
         </div>
         {trimming && <div className="video-trim-actions" aria-label="视频裁剪范围">
           <div className="video-player-frame-actions">
-            <button className="video-player-add" disabled={!trimChanged || saving} onClick={() => void saveTrim(false)}>{savingTarget === "copy" ? "正在保存…" : "另存为新视频"}</button>
-            <button title="覆盖会同步影响此视频的其他引用" disabled={!trimChanged || saving} onClick={() => setConfirmingOverwrite(true)}>{savingTarget === "overwrite" ? "正在覆盖…" : "覆盖原视频"}</button>
-            <button disabled={saving} onClick={() => { setInPoint(0); setOutPoint(duration); setSavedMessage(""); }}>重置</button>
+            <button className="video-player-add" disabled={!trimChanged || saving || dragging} onClick={() => void saveTrim(false)}>{savingTarget === "copy" ? "正在保存…" : "另存为新视频"}</button>
+            <button title="覆盖会同步影响此视频的其他引用" disabled={!trimChanged || saving || dragging} onClick={() => setConfirmingOverwrite(true)}>{savingTarget === "overwrite" ? "正在覆盖…" : "覆盖原视频"}</button>
+            <button disabled={saving || dragging} onClick={() => { setInPoint(0); setOutPoint(duration); setSavedMessage(""); }}>重置</button>
           </div>
         </div>}
         {!trimming && <>

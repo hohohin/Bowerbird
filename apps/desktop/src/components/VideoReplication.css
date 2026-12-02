@@ -56,7 +56,6 @@
 .vr-frame-reference button { color:var(--bb-blue); }
 .video-replication .video-player { margin:0 auto 12px; width:100%; max-width:100%; height:clamp(360px,65vh,680px); max-height:none; box-shadow:none; }
 .video-replication .video-player-controls { padding:10px; }
-.video-replication .video-player-timeline { height:42px; }
 .video-replication .video-player-toolbar { gap:4px; }
 .video-replication .video-player-hint { flex-wrap:wrap; }
 @media(max-width:1000px) {

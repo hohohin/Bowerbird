@@ -20,13 +20,18 @@ import '/src/styles.css';
 import '/src/components/TacticalMenus.css';
 const w = window as any;
 w.__TAURI_INTERNALS__ = { convertFileSrc: (path: string) => path, invoke: async () => null };
-w.decodes = 0; w.frames = []; w.canvasFrames = [];
+w.decodes = 0; w.offlineLoads = 0; w.frames = []; w.canvasFrames = [];
 const create = document.createElement.bind(document);
 document.createElement = ((tag: string, options?: ElementCreationOptions) => {
   const element = create(tag, options);
   if (tag === 'video') element.addEventListener('loadeddata', () => { if (!element.isConnected) w.decodes++; });
   return element;
 }) as typeof document.createElement;
+const load = HTMLMediaElement.prototype.load;
+HTMLMediaElement.prototype.load = function() {
+  if (this instanceof HTMLVideoElement && !this.isConnected && this.hasAttribute('src')) w.offlineLoads++;
+  load.call(this);
+};
 function Fixture() {
   const [open, setOpen] = useState(true), [revision, setRevision] = useState('initial'), [index, setIndex] = useState(0);
   const [embedded, setEmbedded] = useState(false);
@@ -49,9 +54,17 @@ const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const video = page.locator('.video-player video');
 const ready = () => page.waitForFunction(() => document.querySelector('.video-player video')?.readyState >= 2);
-const strip = () => page.waitForFunction(() => document.querySelectorAll('.video-player-film img').length === 12);
+const progress = page.getByRole('slider', { name: '视频时间轴', exact: true });
+const trim = page.getByRole('button', { name: '裁剪视频', exact: true });
+async function openStrip() {
+  await trim.click();
+  await page.waitForFunction(() => document.querySelectorAll('.trim-film-images img').length === 12);
+  assert.equal(await progress.count(), 0);
+}
 try {
   await page.goto(`http://127.0.0.1:1664/${directory}/index.html`); await ready();
+  assert.equal(await progress.getAttribute('aria-valuemax'), '2');
+  assert.equal(await page.locator('.trim-film-images').count(), 0);
   // Actual media properties change, not just labels.
   const volume = page.getByRole('slider', { name: '音量', exact: true });
   assert.equal(await volume.count(), 1, 'volume control must be available');
@@ -68,6 +81,7 @@ try {
   assert.equal(await video.evaluate(v => v.playbackRate), 1.5);
   await page.getByRole('button', { name: '全屏', exact: true }).click();
   await page.waitForFunction(() => !!document.fullscreenElement);
+  assert.ok(await progress.evaluate(el => document.fullscreenElement?.contains(el)));
   await page.getByRole('combobox', { name: '播放速度' }).click();
   assert.ok(await page.getByRole('listbox').evaluate(el => document.fullscreenElement?.contains(el)), 'speed menu belongs to fullscreen top layer');
   await page.getByRole('option', { name: '1.5×', exact: true }).click();
@@ -82,28 +96,34 @@ try {
   assert.equal(await page.locator('output[aria-label="素材索引"]').textContent(), '1');
   await page.getByRole('button', { name: /上一/ }).click(); await ready();
   // Portrait thumbnails preserve the source ratio; reopening uses a bounded revision-aware cache.
-  await strip();
-  assert.ok(await page.locator('.video-player-film img').first().evaluate(img => Math.abs(img.naturalWidth / img.naturalHeight - 180 / 320) < 0.01));
+  assert.equal(await page.evaluate(() => window.offlineLoads), 0, 'regular playback, navigation and fullscreen allocate no strip decoder');
+  await openStrip();
+  assert.ok(await page.locator('.trim-film-images img').first().evaluate(img => Math.abs(img.naturalWidth / img.naturalHeight - 180 / 320) < 0.01));
   const decoded = await page.evaluate(() => window.decodes);
-  await page.keyboard.press('Escape'); await page.getByRole('button', { name: '打开视频' }).click(); await ready(); await strip();
+  await page.keyboard.press('Escape'); await page.getByRole('button', { name: '打开视频' }).click(); await ready(); await openStrip();
   assert.equal(await page.evaluate(() => window.decodes), decoded, 'reopening unchanged media must reuse the filmstrip');
   await page.evaluate(async () => {
     const { invalidateVideoStrip } = await import('/src/lib/videoFrame.ts');
     invalidateVideoStrip('/.tmp/video-upgrade/player/portrait.mp4');
   });
-  await page.keyboard.press('Escape'); await page.getByRole('button', { name: '打开视频' }).click(); await ready(); await strip();
+  await page.keyboard.press('Escape'); await page.getByRole('button', { name: '打开视频' }).click(); await ready(); await openStrip();
   assert.ok(await page.evaluate(before => window.decodes > before, decoded), 'source replacement invalidation must retire all cached revisions');
-  await page.evaluate(() => window.setRevision('changed')); await ready(); await strip();
-  await page.waitForFunction(before => window.decodes > before, decoded);
+  await trim.click();
+  const beforeRevision = await page.evaluate(() => window.decodes);
+  await page.evaluate(() => window.setRevision('changed')); await ready(); await openStrip();
+  assert.equal(await page.evaluate(() => window.decodes), beforeRevision + 1, 'a new source revision has its own strip');
   const revisionDecoded = await page.evaluate(() => window.decodes);
   // LRU keeps recent revisions, but does not retain an unlimited video library in memory.
   for (let n = 0; n < 17; n++) {
-    await page.evaluate(n => window.setRevision('revision-' + n), n); await ready(); await strip();
+    await trim.click();
+    await page.evaluate(n => window.setRevision('revision-' + n), n); await ready(); await openStrip();
   }
   assert.ok(await page.evaluate(before => window.decodes >= before + 17, revisionDecoded));
   const afterFill = await page.evaluate(() => window.decodes);
-  await page.evaluate(() => window.setRevision('changed')); await ready(); await strip();
+  await trim.click();
+  await page.evaluate(() => window.setRevision('changed')); await ready(); await openStrip();
   assert.ok(await page.evaluate(before => window.decodes > before, afterFill), 'an evicted revision must decode again');
+  await trim.click();
   // Library frame capture remains full resolution and never calls a default importer.
   await page.getByRole('button', { name: '导出帧', exact: true }).click(); await page.getByRole('menuitem', { name: '保存该帧到素材库', exact: true }).click();
   await page.getByRole('status').filter({ hasText: '已保存到素材库' }).waitFor();
@@ -141,12 +161,26 @@ try {
   assert.equal(await page.getByRole('textbox', { name: '外部输入' }).inputValue(), ' ');
   assert.equal(await video.evaluate(v => v.paused), true);
   assert.equal(await page.getByRole('button', { name: '裁剪视频' }).count(), 1);
+  assert.equal(await volume.isVisible(), true, 'volume remains accessible in the narrow player');
   await page.getByRole('combobox', { name: '播放速度', exact: true }).focus(); await page.keyboard.press('ArrowLeft');
   assert.equal(await video.evaluate(v => v.currentTime), 0, 'volume slider arrows do not seek the media');
   assert.ok(await video.evaluate(v => {
     const screen = v.parentElement.getBoundingClientRect(), picture = v.getBoundingClientRect();
     return picture.top >= screen.top - 1 && picture.bottom <= screen.bottom + 1;
   }), 'embedded video must fit the screen without clipping its portrait pixels');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+    const bounds = await progress.boundingBox();
+    for (const x of [1, bounds.width - 1]) {
+      await progress.hover({ position: { x, y: bounds.height / 2 } });
+      const tooltip = page.locator('.video-player-progress-tooltip');
+      assert.match(await tooltip.textContent(), /^\d{2}:\d{2}\.\d{3}$/);
+      const label = await tooltip.boundingBox();
+      assert.ok(label.x >= bounds.x - 1 && label.x + label.width <= bounds.x + bounds.width + 1, 'the time bubble stays inside the narrow progress bar');
+    }
+    assert.ok(await page.locator('.video-player-progress-track').evaluate(el => parseFloat(getComputedStyle(el).transitionDuration) < 0.001));
+  }
   await page.screenshot({ path: `${directory}/embedded.png` });
   assert.deepEqual(errors, []);
   console.log('PASS player controls, keyboard ownership, full screen, strip ratio/cache/revision, library frame, recovery, embedded scope');

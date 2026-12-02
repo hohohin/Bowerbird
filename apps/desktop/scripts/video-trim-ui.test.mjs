@@ -49,6 +49,12 @@ try {
   await page.getByRole('slider', { name: '裁剪起点', exact: true }).focus(); await page.keyboard.press('ArrowRight');
   assert.equal(await dialog.count(), 1); assert.ok(Number(await start.inputValue()) > 1.1);
   await start.fill('1.1');
+  await dialog.getByRole('button', { name: '播放', exact: true }).click();
+  await dialog.getByRole('button', { name: '暂停', exact: true }).waitFor();
+  await page.waitForFunction(() => {
+    const video = document.querySelector('.video-player video');
+    return video.paused && !video.seeking && Math.abs(video.currentTime - 1.9) <= 0.001;
+  });
   await page.setViewportSize({ width: 480, height: 800 });
   await page.screenshot({ path: `${dir}/trim-narrow.png` });
   assert.ok(await page.locator('.video-player').evaluate(el => el.scrollWidth <= el.clientWidth));

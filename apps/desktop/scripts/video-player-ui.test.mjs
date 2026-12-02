@@ -22,7 +22,7 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true });
 const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
-const dialog = page.getByRole('dialog', { name: /媒体预览/ });
+const dialog = page.getByRole('dialog', { name: '视频与生成记录预览', exact: true });
 const slider = page.getByRole('slider', { name: '视频时间轴' });
 function frameAction(name) {
   const item = page.getByRole('menuitem', { name, exact: true });
@@ -32,15 +32,21 @@ function frameAction(name) {
 const add = frameAction('添加该帧到画板');
 const imports = () => page.evaluate(() => window.calls.filter(call => call.command === 'import_image_bytes' && call.args.source === 'video-frame'));
 async function seek(value) {
-  await slider.focus();
-  await page.keyboard.press('Home');
-  // Real mouse drag, fixed central playhead; 720px / 3 seconds.
+  await slider.click({ trial: true });
   const bounds = await slider.boundingBox();
-  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  const duration = Number(await slider.getAttribute('aria-valuemax'));
+  const y = bounds.y + bounds.height / 2;
+  await page.mouse.move(bounds.x + bounds.width * 0.03, y);
   await page.mouse.down();
-  await page.mouse.move(bounds.x + bounds.width / 2 - value * 240, bounds.y + bounds.height / 2, { steps: 12 });
+  await page.mouse.move(bounds.x + bounds.width * value / duration, y, { steps: 12 });
   await page.mouse.up();
-  await page.waitForFunction(() => { const v = document.querySelector('.video-player video'); return v?.paused && !v.seeking; });
+  await page.waitForFunction(value => {
+    const video = document.querySelector('.video-player video');
+    return video?.paused && !video.seeking && Math.abs(video.currentTime - value) < 0.01;
+  }, value, { timeout: 5000 }).catch(async cause => {
+    const position = await slider.getAttribute('aria-valuenow');
+    throw new Error(`Drag did not reach ${value}s. The slider shows ${position}s.`, { cause });
+  });
 }
 try {
   await page.goto('http://127.0.0.1:1647/scripts/fixtures/canvas-reference/preview.html?strict');
@@ -70,15 +76,20 @@ try {
   assert.ok(firstFrame.pixel[0] > 220 && firstFrame.pixel[1] < 30 && firstFrame.pixel[2] < 30,
     `first frame must be decoded without clicking play: ${firstFrame.pixel}`);
   assert.equal(await add.isDisabled(), false, 'paused first frame can be added to the canvas');
-  // Space works immediately, even while focus remains in the underlying editor.
-  await page.evaluate(() => {
-    const input = document.createElement('textarea'); input.id = 'background-editor'; document.body.append(input); input.focus();
-  });
+  // The canvas preview embeds the player and scopes Space to its focused controls.
+  await dialog.locator('.video-player').focus();
   await page.keyboard.press('Space');
   await page.waitForFunction(() => !document.querySelector('.video-player video').paused);
   await page.getByRole('button', { name: '暂停', exact: true }).waitFor();
-  assert.equal(await page.locator('#background-editor').inputValue(), '', 'modal shortcut must not type into the background');
-  await page.locator('#background-editor').evaluate(el => el.remove());
+  const playbackPositions = await slider.evaluate(async element => {
+    const positions = new Set();
+    for (let frame = 0; frame < 12; frame++) {
+      await new Promise(requestAnimationFrame);
+      positions.add(element.getAttribute('aria-valuenow'));
+    }
+    return positions.size;
+  });
+  assert.ok(playbackPositions >= 6, 'progress advances on animation frames between native timeupdate events');
   assert.equal(await add.isDisabled(), true, 'playing video cannot export an unstable frame');
   await slider.focus();
   await page.keyboard.press('Space');
@@ -93,13 +104,24 @@ try {
   assert.equal(await fineButton.getAttribute('aria-pressed'), 'false', 'space must not click the focused toolbar button');
   await page.keyboard.press('Space');
   await page.waitForFunction(() => document.querySelector('.video-player video').paused);
+  await slider.press('End');
+  await page.waitForFunction(() => {
+    const video = document.querySelector('.video-player video');
+    return !video.seeking && video.currentTime === video.duration;
+  });
+  await slider.press('Home');
+  await page.waitForFunction(() => {
+    const video = document.querySelector('.video-player video');
+    return !video.seeking && video.currentTime === 0;
+  });
   await seek(1.5);
   assert.ok(Math.abs(Number(await slider.getAttribute('aria-valuenow')) - 1.5) < 0.05);
   assert.equal(await dialog.count(), 1, 'slider arrow keys must not navigate to another asset');
   await slider.focus(); await page.keyboard.press('Shift+ArrowRight');
   await page.waitForFunction(() => !document.querySelector('.video-player video').seeking);
   assert.ok(Math.abs(Number(await slider.getAttribute('aria-valuenow')) - 1.51) < 0.05);
-  await page.waitForFunction(() => document.querySelectorAll('.video-player-film img').length === 12);
+  assert.equal(await page.locator('.trim-film-images, .video-player-film').count(), 0);
+  assert.ok(await page.locator('.video-player-progress-buffered').count() > 0, 'progress displays actual buffered intervals');
   await page.screenshot({ path: `${directory}/player.png` });
   // Failure after import must retry the same asset/node and report success only after persistence.
   await page.evaluate(() => { window.failNodeSave = true; });
@@ -237,13 +259,17 @@ try {
     if (name === 'wide') {
       const before = (await imports()).length;
       await page.getByRole('button', { name: '导出帧', exact: true }).click();
-      await page.evaluate(async () => {
+      await page.getByRole('menuitem', { name: '添加尾帧到画板', exact: true }).evaluate(item => {
         const video = document.querySelector('.video-player video');
-        const released = new Promise(resolve => video.addEventListener('emptied', resolve, { once: true }));
-        [...document.querySelectorAll('.video-player button')].find(button => button.textContent === '添加尾帧到画板').click();
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        await released;
+        const descriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+        // Keep the boundary seek in flight through the preview's closing animation.
+        Object.defineProperty(video, 'currentTime', { ...descriptor, set(value) { window.tailSeekTarget = value; } });
+        video.addEventListener('emptied', () => { window.tailSourceReleased = true; }, { once: true });
+        item.click();
       });
+      assert.ok(await page.evaluate(() => window.tailSeekTarget > 0));
+      await dialog.getByRole('button', { name: '关闭预览', exact: true }).click();
+      await page.waitForFunction(() => window.tailSourceReleased);
       assert.equal((await imports()).length, before, 'closing during tail seek must not save a stale frame');
     } else await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });

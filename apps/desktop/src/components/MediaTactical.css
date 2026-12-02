@@ -133,8 +133,8 @@ html[data-theme="dark"] .explorer-classification-dock {
 .media-lightbox > button:focus-visible { outline: 1px dashed #e4e6eb; outline-offset: 3px; }
 .media-lightbox .media-lightbox-count { border-radius: 0; background: #272d2fe6; font-family: ui-monospace, monospace; }
 .video-player { border-color: #ffffff14; border-radius: 0; background: #202528; color: #e4e6eb; box-shadow: 0 12px 40px #0006; }
-.video-player :is(button,.video-player-start,.video-player-timeline,.video-player-trim-selection) { border-radius: 0; }
-.video-player :is(button,.video-player-timeline,.video-player-trim-edge input):focus-visible { outline: 1px dashed #9c9fa9; outline-offset: 2px; }
+.video-player :is(button,.video-player-start,.video-player-trim-selection) { border-radius: 0; }
+.video-player :is(button,.video-player-trim-edge input):focus-visible { outline: 1px dashed #9c9fa9; outline-offset: 2px; }
 .video-player .video-player-fine[aria-pressed=true],
 .video-player .video-player-add { position: relative; background: #e4e6eb; color: #292c32; }
 .video-player .video-player-add:hover:not(:disabled),

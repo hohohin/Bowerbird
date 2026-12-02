@@ -100,7 +100,7 @@ export function invalidateVideoStrip(src: string) {
   }
 }
 
-/** One bounded decoder, only after the user loads the player. Dispose on close/switch. */
+/** Decode trim previews on demand. Dispose when leaving trim mode or switching sources. */
 export function loadVideoStrip(src: string, duration: number, onFrame: (index: number, url: string) => void,
   range = { start: 0, end: duration }) {
   const key = `${src}|${duration}|${range.start}:${range.end}`;

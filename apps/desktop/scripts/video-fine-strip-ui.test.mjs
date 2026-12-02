@@ -8,93 +8,204 @@ import { chromium } from '../../html-renderer/node_modules/playwright/index.mjs'
 const directory = '.tmp/video-fine-strip';
 await mkdir(directory, { recursive: true });
 execFileSync(process.env.BOWERBIRD_FFMPEG_BINARY || resolve('../../.tmp/video-integration/tools/local/ffmpeg.exe'),
-  ['-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=red:s=160x90:r=10:d=20',
-    '-f','lavfi','-i','color=lime:s=160x90:r=10:d=20','-f','lavfi','-i','color=blue:s=160x90:r=10:d=20',
-    '-filter_complex','[0:v][1:v][2:v]concat=n=3:v=1:a=0','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart',`${directory}/long.mp4`]);
-const server = await createServer({ configFile:false, root:process.cwd(), cacheDir:`${directory}/vite`,
-  esbuild:{jsx:'automatic'}, optimizeDeps:{entries:[],include:['react','react-dom/client','react/jsx-runtime']},
-  server:{host:'127.0.0.1',port:1765,strictPort:true,hmr:false,watch:null} });
+  ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=red:s=160x90:r=10:d=20',
+    '-f', 'lavfi', '-i', 'color=lime:s=160x90:r=10:d=20', '-f', 'lavfi', '-i', 'color=blue:s=160x90:r=10:d=20',
+    '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+    '-movflags', '+faststart', `${directory}/long.mp4`]);
+const server = await createServer({ configFile: false, root: process.cwd(), cacheDir: `${directory}/vite`,
+  esbuild: { jsx: 'automatic' }, optimizeDeps: { entries: [], include: ['react', 'react-dom/client', 'react/jsx-runtime'] },
+  server: { host: '127.0.0.1', port: 1765, strictPort: true, hmr: false, watch: null } });
 await server.listen();
-const browser = await chromium.launch({channel:'chrome',headless:true});
-const page = await browser.newPage({viewport:{width:1400,height:1000}});
-const errors=[]; page.on('pageerror',error=>errors.push(error.message));
+const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+const errors = [];
+page.on('pageerror', error => errors.push(error.message));
+const video = page.locator('.video-player-screen video');
+const progress = page.getByRole('slider', { name: '视频时间轴', exact: true });
+const track = page.locator('.trim-film-track');
+const trim = page.getByRole('button', { name: '裁剪视频', exact: true });
+const requestCount = count => page.waitForFunction(count => window.decode.requests.length === count, count);
+const release = dropEvent => page.evaluate(dropEvent => window.decode.release(dropEvent), !!dropEvent);
+const closeTo = (value, target) => assert.ok(Math.abs(value - target) < 0.001, `expected ${target}, got ${value}`);
+const pointsAt = async locator => {
+  const { x, y, width, height } = await locator.boundingBox();
+  return { x: time => x + width * time / 60, y: y + height / 2, width };
+};
+async function burst(locator, times) {
+  await locator.evaluate((element, times) => {
+    const { left, width, top, height } = element.getBoundingClientRect();
+    for (const time of times) element.dispatchEvent(new PointerEvent('pointermove', {
+      bubbles: true, pointerId: window.pointerId, pointerType: 'mouse', buttons: 1,
+      clientX: left + width * time / 60, clientY: top + height / 2,
+    }));
+  }, times);
+}
+const currentUI = () => page.locator('.video-player-time').textContent().then(text => {
+  const [minutes, seconds] = text.split(' / ')[0].split(':').map(Number);
+  return minutes * 60 + seconds;
+});
+const waitForUI = time => page.waitForFunction(time => {
+  const [minutes, seconds] = document.querySelector('.video-player-time').textContent.split(' / ')[0].split(':').map(Number);
+  return Math.abs(minutes * 60 + seconds - time) < 0.001;
+}, time);
+const color = (pixel, channel) => assert.ok(pixel.every((value, i) => i === channel ? value > 220 : value < 30), pixel);
+
+async function dragAcrossScenes(locator, { dropFirstEvent = false, afterDown } = {}) {
+  await page.evaluate(() => window.decode.reset());
+  const points = await pointsAt(locator);
+  await page.mouse.move(points.x(5.2), points.y);
+  await page.mouse.down();
+  assert.ok(await locator.evaluate(el => el.hasPointerCapture(window.pointerId)));
+  await afterDown?.();
+  await burst(locator, [8.2, 22.3, 31.4]);
+  assert.equal(await page.evaluate(() => window.decode.requests.length), 1, 'pointer moves leave the first seek in flight');
+  await waitForUI(31.4);
+
+  color(await release(dropFirstEvent), 0);
+  await requestCount(2);
+  const requests = () => page.evaluate(() => window.decode.requests);
+  assert.equal((await requests())[1].kind, 'fast');
+  closeTo((await requests())[1].time, 31.4);
+  await burst(locator, [39.1, 47.4, 51.3]);
+  await waitForUI(51.3);
+  color(await release(), 1);
+  await requestCount(3);
+  closeTo(await currentUI(), 51.3);
+  closeTo((await requests())[2].time, 51.3);
+
+  await page.mouse.move(points.x(53.73), points.y);
+  await page.mouse.up();
+  assert.equal((await requests()).length, 3, 'pointerup queues the exact target behind the busy decoder');
+  const target = await currentUI();
+  color(await release(), 2);
+  await requestCount(4);
+  assert.equal((await requests())[3].kind, 'exact');
+  closeTo((await requests())[3].time, target);
+  color(await release(), 2);
+  closeTo(await video.evaluate(v => v.currentTime), target);
+  assert.equal(await page.evaluate(() => window.decode.interruptions), 0);
+}
+
 try {
-  await page.route('**/fine-strip-test',route=>route.fulfill({contentType:'text/html',body:'<div id="root"></div>'}));
+  await page.route('**/fine-strip-test', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
   await page.goto('http://127.0.0.1:1765/fine-strip-test');
-  await page.evaluate(async()=>{
-    window.__TAURI_INTERNALS__={convertFileSrc:path=>path,invoke:async()=>null};
-    const original=document.createElement.bind(document); window.decoders=[];
-    document.createElement=function(name,...args){const element=original(name,...args);if(name==='video')window.decoders.push(element);return element;};
-    const descriptor=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'currentTime'); window.samples=[];
-    Object.defineProperty(HTMLMediaElement.prototype,'currentTime',{...descriptor,set(value){
-      if(!this.isConnected){window.samples.push(value);if(window.delaySampling){setTimeout(()=>{if(this.hasAttribute('src'))descriptor.set.call(this,value);},80);return;}}
-      descriptor.set.call(this,value);
-    }});
-    const [{default:React},{default:{createRoot}},{VideoPlayer}]=await Promise.all([
-      import('/.tmp/video-fine-strip/vite/deps/react.js'),import('/.tmp/video-fine-strip/vite/deps/react-dom_client.js'),import('/src/components/VideoPlayer.tsx')]);
-    const root=createRoot(document.getElementById('root'));
-    Object.assign(document.getElementById('root').style,{width:'900px',height:'800px'});
-    window.closePlayer=()=>root.unmount();
-    root.render(React.createElement(React.StrictMode,null,React.createElement(VideoPlayer,{path:'/.tmp/video-fine-strip/long.mp4',fitContainer:true})));
+  await page.evaluate(async () => {
+    window.__TAURI_INTERNALS__ = { convertFileSrc: path => path, invoke: async () => null };
+    const load = HTMLMediaElement.prototype.load;
+    window.decoders = [];
+    HTMLMediaElement.prototype.load = function () {
+      if (this instanceof HTMLVideoElement && !this.isConnected && this.hasAttribute('src')) window.decoders.push(this);
+      load.call(this);
+    };
+    const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { ...time, set(value) {
+      if (!this.isConnected && window.holdStrip) { window.heldSampler = this; return; }
+      time.set.call(this, value);
+    } });
+    window.addEventListener('pointerdown', event => { window.pointerId = event.pointerId; }, true);
+    const [{ default: React }, { default: { createRoot } }, { VideoPlayer }] = await Promise.all([
+      import('/.tmp/video-fine-strip/vite/deps/react.js'), import('/.tmp/video-fine-strip/vite/deps/react-dom_client.js'), import('/src/components/VideoPlayer.tsx')]);
+    const root = createRoot(document.getElementById('root'));
+    Object.assign(document.getElementById('root').style, { width: '900px', height: '800px' });
+    window.closePlayer = () => root.unmount();
+    root.render(React.createElement(React.StrictMode, null,
+      React.createElement(VideoPlayer, { path: '/.tmp/video-fine-strip/long.mp4', fitContainer: true })));
   });
-  const film=page.locator('.video-player-film');
-  const readyStrip=()=>page.waitForFunction(()=>document.querySelectorAll('.video-player-film img').length===12);
-  const pixels=()=>film.locator('img').evaluateAll(async images=>Promise.all(images.map(async image=>{
-    await image.decode();const canvas=document.createElement('canvas');canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;
-    const context=canvas.getContext('2d');context.drawImage(image,0,0);return [...context.getImageData(canvas.width/2,canvas.height/2,1,1).data];
+  await page.waitForFunction(() => document.querySelector('[aria-label="视频时间轴"]')?.getAttribute('aria-disabled') === 'false');
+  await video.evaluate(element => {
+    const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+    const nativeSeeking = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'seeking').get;
+    let active = null;
+    const decode = window.decode = {
+      requests: [],
+      interruptions: 0,
+      reset() { this.requests.length = this.interruptions = 0; },
+      release(dropEvent) {
+        return new Promise(resolve => {
+          const { kind, time: target } = active;
+          element.addEventListener('seeked', event => {
+            // Delay the native completion until the test releases it, then report real decoded pixels.
+            event.stopImmediatePropagation();
+            active = null;
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 1;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(element, 0, 0, 1, 1);
+            const pixel = [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3);
+            if (!dropEvent) element.dispatchEvent(new Event('seeked'));
+            resolve(pixel);
+          }, { capture: true, once: true });
+          time.set.call(element, kind === 'fast' ? Math.floor(target * 2) / 2 : target);
+        });
+      },
+    };
+    function request(kind, target) {
+      if (active) decode.interruptions++;
+      active = { kind, time: target };
+      decode.requests.push(active);
+    }
+    Object.defineProperties(element, {
+      currentTime: { ...time, set(target) { request('exact', target); } },
+      fastSeek: { configurable: true, value(target) { request('fast', target); } },
+      seeking: { configurable: true, get() { return !!active || nativeSeeking.call(element); } },
+    });
+  });
+
+  assert.equal(await page.evaluate(() => window.decoders.length), 0);
+  await dragAcrossScenes(progress, { dropFirstEvent: true });
+  assert.equal(await page.evaluate(() => window.decoders.length), 0, 'normal scrubbing creates no offline decoder');
+
+  await page.evaluate(() => { window.holdStrip = true; });
+  await trim.click();
+  await page.waitForFunction(() => !!window.heldSampler);
+  await dragAcrossScenes(track, { afterDown: async () => {
+    await page.waitForFunction(() => !window.heldSampler.hasAttribute('src'));
+    assert.equal(await page.evaluate(() => window.decoders.length), 1, 'trimming drag releases a busy sampler and starts no replacement');
+    await page.evaluate(() => { window.holdStrip = false; });
+  } });
+  const images = page.locator('.trim-film-images img');
+  await page.waitForFunction(() => document.querySelectorAll('.trim-film-images img').length === 12);
+  const frames = await images.evaluateAll(images => Promise.all(images.map(async image => {
+    await image.decode();
+    const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext('2d'); ctx.drawImage(image, 0, 0, 1, 1);
+    return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3);
   })));
-  const seek=async time=>{await page.locator('.video-player-screen video').evaluate((video,time)=>{video.currentTime=time;},time);
-    await page.waitForFunction(time=>Math.abs(Number(document.querySelector('[aria-label="视频时间轴"]').getAttribute('aria-valuenow'))-time)<0.05,time);};
-  await readyStrip();
-  const full=await pixels();
-  assert.ok(full[0][0]>220 && full[5][1]>220 && full[11][2]>220,'full strip spans all three scenes');
-  const fullSources=await film.locator('img').evaluateAll(images=>images.map(image=>image.src));
-  await seek(30); await page.getByRole('button',{name:'细调',exact:true}).click();
-  await page.waitForTimeout(300); await readyStrip();
-  assert.ok((await pixels()).every(pixel=>pixel[1]>220 && pixel[0]<30 && pixel[2]<30),'fine strip must sample only nearby green scene, not all 60 seconds');
-  const localSamples=await page.evaluate(()=>window.samples.slice(-12));
-  assert.ok(localSamples.every(time=>time>=27 && time<39),`unexpected fine sampling times: ${localSamples}`);
-  assert.ok(localSamples.at(-1)-localSamples[0]<12);
-  const beforeStable=await page.evaluate(()=>window.decoders.length);
-  await seek(30.3);await seek(30.6);await seek(30.9);await page.waitForTimeout(250);
-  assert.equal(await page.evaluate(()=>window.decoders.length),beforeStable,'timeupdates in the same window must not resample');
-  const bounds=await page.getByRole('slider',{name:'视频时间轴'}).boundingBox();
-  await page.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await page.mouse.down();
-  await page.mouse.move(bounds.x+bounds.width/2+350,bounds.y+bounds.height/2,{steps:16});await page.waitForTimeout(250);
-  assert.equal(await page.evaluate(()=>window.decoders.length),beforeStable,'dragging across a window boundary does not start extraction');
-  await page.mouse.up();await page.waitForTimeout(200);await readyStrip();
-  await seek(30.9);await page.waitForTimeout(200);await readyStrip();
-  const beforeRapid=await page.evaluate(()=>window.decoders.length);
-  await seek(8);await seek(25);await seek(54);await page.waitForTimeout(300);await readyStrip();
-  assert.equal(await page.evaluate(()=>window.decoders.length),beforeRapid+1,'rapid jumps coalesce into one final window decoder');
-  assert.ok((await pixels()).every(pixel=>pixel[2]>220 && pixel[0]<30 && pixel[1]<30),'late old-window frames cannot replace the final blue window');
-  const sampleTimes=await page.evaluate(()=>window.samples.slice(-12));
-  assert.ok(sampleTimes.every(time=>time>=48 && time<60));
-  const geometry=await film.evaluate(element=>({width:parseFloat(element.style.width),translate:new DOMMatrix(getComputedStyle(element).transform).m41}));
-  assert.equal(geometry.width,12*192,'strip width describes its 12 seconds, not the full duration');
-  assert.equal(geometry.translate,(48-54)*192,'strip position maps local timestamps to the fixed playhead');
-  const beforeReturn=await page.evaluate(()=>window.decoders.length);
-  await page.getByRole('button',{name:'细调',exact:true}).click();await readyStrip();
-  assert.deepEqual(await film.locator('img').evaluateAll(images=>images.map(image=>image.src)),fullSources);
-  assert.equal(await page.evaluate(()=>window.decoders.length),beforeReturn,'returning to full mode reuses its complete cache');
-  await page.getByRole('button',{name:'细调',exact:true}).click();await readyStrip();
-  // Delayed real decoder seeks leave an old range in flight when the target changes.
-  await page.evaluate(()=>{window.delaySampling=true;});
-  await seek(16);await page.waitForTimeout(180);
-  await page.evaluate(()=>{window.oldSampler=window.decoders.at(-1);window.delaySampling=false;});
-  await seek(54);await page.waitForTimeout(350);await readyStrip();
-  assert.ok((await pixels()).every(pixel=>pixel[2]>220 && pixel[0]<30 && pixel[1]<30));
-  assert.ok(await page.evaluate(()=>window.oldSampler.paused&&!window.oldSampler.hasAttribute('src')),'obsolete sampler is released before its delayed seek');
-  await page.setViewportSize({width:2600,height:1000});
-  await page.evaluate(()=>{document.getElementById('root').style.width='2400px';});
-  await page.waitForTimeout(300);await readyStrip();
-  assert.equal(await film.evaluate(element=>parseFloat(element.style.width)),25*192,'wide/fullscreen layouts sample enough local time for their actual viewport');
-  assert.ok((await page.evaluate(()=>window.samples.slice(-12))).every(time=>time>=35 && time<60));
-  await page.evaluate(()=>{document.getElementById('root').style.width='900px';});
-  // Start an uncached range then close before completion: every detached source releases.
-  await seek(8);await page.waitForTimeout(170);await page.evaluate(()=>window.closePlayer());
-  await page.waitForTimeout(100);
-  assert.ok(await page.evaluate(()=>window.decoders.every(video=>video.paused&&!video.hasAttribute('src'))));
-  assert.deepEqual(errors,[]);
-  console.log('PASS: real 60s scenes, local fine sample times/colors, stable windows, rapid-seek coalescing, timestamp geometry, full-cache restore and decoder release');
-} finally {await browser.close();await server.close();}
+  for (const [index, channel] of [[0, 0], [5, 1], [11, 2]]) color(frames[index], channel);
+  const decoderCount = await page.evaluate(() => window.decoders.length);
+
+  const points = await pointsAt(track);
+  for (const [edge, time] of [['裁剪起点', 0], ['裁剪终点', 60]]) {
+    await page.evaluate(() => window.decode.reset());
+    const handle = page.getByRole('slider', { name: edge, exact: true });
+    const dx = time === 0 ? 8 : -8;
+    await page.mouse.move(points.x(time), points.y);
+    await page.mouse.down();
+    assert.ok(await handle.evaluate(el => el.hasPointerCapture(window.pointerId)));
+    await page.waitForTimeout(420);
+    await page.mouse.move(points.x(time) + dx, points.y);
+    const target = Number(await handle.getAttribute('aria-valuenow'));
+    closeTo(target, time + dx * 60 / points.width / 4);
+    assert.equal(await page.locator('.trim-film-editor.is-fine').count(), 1);
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => window.decode.requests.length), 1);
+    await release();
+    await requestCount(2);
+    const last = await page.evaluate(() => window.decode.requests.at(-1));
+    assert.equal(last.kind, 'exact');
+    closeTo(last.time, target);
+    await release();
+    closeTo(await video.evaluate(v => v.currentTime), target);
+    assert.equal(await page.evaluate(() => window.decode.interruptions), 0);
+  }
+
+  await trim.click();
+  assert.equal(await images.count(), 0);
+  await trim.click();
+  await page.waitForFunction(() => document.querySelectorAll('.trim-film-images img').length === 12);
+  assert.equal(await page.evaluate(() => window.decoders.length), decoderCount, 'reopening trim reuses its completed samples');
+  await page.evaluate(() => window.closePlayer());
+  assert.ok(await page.evaluate(() => window.decoders.every(video => video.paused && !video.hasAttribute('src'))));
+  assert.deepEqual(errors, []);
+  console.log('PASS progress and trim latest-wins seeks, decoded pixels during drag, lost seeked recovery, exact release, 4× trim handles and lazy strip cleanup');
+} finally { await browser.close(); await server.close(); }
