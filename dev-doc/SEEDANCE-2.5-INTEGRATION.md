@@ -150,7 +150,7 @@
 相关资料：
 
 - [官方 Dreamina CLI 入口](https://jimeng.jianying.com/cli)。网页工具本次未成功提取入口内容，接口契约以已安装官方 CLI 的本机帮助输出为证。
-- [生成与理解 provider](Bowerbird开发计划.md#生成与理解)。
+- [生成与理解 provider](REUSE-INDEX.md)。
 - [当前项目画板契约](PROJECT-CANVAS-PLAN.md)。
 
 ## 2. 官方 CLI 本机核验

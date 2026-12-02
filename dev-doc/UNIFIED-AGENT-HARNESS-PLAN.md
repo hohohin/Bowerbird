@@ -2,7 +2,7 @@
 
 ## 0. 一页结论
 
-- **准入。** 云端异步 Run 只新建 `bowerbird-unified-agent + dsh`，现役部署保持 **test-only**。旧受控图片、专用 HTML Skill 和 `legacy_kernel` 沿原任务协议恢复。桌面对话、Agent 卡片、本机 CLI 和 DSH · Cloud 聊天从 [对话架构](Bowerbird开发计划.md#agent-与对话) 进入。
+- **准入。** 云端异步 Run 只新建 `bowerbird-unified-agent + dsh`，现役部署保持 **test-only**。旧受控图片、专用 HTML Skill 和 `legacy_kernel` 沿原任务协议恢复。桌面对话、Agent 卡片、本机 CLI 和 DSH · Cloud 聊天从 [对话契约](CHAT-PROVIDERS.md) 进入。
 - **执行。** 统一 DSH/ACP 驱动模型循环与工具选择，图片、HTML 及未来内容配方复用 Tool Gateway。规划和执行按所需授权读取素材、视觉规范、Skill 和工具结果。v3 按批准的目标、能力、资源和预算动态执行，可生成多张结果；历史 Run 保持原计划与检查点语义。[Worker](../apps/agent-worker/README.md) · [HTML renderer](HTML-RENDER-PLAN.md)
 - **控制面。** Bowerbird 持有账号、权益、Run 状态、审批、预算、租约、幂等 Tool Ledger、产物、TTL 与结算。Worker 只向运行暴露明确授权的工具与输入；调用与恢复绑定同一 Run 和工具身份。采用官方模型 API。视觉规范按已确认版本冻结，只读传入。
 - **上下文。** 规划和批准执行沿统一 DSH Profile 的上游模型容量（1,048,576 上下文、393,216 最大输出 tokens）。应用的固定文本窗口和按成本触发的自动摘要已移除。鉴权、真实上游容量、租约、计量与取消仍执行。VPS 按需加载官方 Skill，恢复沿冻结版本。

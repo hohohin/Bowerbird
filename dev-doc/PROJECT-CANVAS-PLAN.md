@@ -618,7 +618,7 @@ PB0–PB7 历史实施单已由 §12 的 PCU0–PCU6 取代，删除重复任务
 1. 本文是“项目即画板”专项当前执行权威；旧 CS 方案见 Git 历史。
 2. 项目定位、当前进展、关键约定和踩坑仍只写 `PROJECT.md`。
 3. 每完成一个 PCU 验收项，更新本文任务状态、准确测试基线和剩余门槛。
-4. 涉及 provider、Agent、计费或云端边界时，同时核对 `Bowerbird开发计划.md`、`AGENT-RUNTIME-PLAN.md`、`UNIFIED-AGENT-HARNESS-PLAN.md` 与收费化文档。
+4. 涉及 provider、Agent、计费或云端边界时，同时核对 [PROJECT.md](../PROJECT.md#关键约定)、[对话契约](CHAT-PROVIDERS.md)、[统一 Harness](UNIFIED-AGENT-HARNESS-PLAN.md) 与现行定价／部署文档。
 5. 只有用户说“存档”时才按仓库规则执行 git commit；单纯更新计划不自动提交。
 
 ---

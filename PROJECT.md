@@ -4,7 +4,72 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 
 ## 项目说明
 
-**Bowerbird（园丁鸟）是一款以本地多类型素材库和项目画板为中心的 AI 创作工作台。** 创作者可以从一张参考图、一段视频或一份文档开始，在素材库里浏览、整理和创作。需要比较不同方案或连续加工时，可以把参考、指令和结果放在同一块项目画板上，沿用前一轮产物继续做。桌面应用采用 Tauri 2，浏览器扩展负责网页采集。
+**Bowerbird（园丁鸟）是一款以本地多类型素材库和项目画板为中心的 AI 创作工作台。** 创作者可以从一张参考图、一段视频或一份文档开始，在素材库里浏览、整理和创作。需要比较不同方案或连续加工时，可以把参考、指令和结果放在同一块项目画板上，沿用前一轮产物继续做。
+
+### 技术栈与目录
+
+| 层 | 实现 | 目录 |
+|---|---|---|
+| 桌面 UI | React 18、TypeScript、Vite、Tailwind、Zustand；ProseMirror／Plate | [apps/desktop](apps/desktop/) |
+| 本机后端 | Tauri 2、Rust、Tokio；SQLite／rusqlite（FTS5）、FFmpeg／ffprobe | [src-tauri](apps/desktop/src-tauri/) |
+| 浏览器采集 | MV3 扩展、axum WebSocket；Windows 内置 WebView2 探索 | [extension](apps/extension/) |
+| 云控制面／执行 | Supabase Auth／Postgres／Storage + Edge Functions；VPS Agent Worker（DSH／ACP）+ 离线 HTML renderer | [cloud](apps/cloud/) · [agent-worker](apps/agent-worker/) · [html-renderer](apps/html-renderer/) |
+| 官网与工具 | Cloud 代理网关、桌面更新、账号与兑换后台；只读代码 MCP | [website](website/) · [code-reader-mcp](apps/code-reader-mcp/) |
+
+### 按领域查阅
+
+| 任务 | 入口 |
+|---|---|
+| 跨模块公共 UI 壳、桌面工具、Rust／Cloud 公共接口速查 | [公共复用入口速查](dev-doc/REUSE-INDEX.md) |
+| 桌面对话、Agent 卡片、模型选择、原生会话、待答与恢复 | [CHAT-PROVIDERS.md](dev-doc/CHAT-PROVIDERS.md) |
+| DSH · Cloud v2、试用准入、用量、报价、付费候选 | [Cloud CHAT.md](apps/cloud/CHAT.md) |
+| 异步 Agent Run、DSH/ACP、Tool Gateway、扩围与退役恢复 | [统一 Harness](dev-doc/UNIFIED-AGENT-HARNESS-PLAN.md) · [Worker README](apps/agent-worker/README.md) · [运维与回退](apps/agent-worker/UNIFIED-HARNESS-RUNBOOK.md) |
+| Agent Kernel、内置 Skill、独立视觉规范与临时工作区 | [Worker 文件结构](apps/agent-worker/README.md#文件结构) · [品牌提示词维护](apps/agent-worker/src/prompts/brand-visual/README.md) |
+| 受限 HTML 排版、离线 renderer、整页和切片 | [HTML Render](dev-doc/HTML-RENDER-PLAN.md) |
+| 源码只读分享、本机分支控制台、GPT 隧道、Gemini OAuth、快照刷新 | [代码 MCP](apps/code-reader-mcp/README.md) |
+| 画板、项目、线程、历史迁移及 SQLite 模型 | [项目画板](dev-doc/PROJECT-CANVAS-PLAN.md) |
+| 工作流卡片、端口、发条、循环及运行恢复 | [画板工作流](dev-doc/CANVAS-WORKFLOW.md) |
+| 本机目录、连接、分身、随图资料、共享原件与删除 | [文件工作区](dev-doc/FOLDER-MODE.md) |
+| 快传、跨应用拖动和原件交付 | [LocalSend](dev-doc/QUICK-TRANSFER.md) · [外部拖动](dev-doc/EXTERNAL-DRAG.md) |
+| 本机模型包、Jev 判断、自动分类及以文搜图 | [分类](dev-doc/LOCAL-CLASSIFICATION.md) · [语义搜索模型](apps/desktop/src-tauri/src/core/semantic_search/model/README.md) |
+| 探索、网页登录、网页采集或浏览器扩展配置与打包 | [内置浏览器](dev-doc/EMBEDDED-BROWSER.md) · [扩展](apps/extension/README.md) |
+| 错误展示（入门引导暂隐藏） | [错误展示](dev-doc/USER-FACING-ERRORS.md) · [入门](dev-doc/ONBOARDING.md) |
+| Cloud 路由、签名文件、网络恢复或新 Edge 请求 | [Cloud 传输](dev-doc/CLOUD-TRANSPORT.md) · [Cloud 开发](apps/cloud/README.md) · [Cloud 部署](apps/cloud/DEPLOY.md) |
+| 定价、支付、发码、退款、回调与对账 | [官网定价](website/pricing/index.html) · [微信支付](apps/cloud/WECHATPAY.md) · [支付宝订阅](apps/cloud/ALIPAY.md) · [Pro 兑换](apps/cloud/PRO-REDEMPTION.md) |
+| 视频生成、即梦与方舟参数、恢复及计费 | [方舟视频 Cloud](dev-doc/VIDEO-API-INTEGRATION.md) · [即梦 Seedance 2.5](dev-doc/SEEDANCE-2.5-INTEGRATION.md) · [本机 ComfyUI H3](dev-doc/COMFYUI-LOCAL-VIDEO.md) |
+| Colab 云端算力 | [COLAB-COMPUTE.md](dev-doc/COLAB-COMPUTE.md) |
+| 视频播放、转录、截帧、复刻与播放线 | [视频素材](dev-doc/VIDEO-MEDIA.md) · [视频复刻](dev-doc/VIDEO-REPLICATION.md) · [独立复刻 Demo](spikes/video-replication-demo/README.md) |
+| HyperFrames、可续改视频工程与 Studio | [Skill 视频](dev-doc/VIDEO-SKILL.md) |
+| 图片标注／截图、透明图层、音频、声音克隆与办公文档 | [标注与截图](dev-doc/ANNOTATION.md) · [分层](dev-doc/LAYER-EDITING.md) · [音频](dev-doc/AUDIO-LIBRARY.md) · [声音](dev-doc/VOICE-STUDIO.md) · [文本和办公](dev-doc/TEXT-LIBRARY.md) |
+| 本机 VoxCPM2 提示词（含克隆语气、方言台词和长文分段） | 加载 [voxcpm2-prompt](skills/voxcpm2-prompt/SKILL.md)。 |
+| 提示词复用、常用库、偏好与记忆（待实施） | [创作记忆](dev-doc/CREATIVE-MEMORY-PLAN.md) |
+| Windows 或 macOS 本地运行、构建、打包和排障 | [Windows](Windows/README.md) · [Windows 平台适配](Windows/Windows-edited.md) · [macOS](macOS/README.md) |
+| 双端更新、签名、通道、回滚与正式验收 | [桌面自动更新](dev-doc/DESKTOP-UPDATES.md) · [Mac 发布验收](macOS/RELEASE-READINESS.md) |
+| 草稿工程与画笔编辑 | [草稿编辑器](dev-doc/DRAFT-EDITOR.md) |
+
+### 历史归档
+
+| 追溯目标 | 入口 |
+|---|---|
+| 项目变更、复审流水、被替代的约定与验收 | [项目日期日志](project_logs/README.md) · [里程碑归档](dev-doc/进展归档.md) |
+| 早期收费化、旧阶段部署流水与调研 | [早期收费化进度](dev-doc/ARCH-ADJUST-PROGRESS.md) · [轻剪辑调研](dev-doc/FILMCRAFT-RESEARCH.md) · [草稿源码调研](dev-doc/PHOTOSUITE-DRAFT-RESEARCH.md) |
+| 跨端同步和旧版本交接 | [Windows 历史交接](Windows/) · [Mac 11 月 24 日累计存档](macOS/CROSS-PLATFORM-SYNC-2026-11-24.md) · [macOS 收口至 dev 验证](macOS/DEV-CONVERGENCE-2026-11-24.md) · [Mac 历史交接](macOS/) · [发布证据](dev-doc/DESKTOP-UPDATES.md) |
+| 视觉确认稿、早期调研与视频原始增量 | [UI 研究与恢复点](dev-doc/ui-studies/) · [素材分类草稿](reference/theory.md) · [视频 provenance](dev-doc/VIDEO-API-PROVENANCE.json) · [历史 0058 集成](dev-doc/VIDEO-API-INTEGRATION-V3.md) · [阶段哈希](dev-doc/VIDEO-API-INTEGRATION-V3.json) |
+
+## 常用验证命令速查
+
+从仓库根执行，依赖与工具版本见各包配置。按变更选择定向用例。
+
+| 范围 | 命令 |
+|---|---|
+| Desktop TypeScript／Vite | `pnpm --filter @bowerbird/desktop exec tsc --noEmit` · `pnpm --filter @bowerbird/desktop build`（含 Cloud 路由契约） |
+| Desktop Rust | `cargo check --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --lib` · `cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --lib`（命令末尾可加用例过滤） |
+| Agent Worker | `pnpm --filter @bowerbird/agent-worker typecheck` · `pnpm --filter @bowerbird/agent-worker test`（运行包内 Node 测试） |
+| Cloud Edge | `deno check apps/cloud/supabase/functions/chat-proxy/index.ts apps/cloud/supabase/functions/chat-worker/index.ts` · `deno test --allow-env apps/cloud/supabase/functions/_shared/wechatpay_test.ts` |
+| Cloud 本地账务夹具 | `node apps/cloud/scripts/chat-db.test.mjs "<PGlite dist/index.js 的本地路径>"`。按专项用独立 PostgreSQL 核验事务、并发与租约。 |
+| 只读 MCP | `pnpm --filter @bowerbird/code-reader-mcp test`。PowerShell 启动与浏览器授权用例见 [MCP 验证](apps/code-reader-mcp/README.md#本轮验证与限制)。 |
+
+源码检查、隔离回归、正式构建、实机及线上核验分别报告。涉及真实账号、供应商调用、生产数据或发布时，从对应专项选择验收入口。
 
 ### 从素材到作品
 
@@ -23,7 +88,7 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 
 普通对话和 Agent 卡片共用持久会话、模型选择、停止与恢复。当前源码提供本机 Codex、本机 DSH、DSH · Cloud 三个选项，可用性取决于本机配置和账号权益。通用 Cloud Harness 的受控工具与 HTML 渲染另有测试准入。[对话通路](dev-doc/CHAT-PROVIDERS.md) · [通用 Harness](dev-doc/UNIFIED-AGENT-HARNESS-PLAN.md)
 
-素材库与长期创作资料保存在本地。启动 Cloud 任务时，应用按任务需要提交所选素材和指令；批量分类的范围可以包含多张图片。Pro 功能权限、Cloud 服务开放状态和 Bcoin 用量分别管理，具体以所选服务为准。[分类](dev-doc/LOCAL-CLASSIFICATION.md) · [传输与恢复](dev-doc/CLOUD-TRANSPORT.md) · [权益与计费](dev-doc/Bowerbird定价方案v2-订阅积分制.md)
+素材库与长期创作资料保存在本地。启动 Cloud 任务时，应用按任务需要提交所选素材和指令；批量分类的范围可以包含多张图片。Pro 功能权限、Cloud 服务开放状态和 Bcoin 用量分别管理，具体以所选服务为准。[分类](dev-doc/LOCAL-CLASSIFICATION.md) · [传输与恢复](dev-doc/CLOUD-TRANSPORT.md) · [权益与计费](website/pricing/index.html)
 
 ## 目前进展
 
@@ -36,7 +101,8 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 | Windows | 公开版 **26.12.202**，产品源码 `f776dc59a`，SQLite **0067**。官网及自动更新公网验证通过。[发布与回滚](dev-doc/DESKTOP-UPDATES.md#windows-2612202-已公开发布2026-12-02) |
 | macOS | 公开通道为 Apple Silicon **26.10.801**、Intel **26.10.1501**。Apple Silicon 26.11.2403 本地签名测试包已交付 R2 独立目录。Mac 源码统一至 `dev` 26.11.2403／SQLite 0062。ARM 构建、Rust 全量和隔离 WKWebView 烟测通过，负责人已确认真实登录及线上 DSH · Cloud v2 验收通过。[桌面自动更新](dev-doc/DESKTOP-UPDATES.md) · [Mac 正式验收](macOS/RELEASE-READINESS.md) · [源码收口验证](macOS/DEV-CONVERGENCE-2026-11-24.md) |
 | 浏览器扩展 | Windows 公开桌面包内为 **0.5.3**。新版本合并多标签页心跳和批量连接，桌面能提示扩展更新。更新文件后在浏览器重新加载并刷新采集网页。[版本与验收](apps/extension/README.md) |
-| Cloud 与官网 | Cloud 网关、原请求恢复和 VPS 定时巡检已上线。微信 Native v3 已开放公开购买，注册及 Pro 月度赠币已启用。Seedance 2.5 已开三档，分层已部署。GPT／Flash 未启价，Studio 未新增销售。[部署](apps/cloud/DEPLOY.md) · [微信支付](apps/cloud/WECHATPAY.md) · [现行定价](dev-doc/Bowerbird定价方案v2-订阅积分制.md) |
+| Cloud 与官网 | Cloud 网关、原请求恢复和 VPS 定时巡检已上线。微信 Native v3 已开放公开购买，注册及 Pro 月度赠币已启用。Seedance 2.5 已开三档，分层已部署。GPT／Flash 未启价，Studio 未新增销售。[部署](apps/cloud/DEPLOY.md) · [微信支付](apps/cloud/WECHATPAY.md) · [官网定价](website/pricing/index.html) |
+| Colab 云端算力 | H3 图片与视频接入 Colab 的测试版源码已合入 `dev`，仅向通过在线核验且 OAuth 配置有效的测试账号开放入口。官网 `/privacy` 与 `/terms` 已上线并通过匿名回读。[Colab 专项与部署回执](dev-doc/COLAB-COMPUTE.md) |
 | 对话 | 桌面对话与 Agent 卡片共用本机 Codex、本机 DSH 0.2 和 DSH · Cloud v2。Cloud 仅对标记账号开放 0 Bcoin 试用。0094／0095 已上线，0096 与配套 Edge、VPS Worker 已按关闭态部署，付费入口待启用。[桌面契约](dev-doc/CHAT-PROVIDERS.md) · [云端契约](apps/cloud/CHAT.md) |
 | 云端异步 Agent Run | 统一 Harness 与独立 HTML renderer 已部署，保持 **test-only**。[Harness](dev-doc/UNIFIED-AGENT-HARNESS-PLAN.md) |
 | 素材视频转录 | 0099、逐字时间 Worker 已部署。指定账号可按每条 1 Bcoin 重复试跑，公开入口关闭。[转录与试跑](dev-doc/VIDEO-MEDIA.md#2026-11-21-转录入口直接报价与逐字定位) · [部署](apps/cloud/DEPLOY.md#2026-11-21-指定账号可重复转录与字级时间已部署) |
@@ -48,6 +114,7 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 |---|---|
 | 全量发布门禁 | 11 月 21 日第九轮复审维持 **No-Go**。待 Windows 可信发布者签名及正式双签包，Mac 双架构正式签名、公证和发布环境回执，双平台原生及旧版升级实机验收，目标规格混合压测、容灾与远端告警送达，供应商和商业化实账、微信登录与 Pro 到期实测。团队当前缺 Windows 正式签名资源。[第九轮复审](https://gemini.google.com/u/1/app/7000ffa86b500fd5?pli=1&pageId=none) · [发布和签名](dev-doc/DESKTOP-UPDATES.md) · [复审流水](project_logs/2026-11-22-project-docs-history.md) |
 | 对话启费与 Harness 扩围 | DSH · Cloud 0096 关闭态已验收。启费待配套桌面包、整轮预冻与日预算确认，再用获准账号核对供应商实账、付费结算与回退。通用 Harness 扩围前补自然任务小名单样本，重扫并处理基础镜像风险。[对话](apps/cloud/CHAT.md) · [Harness](dev-doc/UNIFIED-AGENT-HARNESS-PLAN.md) |
+| Colab 云端算力（Track C） | 待真实测试账号完成实机端到端烟雾测试、提交 Google Cloud OAuth 审核，并确认全量开放的开关与配额策略。[验收与外部阻塞项](dev-doc/COLAB-COMPUTE.md#后续外部阻塞项track-c) |
 | 任务数据过期 | 用专用账号验证理解／视觉终态仍可按原身份在线取回，并检查过期拒读和清理。[部署与读回](project_logs/2026-11-11-audit-cloud-deployment.md) |
 | 文件工作区 | 完成跨设备随图资料恢复，验收真实回收站、跨盘、Mac 原生及大型 NAS。核验旧迁移启动进度、界面恢复和 Vite 跨重启。补充连接原件变更触发自动分类的设置说明。[文件工作区](dev-doc/FOLDER-MODE.md) · [迁移诊断](project_logs/2026-10-19.md) · [分类](dev-doc/LOCAL-CLASSIFICATION.md) |
 | 桌面原生体验 | 验收用户库升级、重项目长期性能、项目删除、拖放／剪贴板、HEIC HDR／广色域和视频封面。排查探索可滚动但不可点击，验证真实站点拖图及 Mac 媒体稳定性。[画板](dev-doc/PROJECT-CANVAS-PLAN.md) · [探索](dev-doc/EMBEDDED-BROWSER.md) · [发布验收](dev-doc/DESKTOP-UPDATES.md) |
@@ -57,11 +124,11 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 
 ### 近期里程碑
 
+- **2026-12-02｜Colab 云端算力接入、测试版门控与官网法律页上线。** 核心及桥接 `2a27b8b9`、官网 `/privacy` 与 `/terms` `8fc7d15b`、在线测试账号门控和固定 Hugging Face 模型源 `d582c33e` 已合入 `dev`。两页已上线。专项文档与复用入口已收口，Phase 0 待以独立标签 `archive/colab-phase0` 归档。[Colab 专项](dev-doc/COLAB-COMPUTE.md)
+
 - **2026-12-02｜Windows 26.12.202 已公开发布。** 改进 EXIF 方向、本机 H3 恢复、素材库导航和批量视频入口。[发布记录](dev-doc/DESKTOP-UPDATES.md#windows-2612202-已公开发布2026-12-02)
 
 - **2026-12-02｜Windows 26.12.201 已公开发布。** 画板剪辑、配乐、旁白与成片导出进入 Windows 公开通道。桌面订阅与充值跳转官网办理。[发布与回滚](dev-doc/DESKTOP-UPDATES.md#windows-2612201-已公开发布2026-12-02)
-
-- **2026-12-01｜画板播放线与角色声音源码存档。** 画板支持镜头剪辑、审片、配乐与旁白及混音导出。Agent 可按本轮授权检索与编辑播放线。角色声音新增 VoxCPM2 提示词原会话续聊。[存档与验证](project_logs/2026-12-01-playline-voice-archive.md)
 
 ## 关键约定
 
@@ -76,13 +143,13 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 
 ### 生成、理解与分类
 
-- **通路和门控。** 图片走 Codex、即梦、Cloud 或固定本机 H3，理解走本机 Codex 或 Cloud。视频、分层和本机模型沿专项契约。客户端、Rust 和 Cloud 同步核验权益。本机 CLI 使用应用私有凭据。[通路](dev-doc/Bowerbird开发计划.md#生成与理解) · [本机 H3](dev-doc/COMFYUI-LOCAL-VIDEO.md) · [分层](dev-doc/LAYER-EDITING.md)
+- **通路和门控。** 图片走 Codex、即梦、Cloud 或 H3，理解走本机 Codex 或 Cloud。H3 默认使用本机，通过在线核验的测试账号可按专项门控选择 Colab。视频、分层和本机模型沿专项契约。客户端、Rust 和 Cloud 同步核验权益。本机 CLI 使用应用私有凭据。[Provider 入口](dev-doc/REUSE-INDEX.md#本机-rust媒体与-providerappsdesktopsrc-taurisrc) · [本机 H3](dev-doc/COMFYUI-LOCAL-VIDEO.md) · [Colab](dev-doc/COLAB-COMPUTE.md) · [分层](dev-doc/LAYER-EDITING.md)
 - **任务与续轮。** 请求发出前冻结身份，未知结果按原键取回。重试追加轮次，保留原会话及画板位置，冻结参考按原身份重放。续轮只自动带入最近产出轮的图片。即梦自有订阅的独立并行遵循供应商受理。[画板运行](dev-doc/CANVAS-WORKFLOW.md) · [Cloud 恢复](dev-doc/CLOUD-TRANSPORT.md)
 - **同会话组图。** 生成素材在当前查询范围归组并默认显示最新项，解散只改变展示，定向内容格保留原绑定。Agent 图片按单张展示。[组图与精确来源](dev-doc/CANVAS-WORKFLOW.md) · [文件夹归组](dev-doc/FOLDER-MODE.md)
 - **入库后台分析。** 自动命名和描述只走本机，历史 Cloud 自动理解开关不触发上传。用户主动提交的 Cloud 任务按所选服务处理，命名与分类分别调度。
-- **分类与以文搜图。** 分类复用 Jev 判断及 Cloud 补标签，保护人工结果，原件变化按开关重排并拒绝过期结果。以文搜图使用独立本机 SigLIP2 索引，按素材版本和查询范围检索。[分类](dev-doc/LOCAL-CLASSIFICATION.md) · [语义搜索](dev-doc/reuse/SERVICES.md#以文搜图)
+- **分类与以文搜图。** 分类复用 Jev 判断及 Cloud 补标签，保护人工结果，原件变化按开关重排并拒绝过期结果。以文搜图使用独立本机 SigLIP2 索引，按素材版本和查询范围检索。[分类](dev-doc/LOCAL-CLASSIFICATION.md) · [语义搜索](apps/desktop/src-tauri/src/core/semantic_search/model/README.md)
 - **视频转录与理解。** 用户主动触发豆包整段音轨识别，文稿按原件版本保存，支持搜索、复制和按原生字词时间跳回。素材库画面描述独立核价，按原片总时长计费，超过两小时在本机按单段最长两小时处理。视频云端打标签可使用当前版本的文稿、画面描述或两者，发送纯文本。两项服务均以实际供应商成本的 1.6 倍拟价，关闭态核验和正式启价分别确认。第三层复刻在本机调整切点并复用该文稿，按勾选镜头报价，结果可发送为画板分镜卡或可编辑工作流。生产逐镜报价与建单限登记试用账号，公开启价另行确认。[素材视频](dev-doc/VIDEO-MEDIA.md) · [复刻](dev-doc/VIDEO-REPLICATION.md)
-- **标注、文本与视觉规范。** 标注与 caption 独立，以最终图像坐标保存。办公文档与随图资料依原件和版本恢复。视觉规范独立于项目，生成时显式选用已确认版本。[标注](dev-doc/reuse/ANNOTATION.md) · [文本](dev-doc/TEXT-LIBRARY.md) · [视觉规范](dev-doc/AGENT-RUNTIME-PLAN.md)
+- **标注、文本与视觉规范。** 标注与 caption 独立，以最终图像坐标保存。办公文档与随图资料依原件和版本恢复。视觉规范独立于项目，生成时显式选用已确认版本。[标注](dev-doc/ANNOTATION.md) · [文本](dev-doc/TEXT-LIBRARY.md) · [视觉规范](dev-doc/UNIFIED-AGENT-HARNESS-PLAN.md#24-视觉设定是共享上下文不是某个输出格式的私有功能)
 
 ### 工作流、Agent 与本机对话
 
@@ -95,8 +162,8 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 
 ### Bcoin、权益与云端边界
 
-- **服务与收费。** 服务端目录、快照和账本决定报价与结算，已受理任务沿原身份与报价处理。正式 DSH Token 候选按实际用量、固定费率版本及 1.60 倍折算，当前试用价为 0 Bcoin。[现行定价](dev-doc/Bowerbird定价方案v2-订阅积分制.md) · [Cloud 对话](apps/cloud/CHAT.md)
-- **Pro、充值与赠币。** Pro ¥39／月、¥359／年，一次性 7 天主动试用不自动续费。充值 ¥1 = 20 Bcoin。新注册赠 200、Pro 每订阅月赠 800，年付分 12 次，到账 30 天有效。旧订单和兑换快照沿用原规则，历史注册和订阅月不补发。[权益与赠币](dev-doc/Bowerbird定价方案v2-订阅积分制.md)
+- **服务与收费。** 服务端目录、快照和账本决定报价与结算，已受理任务沿原身份与报价处理。正式 DSH Token 候选按实际用量、固定费率版本及 1.60 倍折算，当前试用价为 0 Bcoin。[官网定价](website/pricing/index.html) · [Cloud 对话](apps/cloud/CHAT.md)
+- **Pro、充值与赠币。** Pro ¥39／月、¥359／年，一次性 7 天主动试用不自动续费。充值 ¥1 = 20 Bcoin。新注册赠 200、Pro 每订阅月赠 800，年付分 12 次，到账 30 天有效。旧订单和兑换快照沿用原规则，历史注册和订阅月不补发。[官网定价](website/pricing/index.html) · [赠币上线回执](apps/cloud/DEPLOY.md#2026-11-02-注册及-pro-月度赠币已上线)
 - **微信支付。** 使用普通商户 Native v3，校验签名、商户、订单与金额后原子入账。未知支付或退款查原单；补偿、退款与日账独立于新购开关。[微信支付](apps/cloud/WECHATPAY.md)
 - **Cloud 通信。** 使用统一网关和登记路由，按原账号与键恢复。账号、预算、计量、密钥和幂等由控制面掌管。日志保留阶段与关联 ID，移除内容和凭据。远程 prompt 不可用时回退内置默认。[Cloud 通信](dev-doc/CLOUD-TRANSPORT.md) · [部署](apps/cloud/DEPLOY.md)
 
@@ -108,8 +175,8 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 - **本机 Codex 生图和诊断（2026-11-03 保留）。** 生图首轮／续轮默认 `gpt-5.6-luna / low`，显式模型覆盖仍有效；依据此前 CLI 账号目录修正，不能用桌面可选型号推断 CLI 可用性，真实出图仍需实机验收。Mac 复制会话诊断在点击时开启剪贴板写入，异步等待冻结会话的完整报告，查询失败或拒绝写入不报成功。该两项未提交修复已随本轮保全。
 - **Mac 源码分支。** Mac 与 Windows 统一在 `dev` 开发，`mac@13fdfdb2` 保留为历史归档，停止新增业务提交。历史 `mac` 存档需列出相对远端基线的完整内容和跨端说明，经用户明确确认后再推送；范围变化须重新确认。[收口与验收](macOS/DEV-CONVERGENCE-2026-11-24.md)
 
-- **界面改版先网页确认。** 先提供独立网页示意，经用户确认后接正式组件。沿用工业制图主题和共用素材卡、菜单、焦点及悬浮反馈，保留媒体几何和交互。[设计规范](dev-doc/UI-DESIGN-SPEC.md) · [UI 复用](dev-doc/reuse/UI.md)
-- **素材与编辑。** 素材库、详情和画板复用媒体预览及播放。首页、画板和文本工作区共用左侧栏，按分栏和项目上下文记忆模式、层级目标和收起状态。层级模式支持全部素材、项目及文件夹，标签模式使用全局标签。截图、标注、文本、视频采集及多选遵循各专项的输入、取消与恢复规则。[桌面复用](dev-doc/reuse/DESKTOP.md) · [素材库设计](dev-doc/UI-DESIGN-SPEC.md#71-素材库) · [媒体](dev-doc/VIDEO-MEDIA.md) · [文本](dev-doc/TEXT-LIBRARY.md)
+- **界面改版先网页确认。** 先提供独立网页示意，经用户确认后接正式组件。沿用工业制图主题和共用素材卡、菜单、焦点及悬浮反馈，保留媒体几何和交互。[设计规范](dev-doc/UI-DESIGN-SPEC.md) · [公共复用](dev-doc/REUSE-INDEX.md)
+- **素材与编辑。** 素材库、详情和画板复用媒体预览及播放。首页、画板和文本工作区共用左侧栏，按分栏和项目上下文记忆模式、层级目标和收起状态。层级模式支持全部素材、项目及文件夹，标签模式使用全局标签。截图、标注、文本、视频采集及多选遵循各专项的输入、取消与恢复规则。[公共复用](dev-doc/REUSE-INDEX.md) · [素材库设计](dev-doc/UI-DESIGN-SPEC.md#71-素材库) · [媒体](dev-doc/VIDEO-MEDIA.md) · [文本](dev-doc/TEXT-LIBRARY.md)
 - **文本编辑器工具栏。** 固定栏保留写作常用格式、插入素材、Agent 和导出。表格、代码和其他块操作从 `/` 进入。选区浮动栏可自选并排序最多 8 个富格式，本机记忆顺序，素材详情与放大工作区共用。「更多」保留本机评论与修订。窄窗按编辑区宽度收纳操作。[文本工具栏](dev-doc/TEXT-LIBRARY.md#文本工具栏)
 - **音频裁剪。** 调整入点或出点后，裁剪模式的播放及进度定位限制在选区内。暂停时按空格从入点播放，到出点停止。外部引用只能另存，覆盖受管原件时失效该版本的转录文稿。[音频素材](dev-doc/AUDIO-LIBRARY.md#音频详情与转录)
 - **探索与扩展。** 探索为一级入口，目录与素材流在左，网页在右。画板素材栏默认收起，右侧探索与一级探索共用原生网页和登录资料。拖放时冻结项目和落点。扩展沿浏览器会话及配对协议采集。网页内容不扩大 Agent 权限。入门引导暂时隐藏，历史项目、素材与进度保留。[探索](dev-doc/EMBEDDED-BROWSER.md) · [扩展](apps/extension/README.md) · [引导](dev-doc/ONBOARDING.md)

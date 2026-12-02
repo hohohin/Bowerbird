@@ -12,7 +12,7 @@
 
 Agent 卡片和对话详情中的 DeepSeek 模型与思考强度必须是明确值。缺省时使用 DeepSeek V4.1 Flash 和 `high`，本机 DSH 优先沿用用户上次在卡片中选用的模型与档位。菜单显示 `none`、`low`、`high` 和 `max`，其中 `none` 沿现有协议保存和发送为 `off`。
 
-旧 `deepseek-cloud` 与 `dsh-vps-v1` 新请求返回 426。旧卡片和草稿发新消息时映射到 DSH · Cloud，已受理原单仍用原协议、账号与键查询。Agent 卡片改动应同步验证三个 provider。独立异步 Agent Run 的入口见 [架构地图](Bowerbird开发计划.md#agent-与对话)。桌面安装包边界见 [发布记录](DESKTOP-UPDATES.md)。
+旧 `deepseek-cloud` 与 `dsh-vps-v1` 新请求返回 426。旧卡片和草稿发新消息时映射到 DSH · Cloud，已受理原单仍用原协议、账号与键查询。Agent 卡片改动应同步验证三个 provider。独立异步 Agent Run 的入口见 [统一 Harness](UNIFIED-AGENT-HARNESS-PLAN.md)。桌面安装包边界见 [发布记录](DESKTOP-UPDATES.md)。
 
 ### 视频片段检索与播放线（源码候选）
 

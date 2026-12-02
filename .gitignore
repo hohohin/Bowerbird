@@ -52,16 +52,11 @@ my-library/
 
 # 开发计划，文件
 dev-doc/*
-# Reuse map: keep the entry and reviewed pages visible without exposing other notes.
-!dev-doc/Bowerbird开发计划.md
-!dev-doc/reuse/
-dev-doc/reuse/*
-!dev-doc/reuse/UI.md
-!dev-doc/reuse/DESKTOP.md
-!dev-doc/reuse/SERVICES.md
-!dev-doc/reuse/ANNOTATION.md
-!dev-doc/reuse/REVIEW.md
+# Reuse index & annotation spec: keep reviewed entries visible without exposing other notes.
+!dev-doc/REUSE-INDEX.md
+!dev-doc/ANNOTATION.md
 !dev-doc/UI-DESIGN-SPEC.md
+!dev-doc/COLAB-COMPUTE.md
 !dev-doc/ui-design-spec/
 dev-doc/ui-design-spec/*
 !dev-doc/ui-design-spec/canvas-dark.png
