@@ -1,7 +1,7 @@
 import { contentInputPort } from "../lib/canvasContentInput";
 import { dragWire, canvasWirePath as path, type DragOffset } from "../lib/canvasDragPreview";
 import { readCanvasNote } from "../lib/canvasNotes";
-import { hiddenWorkflowSessionIds } from "../lib/canvasSessionOutputs";
+import { canvasOutputIsVideo } from "../lib/canvasNodePayload";
 import {
   generationInputNode, workflowBindingKey, workflowCardWidth, workflowPortY,
   type CanvasWorkflow, type WorkflowInput, type WorkflowNode,
@@ -33,6 +33,8 @@ interface WireLayerProps {
   cardPoint: (id: string, side: "output" | "input") => WirePoint | null;
   cardMounted: (id: string) => boolean;
   wireSelected: (id: string | undefined) => boolean;
+  hiddenWorkflowSessions: ReadonlySet<string>;
+  sessionOwners: ReadonlyMap<string, WorkflowNode>;
   sessionOutputsBySessionId: Map<string, CanvasNode[]>;
   outputPath: (from: { x: number; y: number; }, to: { x: number; y: number; }, drag?: DragOffset | undefined) => string;
   groupById: Map<string, MaterialAnchor>;
@@ -56,7 +58,7 @@ interface WireLayerProps {
 export const WorkflowWiresLayer = memo(function WorkflowWiresLayer({
   wireElement, document, workflowNodeMounted, collapsedAnchor, generationResultAnchors, conversationCards,
   graphById, embeddedPoint, visibleGraphNodeIds, materialById, cardPoint, cardMounted, wireSelected,
-  sessionOutputsBySessionId, outputPath, groupById, renderedNodes, frames, sourcePoint, displayPoint,
+  hiddenWorkflowSessions, sessionOwners, sessionOutputsBySessionId, outputPath, groupById, renderedNodes, frames, sourcePoint, displayPoint,
   portRect, scopedPoint, nodeDiagnostic, chooseDisconnect, pending, connection, draftElement,
   toBoardPoint, cursor, automatic, connectionMenu,
 }: WireLayerProps) {
@@ -64,6 +66,7 @@ export const WorkflowWiresLayer = memo(function WorkflowWiresLayer({
   return (
     <svg ref={wireElement} className="workflow-wires">
       {document.nodes.filter(node => workflowNodeMounted(node) && !collapsedAnchor(node.id) && (node.kind === "agent" || node.kind === "generation" && node.generation?.media !== "video")).flatMap(node => (node.sessionNodeIds ?? []).map(id => {
+        if (node.kind === "generation" && hiddenWorkflowSessions.has(id)) return null;
         const current = node.kind === "generation" && node.outputs.image?.nodeIds?.includes(id)
           ? generationResultAnchors.get(node.id) : undefined;
         const anchorId = current?.nodeId ?? conversationCards?.aliases.get(id) ?? id;
@@ -74,18 +77,18 @@ export const WorkflowWiresLayer = memo(function WorkflowWiresLayer({
         return session && cardMounted(anchorId) && from && to && <path key={`agent-session-${node.id}-${id}`} className={`is-image${wireSelected(node.id) || wireSelected(anchorId) ? " is-selected" : ""}`} data-workflow-session-link={id}
           data-workflow-generator={node.id} {...dragWire(from, withHighlightOwner(to, anchorId))} />;
       }))}
-      {document.nodes.filter(node => workflowNodeMounted(node) && !collapsedAnchor(node.id) && (node.kind === "generation" || node.kind === "comfy-video")).flatMap(node => {
-        const hiddenSessions = hiddenWorkflowSessionIds([node]);
-        if (!hiddenSessions.size) return [];
-        return [...hiddenSessions].flatMap(id =>
-          (sessionOutputsBySessionId.get(id) ?? []).flatMap(output => {
-            const anchorId = conversationCards?.aliases.get(output.id) ?? output.id;
-            const visible = materialById.get(anchorId) ?? conversationCards?.cards.get(anchorId)?.anchor;
-            if (!visible || !cardMounted(visible.id) || output.hiddenAt != null || conversationCards?.hiddenIds.has(anchorId)) return [];
-            const from = cardPoint(node.id, "output"), to = cardPoint(anchorId, "input");
-            return from && to && <path key={`generated-${node.id}-${output.id}`} className={`is-image${wireSelected(node.id) || wireSelected(visible.id) ? " is-selected" : ""}`} data-workflow-generated-link={output.id}
-              data-workflow-generator={node.id} {...dragWire(from, to, outputPath, true)} />;
-          }));
+      {[...sessionOutputsBySessionId].flatMap(([id, outputs]) => {
+        const node = sessionOwners.get(id);
+        if (!node || !workflowNodeMounted(node) || collapsedAnchor(node.id)) return [];
+        return outputs.flatMap(output => {
+          if (node.kind !== "comfy-video" && node.generation?.media !== "video" && !canvasOutputIsVideo(output)) return [];
+          const anchorId = conversationCards?.aliases.get(output.id) ?? output.id;
+          const visible = materialById.get(anchorId);
+          if (!visible || !cardMounted(visible.id) || conversationCards?.hiddenIds.has(anchorId)) return [];
+          const from = cardPoint(node.id, "output"), to = cardPoint(anchorId, "input");
+          return from && to && <path key={`generated-${node.id}-${output.id}`} className={`is-image${wireSelected(node.id) || wireSelected(visible.id) ? " is-selected" : ""}`} data-workflow-generated-link={output.id}
+            data-workflow-generator={node.id} {...dragWire(from, to, outputPath, true)} />;
+        });
       })}
       {document.nodes.filter(workflowNodeMounted).map(node => {
         const group = node.resultGroupId && groupById.get(node.resultGroupId);

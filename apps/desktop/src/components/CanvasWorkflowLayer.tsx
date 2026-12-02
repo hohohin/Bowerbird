@@ -72,7 +72,7 @@ function connectionForType(source: Connection, type?: WorkflowPort["type"]): Con
   return ["*latest", "*latest-image"].includes(source.cellId ?? "") && (type === "text" || type === "image")
     ? { ...source, cellId: type === "image" ? "*latest-image" : "*latest", type } : source;
 }
-export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, WorkflowLayerProps>(function CanvasWorkflowLayer({ projectId, provisional = false, diagnosticTarget = window.document.body, getZoom, settledZoom, opening = false, entryCardIds, deferredCandidateIds, materials, graphNodes, knownAssets, loadAssets = api.getAssetsByIds, visibleGraphNodeIds, conversationCards, selectedConversationOutputs, imageOnlyConversationIds, sessionHeights, generationCardAnchors, generationCardOrigins, generationActivities, activeGenerationIds, pinnedCardOffsets, peekCard, onPeekInteraction, onToggleGenerationPin, onConnectCollapsedGeneration, onUndoGenerationConnection, ensureMaterialized, toBoardPoint, onPlaced, selectedIds, panReady, onSelect, onNodesChanged, onTriggerArmedChange, onEdited, onOpenGeneration, onOpenAgent, getChatCardDefaults, onNewAgentChat, onDragStart, onDragMove, onDragEnd, onNodeMenu, onRemove }, ref) {
+export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, WorkflowLayerProps>(function CanvasWorkflowLayer({ projectId, provisional = false, diagnosticTarget = window.document.body, getZoom, settledZoom, opening = false, entryCardIds, deferredCandidateIds, materials, graphNodes, knownAssets, loadAssets = api.getAssetsByIds, visibleGraphNodeIds, hiddenWorkflowSessions, conversationCards, selectedConversationOutputs, imageOnlyConversationIds, sessionHeights, generationCardAnchors, generationCardOrigins, generationActivities, activeGenerationIds, pinnedCardOffsets, peekCard, onPeekInteraction, onToggleGenerationPin, onConnectCollapsedGeneration, onUndoGenerationConnection, ensureMaterialized, toBoardPoint, onPlaced, selectedIds, panReady, onSelect, onNodesChanged, onTriggerArmedChange, onEdited, onOpenGeneration, onOpenAgent, getChatCardDefaults, onNewAgentChat, onDragStart, onDragMove, onDragEnd, onNodeMenu, onRemove }, ref) {
   const controller = useMemo(() => canvasWorkflowController(projectId), [projectId]);
   const [geometryRevision, redraw] = useState(0);
   const [controllerRevision, setControllerRevision] = useState(0);
@@ -202,13 +202,19 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
     for (const item of materials) if (item.assetId && !result.has(item.assetId)) result.set(item.assetId, item);
     return result;
   }, [materials]);
+  const sessionIds = useMemo(() => hiddenWorkflowSessions ?? hiddenWorkflowSessionIds(document.nodes, graphNodes),
+    [hiddenWorkflowSessions, document.nodes, graphNodes]);
   const sessionOwners = useMemo(() => {
     const result = new Map<string, WorkflowNode>();
     for (const node of document.nodes) for (const id of workflowSessionIds([node])) {
-      if ((hiddenWorkflowSessionIds([node]).has(id) || conversationCards?.routedIds.has(id)) && !result.has(id)) result.set(id, node);
+      if ((sessionIds.has(id) || conversationCards?.routedIds.has(id)) && !result.has(id)) result.set(id, node);
+    }
+    for (const id of sessionIds) {
+      const source = generationCardOrigins.get(id);
+      if (source && !result.has(id)) result.set(id, source);
     }
     return result;
-  }, [document.nodes, conversationCards]);
+  }, [document.nodes, conversationCards, sessionIds, generationCardOrigins]);
   const nameCards = useMemo(() => [
     ...document.nodes.filter(node => !node.textTarget && !node.textSource).map(node => ({ id: node.id, title: workflowTitle(node) })),
     ...graphNodes.map(node => ({ id: node.id, title: node.kind === "note" ? (readCanvasNote(node).artboard ? "画板" : { text: "内容卡片", images: "内容卡片", document: "文本卡片", bubble: "气泡", section: "分区" }[readCanvasNote(node).note_type] ?? "内容卡片") : node.kind === "asset" ? materialById.get(node.id)?.audio ? "音频卡片" : materialById.get(node.id)?.video ? "视频卡片" : "图片卡片" : "会话卡片" })),
@@ -237,7 +243,6 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
     if (!controller.ready || controller.error || provisional || JSON.stringify(cardNames) === JSON.stringify(document.cardNames ?? {})) return;
     handle(controller.save({ ...controller.document, cardNames }));
   }, [controller, document, graphNodes, materials, provisional]);
-  const sessionIds = hiddenWorkflowSessionIds(document.nodes);
   const issue = controller.issue;
   const deliveryRunIds = new Set(workflowRuns(document).filter(run => {
     if (run.status !== "waiting" || run.loop) return false;
@@ -1501,6 +1506,7 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
   const cardPoint = useCallback((id: string, side: "input" | "output") => {
     id = collapsedAnchor(id)?.id ?? id;
     id = conversationCards?.aliases.get(id) ?? id;
+    if (sessionIds.has(id)) return null;
     const node = nodeById.get(id) ?? pendingCards.current.get(id)?.node;
     if (node && !node.textTarget && !node.textSource) {
       const point = displayPoint(node);
@@ -1513,7 +1519,7 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
     const note = "kind" in card && card.kind === "note" ? readCanvasNote(card) : null;
     const height = sessionHeights?.get(nativeId) ?? (note?.note_type === "document" ? canvasDocumentHeight(card.width) : card.height);
     return { x: card.x + (side === "output" ? card.width : 0), y: card.y + height / 2, owner: card.id, selected: wireSelected(id) };
-  }, [collapsedAnchor, conversationCards, nodeById, displayPoint, geometryRevision, materialById, graphById, groupById, sessionHeights, wireSelected]);
+  }, [collapsedAnchor, conversationCards, sessionIds, nodeById, displayPoint, geometryRevision, materialById, graphById, groupById, sessionHeights, wireSelected]);
   const sessionOwnerPoint = useCallback((id: string) => {
     const owner = sessionOwners.get(id);
     return owner ? cardPoint(owner.id, "output") : null;
@@ -1763,9 +1769,9 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
     pendingAgentCards, activeVideoJobs, flowIssues, providerIssues, loopPreviews]);
   const stagedCardContext = useCanvasEntryCardContext(entryCardContext, opening, entryCardContext);
   const sessionOutputsBySessionId = useMemo(() => {
-    const ids = hiddenWorkflowSessionIds(document.nodes);
-    return new Map(graphNodes.filter(session => ids.has(session.id)).map(session => [session.id, canvasSessionImages(session, graphNodes)]));
-  }, [document.nodes, graphNodes]);
+    return new Map(graphNodes.filter(session => sessionIds.has(session.id)).map(session => [session.id,
+      canvasSessionImages(session, graphNodes).filter(output => output.hiddenAt == null)]));
+  }, [sessionIds, graphNodes]);
   return <>
     {visibleGraphNodes.filter(node => cardMounted(node.id) && node.hiddenAt == null && (node.kind !== "asset" || materialById.has(node.id)) && !sessionIds.has(node.id) && !conversationCards?.hiddenIds.has(node.id)).map(node => {
       if (node.kind === "prompt" && collapsedAnchorOwners.has(node.id)) return null;
@@ -1784,7 +1790,8 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
       automatic={automatic} cardMounted={cardMounted} cardPoint={cardPoint} chooseDisconnect={cardChooseDisconnect} collapsedAnchor={collapsedAnchor}
       connection={connection} connectionMenu={connectionMenu} conversationCards={conversationCards} cursor={cursor}
       displayPoint={displayPoint} document={document} draftElement={draftElement} embeddedPoint={embeddedPoint} frames={frames}
-      generationResultAnchors={generationResultAnchors} graphById={graphById} sessionOutputsBySessionId={sessionOutputsBySessionId} groupById={groupById} materialById={materialById}
+      generationResultAnchors={generationResultAnchors} graphById={graphById} hiddenWorkflowSessions={sessionIds} sessionOwners={sessionOwners}
+      sessionOutputsBySessionId={sessionOutputsBySessionId} groupById={groupById} materialById={materialById}
       nodeDiagnostic={nodeDiagnostic} outputPath={outputPath} pending={pending} portRect={portRect} renderedNodes={renderedNodes}
       scopedPoint={scopedPoint} sourcePoint={sourcePoint} toBoardPoint={toBoardPoint} visibleGraphNodeIds={visibleGraphNodeIds} wireElement={wireElement}
       wireSelected={wireSelected} workflowNodeMounted={workflowNodeMounted} />

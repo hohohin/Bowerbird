@@ -687,13 +687,16 @@ export function CanvasWorkspace({
     }
     return byCard;
   }, [projectId, workflowRevision, workflowInteractive]);
-  const workflowHistoryIds = useMemo(() => hiddenWorkflowSessionIds(workflowNodes, shownGraph, genJobs), [workflowNodes, shownGraph, genJobs]);
   const containedOutputIds = useMemo(() => containedSessionOutputIds(shownGraph, workflowNodes), [shownGraph, workflowNodes]);
+  const containedConversationIds = useMemo(() => new Set([...containedOutputIds,
+    ...shownMaterials.flatMap(node => node.kind === "folder" ? node.assets.map(asset => asset.id) : [])]), [containedOutputIds, shownMaterials]);
+  const workflowHistoryIds = useMemo(() => hiddenWorkflowSessionIds(workflowNodes, shownGraph, genJobs, containedConversationIds),
+    [workflowNodes, shownGraph, genJobs, containedConversationIds]);
   const conversationCards = useMemo(() => canvasConversationCards(shownGraph, genJobs,
     new Set([...workflowHistoryIds, ...agentPromptGroupMap(shownGraph, graphEdges).keys(),
       ...shownGraph.filter(node => node.threadId && archivedThreadIds.has(node.threadId)).map(node => node.id)]),
-    new Set([...containedOutputIds, ...shownMaterials.filter(node => node.kind === "folder").flatMap(node => node.assets.map(asset => asset.id))]), contentRoutedWorkflowSessionIds(shownGraph, workflowNodes)),
-    [shownGraph, genJobs, workflowHistoryIds, graphEdges, archivedThreadIds, containedOutputIds, shownMaterials, workflowNodes]);
+    containedConversationIds, contentRoutedWorkflowSessionIds(shownGraph, workflowNodes)),
+    [shownGraph, genJobs, workflowHistoryIds, graphEdges, archivedThreadIds, containedConversationIds, workflowNodes]);
   const generationMedia = useMemo(() => {
     const standalone = new Set<string>(), delivered = new Set<string>();
     for (const node of shownMaterials) {
@@ -732,8 +735,11 @@ export function CanvasWorkspace({
     activity.running || activity.holdingPlacement || workflow?.startingAction(id) ? [id] : [])), [generationActivities, workflow, workflowRevision]);
   const [pinnedWorkflowCards, setPinnedWorkflowCards] = useState<ReadonlyMap<string, CanvasPoint & { attemptId?: string }>>(() => new Map());
   const [peekedCard, setPeekedCard] = useState<{ nodeId: string; anchorId: string } | null>(null);
-  const livePeekAnchor = peekedCard && (shownMaterials.find(node => node.id === peekedCard.anchorId)
-    ?? shownGraph.find(node => node.id === peekedCard.anchorId));
+  const livePeekAnchor = peekedCard && (activeGenerationIds.has(peekedCard.nodeId)
+    || generationCardProjection.anchors.get(peekedCard.nodeId)?.id === peekedCard.anchorId)
+    ? shownMaterials.find(node => node.id === peekedCard.anchorId)
+      ?? shownGraph.find(node => node.id === peekedCard.anchorId && node.hiddenAt == null)
+    : undefined;
   const peekInteraction = useRef<{ anchor: HTMLElement; composing: boolean; point?: CanvasPoint; attemptId?: string } | null>(null);
   const peekAnchorPoint = livePeekAnchor ?? (peekedCard && activeGenerationIds.has(peekedCard.nodeId) ? peekInteraction.current?.point : undefined);
   useLayoutEffect(() => {
@@ -893,7 +899,7 @@ export function CanvasWorkspace({
     const running = genJobs[summary.jobId]?.running ?? ["running", "querying", "queued"].includes(summary.status);
     const images = conversationImages(id);
     return images.length && (running ? images.some(image => !isVideoPath(image.storePath))
-      : summary.status === "done" || summary.status === "failed") ? [id] : [];
+      : ["done", "failed", "cancelled", "canceled", "stopped", "cancelled_local"].includes(summary.status)) ? [id] : [];
   })), [conversationCards, genJobs, conversationImagesById]);
   function displayedMaterial(node: CanvasNode): CanvasNode {
     if (node.kind !== "asset") return node;
@@ -2862,11 +2868,13 @@ export function CanvasWorkspace({
   }
 
   function selectionAnchors(materials = nodesRef.current, graph = graphNodesRef.current) {
-    const workflowIds = new Set(canvasWorkflowController(activeCanvasRef.current.id).document.nodes.map(node => node.id));
+    const workflowNodes = canvasWorkflowController(activeCanvasRef.current.id).document.nodes;
+    const workflowIds = new Set(workflowNodes.map(node => node.id));
     const archived = new Set(threads.filter((thread) => thread.archivedAt != null).map((thread) => thread.id));
     const agentPrompts = agentPromptGroupMap(graph, graphEdges);
-    const contained = containedSessionOutputIds(graph, canvasWorkflowController(activeCanvasRef.current.id).document.nodes);
-    const historyIds = hiddenWorkflowSessionIds(canvasWorkflowController(activeCanvasRef.current.id).document.nodes, graph, useStore.getState().genJobs);
+    const contained = new Set([...containedSessionOutputIds(graph, workflowNodes),
+      ...materials.flatMap(node => node.kind === "folder" ? node.assets.map(asset => asset.id) : [])]);
+    const historyIds = hiddenWorkflowSessionIds(workflowNodes, graph, useStore.getState().genJobs, contained);
     return [
       ...(workflowRef.current?.bounds() ?? []).map(node => ({ id: node.id, order: 9000, rect: node })),
       ...materials.filter(node => !contained.has(node.id) && !conversationCardsRef.current.hiddenIds.has(node.id)).map((node) => ({ id: node.id, order: node.order, rect: nodeRect(node) })),
@@ -6113,7 +6121,7 @@ export function CanvasWorkspace({
               moving={!!activeDragId} anchors={selectionAnchors} toBoard={toBoardPoint} onOpen={videoSequence.open}
               onDisconnect={(s,left,right)=>{void videoSequence.edit(s.id,{type:"disconnect_slots",leftSlotId:left,rightSlotId:right},s.revision).catch(e=>notifyError(e,"未能断开连线"));}}
               onBridge={(s,left,right)=>createSequenceCard(s,left,right)}/>
-            {projectId && workflowInteractive && <CanvasWorkflowLayer key={projectId} ref={workflowRef} projectId={projectId} provisional={!activeCanvas.materialized} toBoardPoint={toBoardPoint} getZoom={readCanvasZoom} settledZoom={zoom} opening={opening} entryCardIds={entryCardIds} deferredCandidateIds={deferredCandidateIds} graphNodes={nonChatGraphNodes} visibleGraphNodeIds={visibleGraphNodeIds} conversationCards={conversationCards} selectedConversationOutputs={selectedConversationOutputs} imageOnlyConversationIds={imageOnlyConversationIds} sessionHeights={sessionHeights} generationCardAnchors={generationCardProjection.anchors} pinnedCardOffsets={pinnedCardOffsets}
+            {projectId && workflowInteractive && <CanvasWorkflowLayer key={projectId} ref={workflowRef} projectId={projectId} provisional={!activeCanvas.materialized} toBoardPoint={toBoardPoint} getZoom={readCanvasZoom} settledZoom={zoom} opening={opening} entryCardIds={entryCardIds} deferredCandidateIds={deferredCandidateIds} graphNodes={nonChatGraphNodes} visibleGraphNodeIds={visibleGraphNodeIds} hiddenWorkflowSessions={workflowHistoryIds} conversationCards={conversationCards} selectedConversationOutputs={selectedConversationOutputs} imageOnlyConversationIds={imageOnlyConversationIds} sessionHeights={sessionHeights} generationCardAnchors={generationCardProjection.anchors} pinnedCardOffsets={pinnedCardOffsets}
               generationCardOrigins={generationCardProjection.origins} onTriggerArmedChange={setTriggerArmed}
               peekCard={peekedCard && peekAnchorPoint ? { ...peekedCard, point: peekAnchorPoint } : undefined}
               generationActivities={generationActivities} activeGenerationIds={activeGenerationIds}

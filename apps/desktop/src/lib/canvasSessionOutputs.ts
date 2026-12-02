@@ -37,7 +37,7 @@ export function submittedTurnState(id: string, nodes: readonly CanvasNode[]): "p
   const turn = getCanvasSnapshotIndex(nodes).visibleSessions.get(id);
   if (!turn) return "closed";
   const status = payload(turn).status;
-  if (status && ["failed", "cancelled", "canceled", "stopped"].includes(status)) return "closed";
+  if (status && ["failed", "cancelled", "canceled", "stopped", "cancelled_local"].includes(status)) return "closed";
   return canvasSessionCompleted(turn, nodes) ? "done" : "pending";
 }
 
@@ -133,7 +133,7 @@ export function workflowGenerationActivity(node: WorkflowNode, run: WorkflowRun 
   const live = !!turn && !!job?.running && job.turns[job.turns.length - 1] === turn;
   const sessionStatus = data?.status;
   const error = !live ? turn?.error ?? step?.error : undefined;
-  const cancelled = ["cancelled", "canceled", "stopped"].includes(sessionStatus ?? "") || step?.comfyCancelled
+  const cancelled = ["cancelled", "canceled", "stopped", "cancelled_local"].includes(sessionStatus ?? "") || step?.comfyCancelled
     || run?.status === "stopped" && !submitted && !live;
   const failed = !cancelled && (sessionStatus === "failed" || step?.status === "failed" || !!turn?.error && !live);
   const completed = sessionStatus === "done" || !live && !!turn?.images?.length || videoGenerationCard(node) && step?.status === "done";
@@ -220,26 +220,64 @@ function generationOrigins(workflow: readonly WorkflowNode[], nodes: readonly Ca
   return origins;
 }
 
-/** Video cards retain history-only presentation. Do not show an extra placeholder for a first image run. */
+/** Show image sessions only when they deliver a result or belong to a visible gallery. */
 export function hiddenWorkflowSessionIds(workflow: readonly WorkflowNode[], nodes: readonly CanvasNode[] = [],
-  jobs: Readonly<Record<string, GenJob>> = {}) {
+  jobs: Readonly<Record<string, GenJob>> = {}, contained: ReadonlySet<string> = new Set()) {
   const hidden = workflowSessionIds(workflow.filter(videoGenerationCard));
   if (!nodes.length) return hidden;
+  const { visibleSessions } = getCanvasSnapshotIndex(nodes);
+  const deliveredBySession = new Map<string, CanvasNode[]>();
+  const delivered = (session: CanvasNode) => {
+    const outputs = deliveredBySession.get(session.id)
+      ?? canvasSessionImages(session, nodes).filter(output => output.hiddenAt == null && !contained.has(output.id));
+    deliveredBySession.set(session.id, outputs);
+    return outputs;
+  };
   const owned = workflowSessionIds(workflow);
-  for (const node of nodes) {
-    if (node.kind !== "prompt" || !owned.has(node.id)) continue;
-    const delivered = canvasSessionImages(node, nodes);
-    if (delivered.some(canvasOutputIsVideo)) hidden.add(node.id);
-    else if (delivered.some(output => output.outputIsVideo === false)) hidden.delete(node.id);
+  for (const [id, session] of visibleSessions) {
+    if (!owned.has(id)) continue;
+    const outputs = delivered(session);
+    if (outputs.some(canvasOutputIsVideo)) hidden.add(id);
+    else if (outputs.some(output => output.outputIsVideo === false)) hidden.delete(id);
   }
   const imageCards = workflow.filter(ordinaryImageCard);
   const origins = generationOrigins(imageCards, nodes);
-  const hasOutput = new Set(nodes.filter(workflowMediaOutput).map(node => origins.get(node.id)?.id));
+  const sessionsBySource = new Map<WorkflowNode, Set<CanvasNode>>();
+  for (const session of visibleSessions.values()) {
+    const source = origins.get(session.id);
+    if (!source) continue;
+    const sessions = sessionsBySource.get(source) ?? new Set<CanvasNode>();
+    sessions.add(session);
+    sessionsBySource.set(source, sessions);
+  }
+  const groupKey = (session: CanvasNode) => {
+    const turn = payload(session);
+    const group = turn.workflow_generation_group || turn.conversation_id || (turn.job_id && jobs[turn.job_id]?.conversationId) || turn.job_id;
+    if (group && !group.startsWith("asset:")) return JSON.stringify([session.projectId, group]);
+  };
   for (const source of imageCards) {
-    const active = workflowActiveSession(source);
-    if (!active || hasOutput.has(source.id)) continue;
-    const activity = workflowGenerationActivity(source, undefined, nodes, jobs);
-    if (activity.running || activity.failed) hidden.add(active);
+    const sessions = sessionsBySource.get(source) ?? new Set<CanvasNode>();
+    for (const id of generationSessions(source)) {
+      const session = id && visibleSessions.get(id);
+      if (session) sessions.add(session);
+    }
+    const galleries = new Set<string>();
+    for (const session of sessions) {
+      const key = groupKey(session);
+      if (key && !hidden.has(session.id) && payload(session).generation_group_dissolved !== true
+        && delivered(session).some(output => origins.get(output.id) === source && payload(output).generation_group_dissolved !== true)) {
+        galleries.add(key);
+      }
+    }
+    for (const session of sessions) {
+      const turn = payload(session);
+      const key = groupKey(session);
+      const video = (turn.job_id && jobs[turn.job_id]?.media === "video")
+        || (typeof turn.provider === "string" && turn.provider.startsWith("bowerbird-cloud-video_"));
+      if (turn.generation_group_dissolved === true || !delivered(session).length && (video || !key || !galleries.has(key))) {
+        hidden.add(session.id);
+      }
+    }
   }
   return hidden;
 }

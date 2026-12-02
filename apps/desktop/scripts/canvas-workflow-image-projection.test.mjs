@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 
-const server = await createServer({ configFile: false, cacheDir: '.tmp/workflow-image-projection-vite',
+const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false, cacheDir: '.tmp/workflow-image-projection-vite',
   server: { middlewareMode: true, hmr: false, watch: null } });
 try {
-  const { hiddenWorkflowSessionIds, workflowGenerationCardProjection, workflowGenerationActivity } =
+  const { hiddenWorkflowSessionIds, submittedTurnState, workflowGenerationCardProjection, workflowGenerationActivity } =
     await server.ssrLoadModule('/src/lib/canvasSessionOutputs.ts');
   const { canvasConversationCards } = await server.ssrLoadModule('/src/lib/canvasConversationCards.ts');
   const { newWorkflowNode } = await server.ssrLoadModule('/src/lib/canvasWorkflow.ts');
-  const { firstWorkflowVideoOutputPoint, workflowArrangementEdges } = await server.ssrLoadModule('/src/lib/canvasOutputPlacement.ts');
+  const { canvasOutputObstacles, firstWorkflowVideoOutputPoint, workflowArrangementEdges } = await server.ssrLoadModule('/src/lib/canvasOutputPlacement.ts');
   const group = 'workflow:["p","generator"]';
   const node = (id, kind, data, createdAt = 0) => ({ id, kind, projectId: 'p', hiddenAt: null, createdAt, payloadJson: JSON.stringify(data) });
   const session = (id, job, status, extra = {}, createdAt = 0) => node(id, 'prompt',
@@ -48,6 +49,36 @@ try {
   assert.deepEqual([...hiddenWorkflowSessionIds([workflow], [failed])], ['second'], 'first failure belongs to the generation card');
   assert.equal(hiddenWorkflowSessionIds([workflow], [first, firstImage, failed]).has('second'), false, 'rerun failure stays on the existing gallery');
   assert.equal(projection([first, firstImage, failed]).anchors.get('generator')?.id, 'first');
+  const firstFailed = session('first', 'job1', 'failed');
+  const hidden = (nodes, source = workflow, jobs = {}, contained) => [...hiddenWorkflowSessionIds([source], nodes, jobs, contained)].sort();
+  assert.deepEqual(hidden([firstFailed, failed]), ['first', 'second'], 'consecutive failures are all history');
+  assert.deepEqual(hidden([firstFailed], { ...workflow, activeSessionNodeId: null, outputs: {} }), ['first'], 'retry preparation keeps the prior failure hidden');
+  assert.deepEqual(hidden([firstFailed], { ...workflow, sessionNodeIds: [], activeSessionNodeId: null, outputs: {} }), ['first'], 'native producer metadata recovers ownership');
+  const independent = session('independent', 'independent-job', 'failed', { workflow_generation_group: undefined });
+  assert.deepEqual(hidden([independent]), [], 'an independent failed creation retains its session');
+  for (const status of ['cancelled', 'canceled', 'stopped', 'cancelled_local']) {
+    const stopped = session('second', 'job2', status);
+    assert.deepEqual(hidden([stopped]), ['second'], status);
+    assert.deepEqual(hidden([first, firstImage, stopped]), [], `${status} joins the existing gallery`);
+    assert.equal(submittedTurnState(stopped.id, [stopped]), 'closed');
+    assert.equal(workflowGenerationActivity(workflow, undefined, [stopped], {}).terminal, 'cancelled');
+  }
+  const dissolved = { generation_group_dissolved: true };
+  for (const status of ['failed', 'running', 'cancelled_local']) {
+    assert.deepEqual(hidden([session('first', 'job1', 'done', dissolved), firstImage, session('second', 'job2', status)]), ['first', 'second'], status);
+    assert.deepEqual(hidden([first, { ...firstImage, payloadJson: JSON.stringify({ ...JSON.parse(firstImage.payloadJson), ...dissolved }) }, failed]), ['second'],
+      'a dissolved output does not keep an empty turn in the group');
+  }
+  assert.deepEqual(hidden([first, { ...firstImage, hiddenAt: 4 }, failed]), ['first', 'second'], 'deleted output is history');
+  assert.deepEqual(hidden([first, firstImage, failed], workflow, {}, new Set([firstImage.id])), ['first', 'second'], 'contained output cannot support a free-standing session');
+  assert.deepEqual(hidden([first, firstImage, session('second', 'job2', 'failed', { workflow_generation_group: 'another-group' })]), ['second']);
+  assert.deepEqual(hidden([first, firstImage, failed], workflow, { job2: { media: 'video' } }), ['second'], 'failed video does not join the image gallery after switching mode');
+  assert.deepEqual(hidden([session('second', 'job2', 'failed', { provider: 'bowerbird-cloud-video_seedance25_720p' }), first, firstImage]), ['second']);
+  const legacyTurns = [session('first', 'job1', 'done', { workflow_generation_group: undefined }), firstImage,
+    session('second', 'job2', 'failed', { workflow_generation_group: undefined, conversation_id: 'legacy-gallery' })];
+  assert.deepEqual(hidden(legacyTurns, workflow, { job1: { conversationId: 'legacy-gallery' } }), [], 'legacy conversation fallback finds the visible same-source gallery');
+  assert.deepEqual(hidden(legacyTurns, { ...workflow, sessionNodeIds: ['second'] }, { job1: { conversationId: 'legacy-gallery' } }), ['second'],
+    'a shared conversation key cannot borrow an independent turn’s output');
   const cancelled = session('second', 'job2', 'cancelled', {}, 2);
   const liveError = { job2: { running: false, turns: [{ turnKey: 'second', error: 'stopped' }] } };
   assert.equal(activity(undefined, [cancelled], liveError).failed, false);
@@ -82,12 +113,21 @@ try {
     cells: [[{ id: 'cell', text: '', content_type: 'image' }]] });
   const writer = { ...newWorkflowNode('text', 0, 0, ''), id: 'writer', inputs: { image: [{ nodeId: 'generator', portId: 'image' }] },
     textTarget: { nodeId: 'table', cellId: 'cell', image: true } };
+  const obstacleSnapshot = { threads: [], groups: [], nodes: [first, firstImage, failed], groupItems: [{ nodeId: firstImage.id }] };
+  assert.equal(canvasOutputObstacles(obstacleSnapshot, [workflow]).length, 1, 'folder contents and their invisible sessions reserve no placement rectangles');
+  const filledTable = { ...table, payloadJson: JSON.stringify({ note_type: 'images', cells: [[{ id: 'cell', content_type: 'image',
+    image_refs: [{ asset_id: firstImage.assetId, token: '@图片1' }] }]] }) };
+  const contentWorkflow = [{ ...workflow, activeSessionNodeId: first.id }, writer];
+  assert.equal(canvasOutputObstacles({ ...obstacleSnapshot, nodes: [...obstacleSnapshot.nodes, filledTable], groupItems: [] }, contentWorkflow).length, 2,
+    'only the generator and content card occupy space when the output is retained in a cell');
   assert.equal(projection([first, firstImage], [loop, { ...workflow, inputs: { image: [{ nodeId: 'loop' }] } }]).anchors.size, 0);
   assert.equal(projection([first, firstImage], [workflow, trigger]).anchors.size, 0);
   assert.equal(projection([first, firstImage, table], [workflow, writer]).anchors.size, 0);
   assert.equal(projection([first, firstImage], [workflow], { runs: [{ status: 'running', steps: {}, loop: { bodyIds: ['generator'] } }] }).anchors.size, 0);
 
   const remote = { ...workflow, generation: { media: 'video' }, outputs: { image: { type: 'image', assetIds: ['clip'] } } };
+  assert.deepEqual([...hiddenWorkflowSessionIds([workflow])], []);
+  assert.deepEqual([...hiddenWorkflowSessionIds([remote])], ['first', 'second'], 'legacy callers without a snapshot get video history only');
   const remoteOutput = { ...image('gen-output:job1:first:clip', 'job1', 'first', 1), assetId: 'clip',
     payloadJson: JSON.stringify({ execution: { job_id: 'job1', turn_key: 'first' }, snapshot: { name: 'clip' } }) };
   const local = { ...newWorkflowNode('comfy-video', 120, 80, ''), id: 'local' };
