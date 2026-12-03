@@ -356,6 +356,40 @@ pub async fn video_shots_resume(
     );
     progress(&db, &paths, &asset_id, &source_hash)
 }
+async fn discard_queue(
+    db: &Database,
+    paths: &LibraryPaths,
+    auth: &AuthClient,
+    asset_id: &str,
+    source_hash: &str,
+) -> AppResult<Progress> {
+    let _guard = activity(paths, asset_id, source_hash)?;
+    let (mut q, _) = store::load(db, asset_id, source_hash)?
+        .ok_or_else(|| err("没有待放弃的镜头任务"))?;
+    if owner(auth)? != q.quote.owner {
+        return Err(err("请使用原账号放弃镜头任务"));
+    }
+    if !matches!(q.status.as_str(), "interrupted" | "running") {
+        return Err(err("只能放弃已中断的镜头任务"));
+    }
+    q.status = "failed".into();
+    q.error = Some("已放弃上次中断的镜头任务，已完成镜头已保留。".into());
+    let _ = tokio::fs::remove_dir_all(paths.root.join("video-shots").join(&q.id)).await;
+    store::save(db, asset_id, &q)?;
+    progress(db, paths, asset_id, source_hash)
+}
+
+#[tauri::command]
+pub async fn video_shots_discard(
+    db: State<'_, Arc<Database>>,
+    paths: State<'_, Arc<LibraryPaths>>,
+    auth: State<'_, AuthClient>,
+    asset_id: String,
+    source_hash: String,
+) -> AppResult<Progress> {
+    discard_queue(&db, &paths, &auth, &asset_id, &source_hash).await
+}
+
 fn launch(
     app: AppHandle,
     db: Arc<Database>,
@@ -527,6 +561,10 @@ async fn remote(
         }
         value = reply;
     } else if !status.is_success() {
+        if status == StatusCode::NOT_FOUND && q.items[i].job.is_some() {
+            q.status = "failed".into();
+            return Err(err("原镜头任务已过期或不存在，请重新分析"));
+        }
         return Err(err("暂时无法查询原任务，请稍后恢复"));
     }
     let job = transport::parse_response(
@@ -609,6 +647,10 @@ async fn remote(
             .request(json!({"action":"library-shot-get","job_id":job.job_id}))
             .await?;
         if !status.is_success() {
+            if status == StatusCode::NOT_FOUND && q.items[i].job.is_some() {
+                q.status = "failed".into();
+                return Err(err("原镜头任务已过期或不存在，请重新分析"));
+            }
             return Err(err("暂时无法查询原任务"));
         }
         value = reply;

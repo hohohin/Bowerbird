@@ -167,10 +167,7 @@ pub async fn video_text_tags_start(
     if auth.snapshot().user_id.as_deref() != Some(expected_user_id.as_str()) {
         return Err(VideoTextTagError::local("账号已切换，请在原账号查看打标签结果"));
     }
-    let invalid = || VideoTextTagError::local("视频打标签结果无效，请刷新标签列表");
-    let matched: Vec<String> = serde_json::from_value(result["matched_label_ids"].clone()).map_err(|_| invalid())?;
-    let actual_milli = result["actual_milli"].as_u64().and_then(|amount| u32::try_from(amount).ok())
-        .filter(|amount| (1..=expected_credits.saturating_mul(1000)).contains(amount)).ok_or_else(invalid)?;
+    let (matched, actual_milli) = parse_video_text_judge_outcome(&result, expected_credits)?;
     let db = db.inner().clone();
     let auth = auth.inner().clone();
     let applied_count = tokio::task::spawn_blocking(move || auth.with_current_user(&expected_user_id,
@@ -182,11 +179,39 @@ pub async fn video_text_tags_start(
     Ok(VideoTextTagOutcome { applied_count, actual_milli })
 }
 
+fn parse_video_text_judge_outcome(
+    result: &Value,
+    expected_credits: u32,
+) -> Result<(Vec<String>, u32), VideoTextTagError> {
+    let invalid = || VideoTextTagError::local("视频打标签结果无效，请刷新标签列表");
+    let matched = serde_json::from_value(result["matched_label_ids"].clone()).map_err(|_| invalid())?;
+    let actual_milli = result["actual_milli"].as_u64()
+        .and_then(|amount| u32::try_from(amount).ok())
+        .filter(|amount| (0..=expected_credits.saturating_mul(1000)).contains(amount))
+        .ok_or_else(invalid)?;
+    Ok((matched, actual_milli))
+}
+
 #[cfg(test)]
 mod video_text_tags_tests {
     use super::*;
     use crate::commands::video_asset_revision::FileStamp;
     use serde_json::json;
+
+    #[test]
+    fn settlement_accepts_zero_through_the_quoted_maximum() {
+        for amount in [0, 2000] {
+            let result = json!({"matched_label_ids":["tag"], "actual_milli":amount});
+            assert_eq!(parse_video_text_judge_outcome(&result, 2).ok(), Some((vec!["tag".into()], amount)));
+        }
+        for result in [
+            json!({"matched_label_ids":[], "actual_milli":2001}),
+            json!({"matched_label_ids":[], "actual_milli":-1}),
+            json!({"matched_label_ids":[]}),
+        ] {
+            assert_eq!(parse_video_text_judge_outcome(&result, 2).unwrap_err().message, "视频打标签结果无效，请刷新标签列表");
+        }
+    }
 
     #[test]
     fn current_transcript_and_description_are_independent_and_service_stays_closed() {

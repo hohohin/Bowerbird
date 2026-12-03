@@ -34,6 +34,7 @@ try {
     const asset={id:"fetched",name:"采集样片.mp4",source:"imported",ext:"mp4",duration:2,store_path:"/"+path+"/video.mp4"};
     const tasks=[{id:"manual",kind:"douyin",state:"ready",sourceUrl:"手动采集",autoSave:false}];
     let failSave=true;
+    window.shotProgress={status:"idle",remaining:[],stopping:false,error:null};
     window.toolCalls=[];
     window.__TAURI_INTERNALS__.invoke=async(name,args={})=>{
       if(name==="video_collection" && args.projectId==="p"){
@@ -57,7 +58,12 @@ try {
       }
       if(name==="get_assets_by_ids" && args.assetIds.includes(asset.id))return [asset];
       if(name==="video_shots_get")return {sourceHash:"version",durationMs:2000,revision:1,threshold:.35,cuts:[],selected:[],results:{},canUndo:false,undoCuts:null};
-      if(name==="video_shots_progress")return {status:"idle",remaining:[],stopping:false,error:null};
+      if(name==="video_shots_progress")return structuredClone(window.shotProgress);
+      if(name==="video_shots_discard"){
+        window.toolCalls.push({action:name,data:args});
+        window.shotProgress={status:"failed",remaining:[],stopping:false,error:"已放弃上次中断的镜头任务，已完成镜头已保留。"};
+        return structuredClone(window.shotProgress);
+      }
       if(name==="video_shots_frame")return "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
       return ipc(name,args);
     };
@@ -81,10 +87,32 @@ try {
   await page.waitForFunction(()=>window.toolCalls.filter(c=>c.action==="list").length>=3);
   assert.equal(await page.evaluate(()=>window.toolCalls.filter(c=>c.action==="save").length),1);
   await button(dialog,"保存到素材库").click();
+  await page.evaluate(()=>{
+    window.shotProgress={status:"interrupted",remaining:["0-2000"],stopping:false,error:"上次连接中断"};
+  });
   await button(dialog,"打开复刻").click();
   const panel=page.getByRole("dialog",{name:"视频分析工作区"}).getByRole("region",{name:"复刻",exact:true});
   await panel.getByText("镜头 01",{exact:true}).first().waitFor();
+  const resume=button(panel,"按原任务恢复");
+  const discard=button(panel,"放弃原任务");
+  const confirm=page.getByRole("dialog",{name:"确认放弃原任务",exact:true});
+  const shot=panel.locator(".shot-strip").getByRole("checkbox");
+  const discardCalls=()=>page.evaluate(()=>window.toolCalls.filter(c=>c.action==="video_shots_discard").map(c=>c.data));
+  await resume.waitFor();
+  assert.ok(await shot.isDisabled());
+  await discard.click();
+  await confirm.getByText("已完成的镜头结果会保留；若原云端任务仍在处理中，放弃后将无法取回当前镜头的结果。",{exact:true}).waitFor();
+  await button(confirm,"取消").click();
+  await confirm.waitFor({state:"hidden"});
+  assert.deepEqual(await discardCalls(),[]);
+  await discard.click();
+  await button(confirm,"确认放弃").click();
+  await confirm.waitFor({state:"hidden"});
+  await panel.getByText("已放弃上次中断的镜头任务，已完成镜头已保留。",{exact:true}).waitFor();
+  assert.deepEqual(await discardCalls(),[{assetId:"fetched",sourceHash:"version"}]);
+  assert.ok(await resume.isHidden() && await discard.isHidden());
+  assert.ok(await shot.isEnabled());
   assert.deepEqual(await page.evaluate(()=>window.toolCalls.filter(c=>c.action==="save").map(c=>c.data.id)),["desktop-tool","desktop-tool"]);
   assert.deepEqual(errors,[]);
-  console.log("PASS toolbox capture, read-only historical case and enhanced shots, opt-in auto-save, bounded failure/retry, direct asset replication");
+  console.log("PASS toolbox capture, read-only historical case and enhanced shots, opt-in auto-save, bounded failure/retry, direct asset replication, interrupted shot discard");
 } finally {await browser.close();await server.close();}

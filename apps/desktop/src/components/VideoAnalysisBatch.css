@@ -34,6 +34,20 @@
 .video-batch-submodes label { padding: 6px 12px; }
 .video-batch-content input { accent-color: var(--bb-blue); }
 .video-batch-current { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.video-batch-active-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.video-batch-active-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(60%);
+  align-items: baseline;
+  gap: 8px;
+}
+.video-batch-active-item > :last-child { text-align: end; overflow-wrap: anywhere; }
 .video-batch-summary, .video-batch-total { border-top: 1px solid var(--bb-line); padding-top: 10px; }
 .video-batch-summary, .video-batch-status { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
 .video-batch-total { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; font-weight: 600; }

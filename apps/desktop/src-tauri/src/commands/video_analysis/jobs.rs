@@ -133,11 +133,14 @@ impl Record {
             segment_count: segment_count(self.duration_ms),
             completed_segments: self.descriptions.len(),
             cloud_pending: self.unfinished_admission(),
-            error: self.error.clone(),
+            error: if self.terminal && self.error.as_deref() == Some("该分析任务已结束，请核对云端任务和账本") {
+                Some("上次画面分析未能完成，可重新开始分析。".into())
+            } else {
+                self.error.clone()
+            },
             quote_required: self.status != Status::Completed
                 && !self.unfinished_admission()
-                && !active
-                && !self.terminal,
+                && !active,
             price_changed: self.price_changed,
             actual_milli: self.actual_milli,
         }
@@ -310,9 +313,6 @@ async fn analysis_quote(
     let (path, version) = local_source(db.clone(), asset_id.to_owned()).await?;
     let owner = auth.snapshot().user_id;
     let existing = load(db, asset_id)?.filter(|record| record.version == version);
-    if existing.as_ref().is_some_and(|record| record.terminal) {
-        return Err(invalid("原画面分析任务已结束，请先核对云端任务和账本"));
-    }
     let pending = existing.as_ref().filter(|record| record.unfinished_admission());
     if pending.is_some_and(|record| Some(record.owner.as_str()) != owner.as_deref()) {
         return Err(invalid("此视频有待恢复的分析，请登录原账号"));
@@ -483,13 +483,10 @@ pub async fn video_analysis_start(
     let duration_ms = transport::duration(&path, true).await?;
     let previous = load(&db, &asset_id)?.filter(|record| record.source_hash == full_hash);
     let mut record = if let Some(previous) =
-        previous.filter(|record| record.unfinished_admission() || record.terminal)
+        previous.filter(|record| record.unfinished_admission())
     {
         if previous.owner != owner || previous.duration_ms != duration_ms {
             return Err(invalid("原分析任务需要原账号和未变化的视频"));
-        }
-        if previous.terminal {
-            return Ok(previous.progress(false));
         }
         previous
     } else {
@@ -727,9 +724,17 @@ async fn finish(
             }
             "failed" | "cancelled" | "expired" => {
                 record.terminal = true;
+                record.pending = None;
                 let _ = tokio::fs::remove_file(&proxy).await;
                 let _ = tokio::fs::remove_dir(&scratch).await;
-                return Err(invalid("该分析任务已结束，请核对云端任务和账本"));
+                tracing::warn!(job_id = %job.job_id, status = %job.status,
+                    code = job.error.as_ref().and_then(|error| error.code.as_deref()), "cloud video analysis ended");
+                let fallback = if job.refunded() {
+                    "云端画面分析未完成，预扣积分已退回，请重新分析"
+                } else {
+                    "上次画面分析未能完成，请重新核对并开始分析"
+                };
+                return Err(invalid(&job.error_message(fallback)));
             }
             _ => return Err(invalid("云端分析结果未确认，请恢复原任务")),
         }
@@ -813,8 +818,7 @@ mod tests {
         assert!(cached_capabilities(&key, true).is_none());
     }
 
-    #[tokio::test]
-    async fn video_analysis_quote_reuses_saved_duration_for_current_version() {
+    fn quote_fixture() -> (tempfile::TempDir, Arc<Database>, PathBuf, Record) {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("video.mp4");
         // ffprobe cannot read this fixture, but its saved analysis is valid for the current version.
@@ -831,7 +835,7 @@ mod tests {
             schema_version: 1,
             plan_version: 1,
             source_hash,
-            version: version.clone(),
+            version,
             stamp,
             registration: registration(&db, "video").unwrap(),
             owner: "saved-owner".into(),
@@ -850,15 +854,47 @@ mod tests {
             terminal: false,
             price_changed: false,
         };
+        (temp, db, path, record)
+    }
+
+    #[tokio::test]
+    async fn video_analysis_quote_reuses_saved_duration_for_current_version() {
+        let (_temp, db, path, record) = quote_fixture();
         save(&db, "video", &path, &record).unwrap();
         let cloud = CloudClient::new(CloudConfig::default()).unwrap();
         let auth = AuthClient::new(cloud.clone());
         let quote = analysis_quote(&db, &cloud, &auth, "video", false).await.unwrap();
-        assert_eq!(quote.source_hash, version);
+        assert_eq!(quote.source_hash, record.version);
         assert_eq!(quote.duration_ms, record.duration_ms);
         assert_eq!(quote.segment_count, 2);
         assert!(!quote.charge_required);
         assert!(!quote.cloud_pending);
+    }
+
+    #[tokio::test]
+    async fn legacy_terminal_analysis_can_be_quoted_again() {
+        let (_temp, db, path, mut record) = quote_fixture();
+        record.status = Status::Interrupted;
+        record.terminal = true;
+        record.error = Some("该分析任务已结束，请核对云端任务和账本".into());
+        record.text.clear();
+        record.descriptions.truncate(1);
+        save(&db, "video", &path, &record).unwrap();
+
+        let saved = load(&db, "video").unwrap().unwrap();
+        assert!(!saved.unfinished_admission());
+        let progress = saved.progress(false);
+        assert!(progress.quote_required);
+        assert!(!progress.cloud_pending);
+        assert_eq!(progress.error.as_deref(), Some("上次画面分析未能完成，可重新开始分析。"));
+
+        let cloud = CloudClient::new(CloudConfig::default()).unwrap();
+        let auth = AuthClient::new(cloud.clone());
+        let quote = analysis_quote(&db, &cloud, &auth, "video", false).await.unwrap();
+        assert_eq!(quote.duration_ms, saved.duration_ms);
+        assert!(quote.charge_required);
+        assert!(!quote.cloud_pending);
+        assert_eq!(quote.credits, None);
     }
 
     #[test]

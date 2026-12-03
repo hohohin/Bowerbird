@@ -14,6 +14,7 @@ pub(crate) const MAX_FULL_AUDIO_BYTES: u64 = 32_000_000;
 pub(crate) const SILENT_AUDIO_MAX_DB: f64 = -50.0;
 const SEGMENT_MS: u64 = 115_000;
 const MP3_PADDING_SECONDS: f64 = 0.25;
+static AUDIO_EXTRACTORS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 #[derive(Debug)]
 pub(crate) struct FullMp3 {
@@ -209,6 +210,7 @@ pub(crate) async fn prepare_full_mp3_with_progress<F: FnMut(u8)>(
     let filter = format!("atrim=end={duration},aresample=16000:async=1:first_pts=0");
     let file_cap = MAX_FULL_AUDIO_BYTES.to_string();
     let result = async {
+        let _permit = AUDIO_EXTRACTORS.acquire().await.map_err(|_| error("音轨提取队列不可用"))?;
         let mut command = media_command(Tool::Ffmpeg)?;
         command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-xerror", "-y"]);
         if !crate::core::external_files::audio_path(source) {

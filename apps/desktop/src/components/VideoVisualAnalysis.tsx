@@ -153,7 +153,7 @@ export function VideoVisualAnalysis({ assetId, state, hideUnavailable }: {
         {pending ? "恢复原画面分析任务" : <>开始画面分析 · <BcoinAmount amount={quote.credits}/></>}
       </button>
     </> : (!quote || quote.chargeRequired) && <p role="status">{error || (!owner ? "请先登录 Bowerbird 账号。" : available === false ? "画面分析服务暂未开放。" : quote ? "画面分析报价暂不可用。" : "正在读取画面分析报价…")}</p>}
-    {actionError && <p role="alert">{actionError}</p>}
+    {actionError && actionError !== error && <p role="alert">{actionError}</p>}
     {error && <button type="button" className="app-button-secondary" onClick={refresh}>刷新状态</button>}
     {confirming && <ModalShell title="确认画面分析" width="sm" onClose={() => setConfirming(undefined)}
       footer={<>

@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 const MAX_BYTES: u64 = 32_000_000;
 const MEDIA_NAME: &str = "visual-input.mp4";
+static PROXY_ENCODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,15 +46,43 @@ pub(crate) struct Manifest {
 }
 
 #[derive(Deserialize)]
+pub(super) struct JobError {
+    pub(super) code: Option<String>,
+    pub(super) message: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct JobCharge {
+    pub(super) refunded: Option<bool>,
+}
+
+#[derive(Deserialize)]
 pub(crate) struct Job {
     pub(crate) job_id: String,
     pub(crate) status: String,
     pub(super) text: Option<String>,
     pub(super) actual_milli: Option<i64>,
+    #[serde(default)]
+    pub(super) error: Option<JobError>,
+    #[serde(default)]
+    pub(super) charge: Option<JobCharge>,
     upload_url: Option<String>,
 }
 
 impl Job {
+    pub(super) fn refunded(&self) -> bool {
+        self.charge.as_ref().and_then(|c| c.refunded) == Some(true)
+    }
+
+    pub(super) fn error_message(&self, fallback: &str) -> String {
+        self.error.as_ref()
+            .and_then(|error| error.message.as_deref())
+            .map(str::trim)
+            .filter(|message| !message.is_empty())
+            .unwrap_or(fallback)
+            .to_owned()
+    }
+
     pub(super) fn has_upload_url(&self) -> bool {
         self.upload_url.is_some()
     }
@@ -286,6 +315,26 @@ fn media_command(tool: Tool) -> AppResult<Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_job_reads_error_and_refund_with_optional_fields() {
+        let base = json!({"job_id": Uuid::new_v4().to_string(), "status": "failed"});
+        let mut response = base.clone();
+        response["error"] = json!({"code":"incomplete", "message":"  豆包未返回完整画面描述  "});
+        response["charge"] = json!({"refunded":true});
+        let job = parse_response(StatusCode::OK, response.clone(), None).unwrap();
+        assert_eq!(job.error_message("备用提示"), "豆包未返回完整画面描述");
+        assert!(job.refunded());
+        assert_eq!(job.error.unwrap().code.as_deref(), Some("incomplete"));
+
+        response["error"] = json!({"message":"  "});
+        response["charge"] = json!({"refunded":false});
+        for response in [response, base] {
+            let job = parse_response(StatusCode::OK, response, None).unwrap();
+            assert_eq!(job.error_message("备用提示"), "备用提示");
+            assert!(!job.refunded());
+        }
+    }
 
     #[test]
     fn video_analysis_duration_uses_valid_stream_or_container() {
@@ -525,6 +574,7 @@ async fn encode_proxy(
     last_frame: bool,
     fps: u8,
 ) -> AppResult<()> {
+    let _permit = PROXY_ENCODERS.acquire().await.map_err(|_| invalid("画面代理编码队列不可用"))?;
     let input_start_ms = if last_frame {
         start_ms.saturating_sub(1000)
     } else {

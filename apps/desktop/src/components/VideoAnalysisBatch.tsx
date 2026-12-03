@@ -42,18 +42,21 @@ type Preparation = {
   owner: string; scopeKey: string; label: string; selection: Selection; descendants: boolean; currentName?: string;
   total: number; checked: number; running: boolean; plan?: Plan; error?: string;
 };
+type ActiveItem = {
+  assetId: string; name: string; visualKind?: VisualMode; hasTranscript: boolean;
+  visualFraction: number; transcriptFraction: number; visualDone: boolean; transcriptDone: boolean;
+  currentSegments?: { completed: number; total: number };
+  currentShots?: { completed: number; total: number };
+};
 type Task = {
   owner: string; label: string; total: number; done: number; selection: Selection;
   completed: number; skipped: number; failed: number; noSpeech: number;
-  stopping: boolean; running: boolean; message: string; fraction: number;
-  stage?: VisualMode | "transcript";
-  currentName?: string;
-  currentSegments?: { completed: number; total: number };
-  currentShots?: { completed: number; total: number };
+  stopping: boolean; running: boolean; message: string; fraction: number; active: ActiveItem[];
 };
 
 const useBatch = create<{ task?: Task; preparation?: Preparation }>(() => ({}));
 let preparationQueue = Promise.resolve();
+const BATCH_CONCURRENCY = 3;
 const CUT_THRESHOLD = 0.35;
 const REQUOTE_MESSAGE = "镜头或报价已变化，请重新核对。";
 const ACCOUNT_CHANGED_MESSAGE = "账号已切换，剩余视频未提交。";
@@ -120,7 +123,7 @@ async function prepareFastVisual(assetId: string, isCurrent: () => boolean, prep
     if (isPendingOriginal(assetId)) return "原件暂不可用。";
     const progress = await getVideoAnalysisProgress(assetId);
     if (!isCurrent()) return;
-    if (progress?.status === "running" || progress?.status === "interrupted") return "已有未完成任务";
+    if (progress?.status === "running" || progress?.cloudPending) return "已有未完成任务";
     if (progress?.status === "completed") return "已有画面描述";
     const readQuote = () => quoteVideoAnalysis(assetId, { reuseCachedCapabilities: true });
     const quote = await readQuote().catch(async reason => {
@@ -239,8 +242,10 @@ async function runFastVisual(assetId: string, owner: string, quote: PricedVideoA
   if (!canSubmit()) return false;
   if (!hasVideoAnalysisPrice(fresh) || !fresh.chargeRequired || fresh.cloudPending || fresh.sourceHash !== quote.sourceHash ||
       fresh.credits !== quote.credits || fresh.pricingVersion !== quote.pricingVersion) throw new Error(REQUOTE_MESSAGE);
-  onSubmitted();
-  let result = await startVideoAnalysis(assetId, owner, fresh);
+  let result = await startVideoAnalysis(assetId, owner, atSubmission(fresh, () => {
+    if (!canSubmit()) throw new Error("已停止提交剩余视频。");
+    onSubmitted();
+  }));
   while (result.status === "running") {
     onProgress(result.completedSegments, result.segmentCount || 1);
     await new Promise(resolve => setTimeout(resolve, 1500));
@@ -250,7 +255,9 @@ async function runFastVisual(assetId: string, owner: string, quote: PricedVideoA
     result = progress;
   }
   if (result.status === "completed") return true;
-  throw new Error("当前视频画面分析已中断，剩余视频未提交。请在视频预览的「分析」区恢复原任务。");
+  throw new Error(result.error
+    ? `${userErrorMessage(result.error, "当前视频画面分析未完成。")} 剩余视频未提交。`
+    : "当前视频画面分析已中断，剩余视频未提交。请在视频预览的「分析」区恢复原任务。");
 }
 
 async function runVisual(assetId: string, owner: string, { allShotIds, quote }: Extract<VisualQuote, { kind: "shots" }>, canSubmit: () => boolean,
@@ -288,6 +295,18 @@ async function runVisual(assetId: string, owner: string, { allShotIds, quote }: 
   throw new Error(`${userErrorMessage(result.error, fallback)} 剩余视频未提交。`);
 }
 
+// The fast and transcript helpers have no beforeSubmit callback. Both read this field
+// when constructing the start IPC, after async checks that can still cancel or skip it.
+function atSubmission<T extends { sourceHash: string }>(quote: T, beforeSubmit: () => void): T {
+  return {
+    ...quote,
+    get sourceHash() {
+      beforeSubmit();
+      return quote.sourceHash;
+    },
+  };
+}
+
 async function runBatch(preparation: Preparation) {
   const { owner, selection, total, label, plan } = preparation;
   if (!plan?.videos.length || useBatch.getState().task?.running ||
@@ -298,95 +317,137 @@ async function runBatch(preparation: Preparation) {
   let noSpeech = 0;
   let message = "";
   let halted = false;
+  let accountChanged = false;
   useBatch.setState({ preparation: undefined, task: {
     owner, selection, label, total, done: skipped, skipped, completed, failed, noSpeech,
-    running: true, stopping: false, fraction: 0, message,
+    running: true, stopping: false, fraction: 0, message, active: [],
   } });
-  function sameAccount() {
-    const { cloudAuth } = useStore.getState();
-    if (cloudAuth?.logged_in && cloudAuth.user_id === owner) return true;
-    message = ACCOUNT_CHANGED_MESSAGE;
+  const videos = plan.videos;
+  const activeMap = new Map<string, ActiveItem>();
+  let nextIndex = 0;
+  function publish() {
+    const active = Array.from(activeMap.values(), item => ({ ...item }));
+    const fraction = active.reduce((sum, item) => sum + (item.visualFraction + item.transcriptFraction)
+      / (item.visualKind && item.hasTranscript ? 2 : 1), 0);
+    updateTask({ done: completed + skipped + failed, completed, skipped, failed, noSpeech, active, fraction, message });
+  }
+  function halt(reason: string) {
+    if (!halted) message = reason;
     halted = true;
-    return false;
   }
-  if (plan.videos.some(video => video.visual?.kind === "fast")) {
-    try {
-      await requireMediaTools("视频分析");
-    } catch (reason) {
-      message = userErrorMessage(reason, "已取消准备视频处理组件。");
-      halted = true;
-    }
+  function sameAccount() {
+    return !accountChanged && signedInOwner(useStore.getState()) === owner;
   }
-  for (const { assetId, name, visual, transcript } of plan.videos) {
+  const canSubmit = () => sameAccount() && !halted && !useBatch.getState().task?.stopping;
+
+  async function processVideo({ assetId, name, visual, transcript }: VideoQuote) {
+    const item: ActiveItem = { assetId, name, visualKind: visual?.kind, hasTranscript: !!transcript,
+      visualFraction: 0, transcriptFraction: 0, visualDone: false, transcriptDone: false };
+    activeMap.set(assetId, item);
+    publish();
     let visualSubmitted = false;
-    let visualFinished = false;
-    const canSubmit = () => sameAccount() && !useBatch.getState().task?.stopping;
-    if (halted || !canSubmit()) break;
-    updateTask({ currentName: name, currentShots: undefined, currentSegments: undefined, stage: visual?.kind ?? "transcript" });
-    if (visual && isPendingOriginal(assetId)) {
-      message = "视频原件已变更，请重新核对批量报价。";
-      halted = true;
-      break;
-    }
-    try {
-      if (visual) {
-        const onSubmitted = () => { visualSubmitted = true; };
-        const onProgress = (completed: number, total: number) => updateTask({
-          [visual.kind === "fast" ? "currentSegments" : "currentShots"]: { completed, total },
-          fraction: completed / total * (transcript ? 0.5 : 1),
-        });
+    let transcriptSubmitted = false;
+    async function analyze() {
+      if (!visual) return false;
+      const onSubmitted = () => { visualSubmitted = true; };
+      const onProgress = (completed: number, total: number) => {
+        item[visual.kind === "fast" ? "currentSegments" : "currentShots"] = { completed, total };
+        item.visualFraction = Math.max(item.visualFraction, Math.min(1, completed / Math.max(1, total)));
+        publish();
+      };
+      try {
         if (visual.kind === "shots") onProgress(0, visual.quote.shotIds.length);
         const finished = visual.kind === "fast"
           ? await runFastVisual(assetId, owner, visual.quote, canSubmit, sameAccount, onSubmitted, onProgress)
           : await runVisual(assetId, owner, visual, canSubmit, sameAccount, onSubmitted, onProgress);
-        if (!finished) {
-          if (visualSubmitted) failed++;
-          break;
-        }
-        visualFinished = true;
+        if (finished) item.visualFraction = 1;
+        return finished;
+      } catch (reason) {
+        if (!visualSubmitted && !canSubmit()) return false;
+        halt(userErrorMessage(reason, "当前视频尚未完成，剩余视频未提交。"));
+        throw reason;
+      } finally {
+        item.visualDone = true;
+        publish();
       }
-      if (transcript) {
-        const offset = visual ? 0.5 : 0;
-        let result: Awaited<ReturnType<typeof runBatchTranscript>> = { status: "cancelled", submitted: false };
-        if (canSubmit()) {
-          updateTask({ stage: "transcript", currentShots: undefined, currentSegments: undefined, fraction: offset });
-          result = await runBatchTranscript(assetId, owner, transcript, canSubmit, sameAccount,
-            percent => updateTask({ fraction: offset + percent / 100 * (1 - offset) }));
-        }
-        if (result.status === "cancelled") {
-          if (result.submitted) {
-            failed++;
-            message = (visualFinished ? "当前视频的画面分析已完成。" : "") + "转录已提交，请用原账号查看结果。剩余视频未提交。";
-          } else if (visualFinished) {
-            completed++;
-            message = halted ? "画面分析已完成，账号已切换，后续转录与剩余视频未提交。"
-              : "已完成当前视频的画面分析，已停止后续转录与剩余视频。";
-          }
-          break;
-        }
-        if (result.status === "failed") {
-          failed++;
-          message = (visualFinished ? "当前视频的画面分析已完成。" : "") + result.message;
-          halted = result.halt;
-        } else if (result.status === "completed") {
-          completed++;
-          if (result.noSpeech) noSpeech++;
-        } else if (visual) completed++;
-        else skipped++;
-      } else completed++;
-    } catch (reason) {
-      if (!visualSubmitted && !canSubmit()) break;
-      if (visualSubmitted) failed++;
-      if (sameAccount()) message = userErrorMessage(reason, "当前视频尚未完成，剩余视频未提交。");
-      halted = true;
     }
-    updateTask({ done: completed + skipped + failed, completed, skipped, failed, noSpeech, fraction: 0, message });
-    if (halted) break;
+    async function transcribe() {
+      if (!transcript) return;
+      try {
+        const quote = atSubmission(transcript.quote, () => { transcriptSubmitted = true; });
+        const result = await runBatchTranscript(assetId, owner, { ...transcript, quote }, canSubmit, sameAccount, percent => {
+          item.transcriptFraction = Math.max(item.transcriptFraction, Math.min(1, percent / 100));
+          publish();
+        });
+        if (result.status === "failed" && result.halt) halt(result.message);
+        if (result.status === "completed" || (result.status === "skipped" && transcriptSubmitted)) item.transcriptFraction = 1;
+        return result;
+      } catch (reason) {
+        halt(userErrorMessage(reason, "有视频未完成转录。"));
+        throw reason;
+      } finally {
+        item.transcriptDone = true;
+        publish();
+      }
+    }
+    const [picture, speech] = await Promise.allSettled([analyze(), transcribe()]);
+    const visualFinished = picture.status === "fulfilled" && picture.value;
+    const result = speech.status === "fulfilled" ? speech.value : undefined;
+    const transcriptFailed = speech.status === "rejected" || result?.status === "failed"
+      || (result?.status === "cancelled" && result.submitted);
+    if (transcriptFailed) {
+      const detail = result?.status === "failed" ? result.message : result?.status === "cancelled"
+        ? "转录已提交，请用原账号查看结果。剩余视频未提交。" : "有视频未完成转录。";
+      if (!halted || message === detail || (accountChanged && result?.status === "cancelled")) {
+        message = (visualFinished ? "有视频画面分析已完成，" : "") + detail;
+      }
+    } else if (visualFinished && result?.status === "cancelled" && (!message || message === ACCOUNT_CHANGED_MESSAGE)) {
+      message = "有视频画面分析已完成，" + (accountChanged ? "账号已切换，" : "") + "后续转录与剩余视频未提交。";
+    }
+    if (visualSubmitted || transcriptSubmitted) {
+      if (picture.status === "rejected" || (visualSubmitted && !visualFinished) || transcriptFailed) failed++;
+      else if (visualFinished || result?.status === "completed") {
+        completed++;
+        if (result?.status === "completed" && result.noSpeech) noSpeech++;
+      } else if (result?.status === "skipped") skipped++;
+    }
+    activeMap.delete(assetId);
+    publish();
+  }
+
+  async function worker() {
+    while (nextIndex < videos.length) {
+      if (halted || !canSubmit()) break;
+      const video = videos[nextIndex++];
+      if (video.visual && isPendingOriginal(video.assetId)) {
+        halt("视频原件已变更，请重新核对批量报价。");
+        break;
+      }
+      await processVideo(video);
+    }
+  }
+
+  const unsubscribe = useStore.subscribe(state => {
+    if (signedInOwner(state) !== owner) {
+      accountChanged = true;
+      halt(ACCOUNT_CHANGED_MESSAGE);
+    }
+  });
+  try {
+    if (videos.some(video => video.visual?.kind === "fast" || video.transcript)) {
+      try {
+        await requireMediaTools(selection.visual ? "视频分析" : "视频转录");
+      } catch (reason) {
+        halt(userErrorMessage(reason, "已取消准备视频处理组件。"));
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(BATCH_CONCURRENCY, videos.length) }, worker));
+  } finally {
+    unsubscribe();
   }
   const name = selection.visual ? "批量分析" : "批量转录";
   const summary = message || (completed + skipped === total ? `${name}已完成。` : `${name}已停止。`);
-  updateTask({ done: completed + skipped + failed, completed, failed, skipped, noSpeech,
-    running: false, stage: undefined, currentShots: undefined, fraction: 0, message: summary });
+  updateTask({ running: false, message: summary });
   if (halted) notify(`${name}已中止。${summary}`, "error");
   else if (failed > 0) notify(summary, "error");
   else if (completed + skipped === total) notifySuccess(summary);
@@ -443,6 +504,39 @@ function BatchProgress({ label, done, total, fraction = 0 }: { label: string; do
     aria-valuemax={total || undefined} aria-valuenow={total ? value : undefined} aria-valuetext={total ? `${done} / ${total}` : undefined}>
     <div className="video-batch-progress-fill" style={{ transform: `scaleX(${total ? value / total : 0})` }}/>
   </div>;
+}
+
+function activeStage(item: ActiveItem, compact: boolean) {
+  const stages = [];
+  if (item.visualKind === "fast" && !item.visualDone) {
+    const segments = item.currentSegments;
+    stages.push(segments ? `${compact ? "快速分析画面（" : "正在快速分析画面（已完成 "}${segments.completed} / ${segments.total} 段）`
+      : "正在准备快速画面分析…");
+  }
+  if (item.visualKind === "shots" && !item.visualDone) {
+    const shots = item.currentShots;
+    stages.push(shots ? `${compact ? "逐镜分析（" : "正在分析画面（当前视频已完成 "}${shots.completed} / ${shots.total} 镜）` : "逐镜分析");
+  }
+  if (item.hasTranscript && !item.transcriptDone) stages.push(compact ? "转录口播" : "正在提取口播文稿");
+  return stages.join(" · ");
+}
+
+function ActiveProgress({ active }: { active: ActiveItem[] }) {
+  if (!active.length) return null;
+  if (active.length === 1) {
+    const [item] = active;
+    return <>
+      <p className="video-batch-current" title={item.name}>当前素材：{item.name}</p>
+      <p>{activeStage(item, false)}</p>
+    </>;
+  }
+  return <>
+    <p>正在并行处理 {active.length} 个素材：</p>
+    <ul className="video-batch-active-list">{active.map(item => <li key={item.assetId} className="video-batch-active-item">
+      <span className="video-batch-current" title={item.name}>{item.name}</span>
+      <span>{activeStage(item, true)}</span>
+    </li>)}</ul>
+  </>;
 }
 
 function QuoteSummary({ plan, selection, total }: { plan: Plan; selection: Selection; total: number }) {
@@ -548,11 +642,7 @@ function VideoAnalysisBatchDialog({ scope, onClose }: { scope: VideoBatchScope; 
         <p>{task.label} · {task.done} / {task.total}</p>
         <BatchProgress label="批量分析进度" done={task.done} total={task.total} fraction={task.fraction}/>
         <div role="status" className="video-batch-status">
-          {task.running && task.currentName && <p className="video-batch-current" title={task.currentName}>当前素材：{task.currentName}</p>}
-          {task.running && task.stage === "fast" && <p>{task.currentSegments
-            ? `正在快速分析画面（已完成 ${task.currentSegments.completed} / ${task.currentSegments.total} 段）` : "正在准备快速画面分析…"}</p>}
-          {task.running && task.currentShots && <p>正在分析画面（当前视频已完成 {task.currentShots.completed} / {task.currentShots.total} 镜）</p>}
-          {task.running && task.stage === "transcript" && <p>正在提取口播文稿</p>}
+          {task.running && <ActiveProgress active={task.active}/>}
           <p>完成 {task.completed}，跳过 {task.skipped}，未完成 {task.failed}{!task.running && task.done < task.total ? `，未提交 ${task.total - task.done}` : ""}</p>
           {task.noSpeech > 0 && <p>已完成的视频中，{task.noSpeech} 个未识别到语音。</p>}
           {task.message && <p>{task.message}</p>}

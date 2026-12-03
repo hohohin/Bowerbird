@@ -498,6 +498,10 @@ fn parse_result(result: serde_json::Value) -> AppResult<VideoTranscript> {
 }
 
 fn parse_timed_result(result: serde_json::Value, duration_ms: f64) -> AppResult<VideoTranscript> {
+    const TOLERANCE_MS: f64 = 2000.0;
+    if !duration_ms.is_finite() || duration_ms < 0.0 {
+        return Err(invalid("语音服务返回的时间信息无效，请取回原任务"));
+    }
     let mut speech: SpeechResult = serde_json::from_value(result)
         .map_err(|_| invalid("语音服务结果无法读取，请取回原任务"))?;
     if speech.text.trim().is_empty() && speech.utterances.is_empty() {
@@ -505,11 +509,18 @@ fn parse_timed_result(result: serde_json::Value, duration_ms: f64) -> AppResult<
     }
     let mut previous_end = 0.0;
     for utterance in &mut speech.utterances {
-        if utterance.start_ms < previous_end
-            || utterance.end_ms <= utterance.start_ms
-            || utterance.end_ms > duration_ms + 250.0
+        if !utterance.start_ms.is_finite()
+            || !utterance.end_ms.is_finite()
+            || utterance.start_ms < 0.0
+            || utterance.end_ms < utterance.start_ms
+            || utterance.end_ms > duration_ms + TOLERANCE_MS
+            || previous_end - utterance.start_ms > TOLERANCE_MS
         {
             return Err(invalid("语音服务返回的时间信息无效，请取回原任务"));
+        }
+        if utterance.start_ms < previous_end {
+            utterance.start_ms = previous_end;
+            utterance.end_ms = utterance.end_ms.max(previous_end);
         }
         previous_end = utterance.end_ms;
         utterance.constrain_words(duration_ms.floor() as u64);
@@ -529,9 +540,7 @@ fn parse_full_result(text: &str, source_duration_ms: f64) -> AppResult<VideoTran
         serde_json::from_str(text).map_err(|_| invalid("语音服务结果无法读取，请按原任务恢复"))?;
     let mut view = parse_timed_result(result, source_duration_ms)?;
     for utterance in &mut view.utterances {
-        if utterance.start_ms >= source_duration_ms {
-            return Err(invalid("转录句段超出原片范围，请按原任务恢复"));
-        }
+        utterance.start_ms = utterance.start_ms.min(source_duration_ms);
         utterance.end_ms = utterance.end_ms.min(source_duration_ms);
     }
     Ok(view)
@@ -1619,7 +1628,49 @@ mod tests {
             .get("words")
             .is_none());
         assert!(parse_result(json!({"text":"缺时间","utterances":[]})).is_err());
-        assert!(parse_result(json!({"text":"重叠","utterances":[{"text":"重","startMs":1,"endMs":12},{"text":"叠","startMs":11,"endMs":14}]})).is_err());
+        let overlap = parse_result(json!({"text":"重叠","utterances":[{"text":"重","startMs":1,"endMs":12},{"text":"叠","startMs":11,"endMs":14}]})).unwrap();
+        assert_eq!((overlap.utterances[1].start_ms, overlap.utterances[1].end_ms), (12.0, 14.0));
+    }
+
+    fn speech_intervals(times: &[(f64, f64)]) -> serde_json::Value {
+        let utterances: Vec<_> = times.iter().map(|(start, end)| {
+            json!({"text":"句", "startMs":start, "endMs":end})
+        }).collect();
+        json!({"text":"文稿", "utterances":utterances})
+    }
+
+    #[test]
+    fn overlap_at_tolerance_and_zero_length_utterances_are_readable() {
+        let view = parse_timed_result(speech_intervals(&[
+            (0.0, 2100.0), (100.0, 200.0), (2300.0, 2300.0),
+        ]), 3000.0).unwrap();
+        assert_eq!((view.utterances[1].start_ms, view.utterances[1].end_ms), (2100.0, 2100.0));
+        assert_eq!((view.utterances[2].start_ms, view.utterances[2].end_ms), (2300.0, 2300.0));
+    }
+
+    #[test]
+    fn full_transcript_clamps_both_ends_of_accepted_tail_utterances() {
+        let raw = speech_intervals(&[(900.0, 1000.0), (1000.0, 1200.0), (1400.0, 3000.0)]);
+        let timed = parse_timed_result(raw.clone(), 1000.0).unwrap();
+        assert_eq!((timed.utterances[2].start_ms, timed.utterances[2].end_ms), (1400.0, 3000.0));
+        let full = parse_full_result(&raw.to_string(), 1000.0).unwrap();
+        let times: Vec<_> = full.utterances.iter().map(|u| (u.start_ms, u.end_ms)).collect();
+        assert_eq!(times, [(900.0, 1000.0), (1000.0, 1000.0), (1000.0, 1000.0)]);
+    }
+
+    #[test]
+    fn invalid_durations_timestamps_and_excessive_jumps_are_rejected() {
+        for duration in [-1.0, f64::NAN, f64::INFINITY] {
+            assert!(parse_timed_result(json!({"text":"","utterances":[]}), duration).is_err());
+        }
+        for times in [
+            vec![(-1.0, 10.0)], vec![(12.0, 11.0)], vec![(0.0, 5001.0)],
+            vec![(0.0, 2100.0), (99.0, 2200.0)],
+            // JSON represents a non-finite float as null, which must also be rejected.
+            vec![(f64::NAN, 10.0)], vec![(10.0, f64::NAN)],
+        ] {
+            assert!(parse_timed_result(speech_intervals(&times), 3000.0).is_err());
+        }
     }
 
     #[test]

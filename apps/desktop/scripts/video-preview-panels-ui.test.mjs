@@ -94,6 +94,10 @@ try {
       if (command === 'video_analysis_quote') return Promise.resolve({ durationMs: 2000, durationSeconds: 2,
         sourceHash: `version-${args.assetId}`, segmentCount: 1, credits: 5, chargeRequired: args.assetId !== 'plain', cloudPending: false, pricingVersion: 4,
         ...(args.assetId === 'metered' ? { credits: 1, billingMode: 'actual_token_1_6x', pricingVersion: 20261201 } : {}) });
+      if (command === 'video_analysis_progress' && args.assetId === 'repeat' && !visualStarted) {
+        return Promise.resolve({ status: 'interrupted', cloudPending: false, quoteRequired: true,
+          segmentCount: 1, completedSegments: 0, error: '豆包未返回完整画面描述' });
+      }
       if (command === 'video_analysis_progress') return Promise.resolve(visualStarted && args.assetId === 'repeat'
         ? { status: 'running', segmentCount: 3, completedSegments: 1 }
         : args.assetId === 'metered' && meteredVisualStarted ? { status: 'completed', segmentCount: 1, completedSegments: 1, actualMilli: 37 } : null);
@@ -332,7 +336,10 @@ try {
   await workspace.getByText('读取画面分析服务失败，请检查网络', { exact: true }).waitFor();
   await page.evaluate(() => { window.visualQuoteError = null; });
   await workspace.getByRole('button', { name: '刷新状态', exact: true }).click();
-  await workspace.getByRole('button', { name: /开始画面分析/ }).click();
+  const retryVisual = workspace.getByRole('button', { name: /开始画面分析/ });
+  await retryVisual.waitFor();
+  await workspace.getByRole('alert').filter({ hasText: '豆包未返回完整画面描述' }).waitFor();
+  await retryVisual.click();
   const confirmVisual = page.getByRole('dialog', { name: '确认画面分析', exact: true });
   await confirmVisual.getByRole('button', { name: '确认', exact: true }).click();
   const visualProgress = workspace.getByRole('progressbar', { name: '画面分析分段进度' });

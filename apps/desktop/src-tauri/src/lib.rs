@@ -772,6 +772,7 @@ pub fn run() {
             commands::video_shots::jobs::video_shots_progress,
             commands::video_shots::jobs::video_shots_stop,
             commands::video_shots::jobs::video_shots_resume,
+            commands::video_shots::jobs::video_shots_discard,
             commands::video_analysis::jobs::video_analysis_capabilities,
             commands::video_analysis::jobs::video_analysis_pause,
             commands::video_analysis::jobs::video_analysis_progress,

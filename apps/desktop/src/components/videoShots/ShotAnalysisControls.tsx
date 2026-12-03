@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { ModalShell } from "../ModalShell";
+import { ConfirmDialog } from "../ConfirmDialog";
 import { BcoinAmount } from "../BcoinAmount";
 import { userErrorMessage } from "../../lib/userError";
 import type { Shot } from "../../lib/videoShots";
@@ -33,13 +34,13 @@ export function useShotJobs(assetId: string, sourceHash: string, onChange: () =>
     void poll();
     return () => { live = false; clearTimeout(timer); };
   }, [assetId,sourceHash,reload]);
-  async function action(name: "start" | "resume" | "stop", quote?: Quote) {
+  async function action(name: "start" | "resume" | "stop" | "discard", quote?: Quote) {
     version.current++;
     try {
       if (name === "start" && !quote) throw new Error("请重新获取镜头报价。");
       const next = name === "start" ? await startVideoShots(assetId, quote!)
         : name === "resume" ? await resumeVideoShots(assetId, sourceHash)
-        : await invoke<Progress>("video_shots_stop", {assetId,sourceHash});
+        : await invoke<Progress>(name === "discard" ? "video_shots_discard" : "video_shots_stop", {assetId,sourceHash});
       setProgress(next); setError(""); refresh.current();
     } finally { setReload(n => n + 1); }
   }
@@ -55,6 +56,7 @@ export function ShotAnalysisAction({ assetId, sourceHash, revision, shots, rerun
   const [open,setOpen] = useState(false), [busy,setBusy] = useState(false);
   const [record,setRecord] = useState<{ key: string; quote?: Quote; error?: string }>();
   const [actionError,setActionError] = useState("");
+  const [discardOpen, setDiscardOpen] = useState(false);
   const [expiredQuote,setExpiredQuote] = useState<Quote>();
   const [retry,setRetry] = useState(0);
   const state = jobs.progress;
@@ -90,7 +92,7 @@ export function ShotAnalysisAction({ assetId, sourceHash, revision, shots, rerun
     setActionError("");
     setRetry(n => n + 1);
   }
-  async function run(action: "start" | "stop" | "resume") {
+  async function run(action: "start" | "stop" | "resume" | "discard") {
     if (busy || (action === "start" && (!valid || disabled || pendingEdits || jobs.locked))) return;
     if (action === "start" && quote!.expiresAt <= Date.now()) {
       setExpiredQuote(quote);
@@ -104,12 +106,21 @@ export function ShotAnalysisAction({ assetId, sourceHash, revision, shots, rerun
       if (action === "start") setRecord({ key: quoteKey, error: message });
       else setActionError(message);
     }
-    finally { setBusy(false); }
+    finally {
+      if (action === "discard") setDiscardOpen(false);
+      setBusy(false);
+    }
   }
   if (!rerun && state && ["interrupted","running"].includes(state.status)) return <>
     <span role="status">{jobs.error || state.error && userErrorMessage(state.error) || (state.status === "interrupted" ? "分析已中断" : state.stopping ? "当前镜头完成后停止" : "正在分析镜头")}</span>
-    {state.status === "interrupted" ? <button type="button" className="app-button-secondary" disabled={busy} onClick={() => void run("resume")}>按原任务恢复</button>
-      : <button type="button" className="app-button-secondary" disabled={busy || state.stopping} onClick={() => void run("stop")}>停止后续镜头</button>}
+    {state.status === "interrupted" ? <>
+      <button type="button" className="app-button-secondary" disabled={busy} onClick={() => void run("resume")}>按原任务恢复</button>
+      <button type="button" className="app-button-secondary" disabled={busy} onClick={() => { setActionError(""); setDiscardOpen(true); }}>放弃原任务</button>
+      <ConfirmDialog open={discardOpen} title="确认放弃原任务"
+        message="已完成的镜头结果会保留；若原云端任务仍在处理中，放弃后将无法取回当前镜头的结果。"
+        confirmLabel="确认放弃" danger confirmDisabled={busy}
+        onConfirm={() => void run("discard")} onCancel={() => { if (!busy) setDiscardOpen(false); }}/>
+    </> : <button type="button" className="app-button-secondary" disabled={busy || state.stopping} onClick={() => void run("stop")}>停止后续镜头</button>}
     {error && <span role="alert">{error}</span>}
   </>;
   return <>

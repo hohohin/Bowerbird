@@ -80,18 +80,14 @@ fn polling_distinguishes_upload_retry_unknown_outcome_and_failure() {
     }
 }
 
-#[test]
-fn durable_original_attempt_stop_and_receipt_survive_reopen() {
-    let (dir, db, _, hash) = crate::commands::video_shots::tests::fixture();
-    let path = dir.path().join("library.db");
-    let asset = "v";
+fn queue(hash: &str) -> Queue {
     let shot = "0-15000";
-    let mut q = Queue {
+    Queue {
         id: "one".into(),
         quote: Quote {
-            source_hash: hash.clone(),
+            source_hash: hash.into(),
             plan_revision: 1,
-            owner: "owner".into(),
+            owner: "test-user".into(),
             shot_ids: vec![shot.into()],
             rerun: false,
             pricing_version: 1,
@@ -112,7 +108,16 @@ fn durable_original_attempt_stop_and_receipt_survive_reopen() {
         cursor: 0,
         status: "running".into(),
         error: None,
-    };
+    }
+}
+
+#[test]
+fn durable_original_attempt_stop_and_receipt_survive_reopen() {
+    let (dir, db, _, hash) = crate::commands::video_shots::tests::fixture();
+    let path = dir.path().join("library.db");
+    let asset = "v";
+    let shot = "0-15000";
+    let mut q = queue(&hash);
     q.quote.plan_revision += 1;
     assert!(store::create(&db, asset, &q).is_err());
     q.quote.plan_revision -= 1;
@@ -157,4 +162,129 @@ fn durable_original_attempt_stop_and_receipt_survive_reopen() {
     recovered.status = "stopped".into();
     store::save(&db, asset, &recovered).unwrap();
     store::create(&db, asset, &q).unwrap();
+}
+
+#[tokio::test]
+async fn known_remote_job_missing_on_lookup_or_poll_fails_the_queue() {
+    use axum::{routing::post, Json, Router};
+
+    let (dir, db, _, hash) = crate::commands::video_shots::tests::fixture();
+    let job_id = "00000000-0000-4000-8000-000000000001";
+    let mut q = queue(&hash);
+    q.items[0].job = Some(job_id.into());
+    store::create(&db, "v", &q).unwrap();
+    for missing_action in ["get-by-key", "library-shot-get"] {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let router = Router::new().route(
+            "/functions/v1/understand-proxy",
+            post(move |Json(body): Json<Value>| {
+                let action = body["action"].as_str().unwrap();
+                recorded.lock().unwrap().push(action.to_owned());
+                let reply = if action == missing_action {
+                    (
+                        StatusCode::NOT_FOUND,
+                        json!({"error":{"code":"invalid_request"}}),
+                    )
+                } else if action == "get-by-key" {
+                    (StatusCode::OK, json!({"job_id":job_id, "status":"queued"}))
+                } else {
+                    (StatusCode::BAD_REQUEST, json!({}))
+                };
+                async move { (reply.0, Json(reply.1)) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cloud = CloudClient::new(crate::cloud::config::CloudConfig {
+            supabase_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            supabase_publishable_key: Some("test".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let auth = AuthClient::with_test_session(cloud.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let svc = Service {
+            cloud: &cloud,
+            auth: &auth,
+            owner: "test-user",
+        };
+        q.status = "running".into();
+        let failure = remote(&db, &svc, "v", &mut q, &dir.path().join("0.mp4"))
+            .await
+            .unwrap_err();
+        server.abort();
+        assert_eq!(failure.to_string(), "原镜头任务已过期或不存在，请重新分析");
+        assert_eq!(q.status, "failed");
+        let expected = if missing_action == "get-by-key" {
+            vec!["get-by-key"]
+        } else {
+            vec!["get-by-key", "library-shot-get"]
+        };
+        assert_eq!(*calls.lock().unwrap(), expected);
+    }
+}
+
+#[tokio::test]
+async fn discard_preserves_receipts_removes_scratch_and_releases_interrupted_queue() {
+    let (dir, db, _, hash) = crate::commands::video_shots::tests::fixture();
+    let paths = LibraryPaths::init(dir.path().into()).unwrap();
+    let auth = AuthClient::with_test_session(CloudClient::new(Default::default()).unwrap());
+    let texts = ["camera".into(), "frame".into(), "action".into()];
+    store::remember(&db, "v", &hash, "15000-30000", "earlier", &texts, None).unwrap();
+    let mut q = queue(&hash);
+    store::create(&db, "v", &q).unwrap();
+    for status in ["interrupted", "running"] {
+        q.status = status.into();
+        store::save(&db, "v", &q).unwrap();
+        let scratch = paths.root.join("video-shots").join(&q.id);
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::fs::write(scratch.join("0.mp4"), b"proxy").unwrap();
+        assert_eq!(
+            progress(&db, &paths, "v", &hash).unwrap().status,
+            "interrupted"
+        );
+        let view = discard_queue(&db, &paths, &auth, "v", &hash).await.unwrap();
+        assert_eq!(view.status, "failed");
+        assert!(view.remaining.is_empty());
+        assert_eq!(
+            view.error.as_deref(),
+            Some("已放弃上次中断的镜头任务，已完成镜头已保留。")
+        );
+        assert!(!scratch.exists());
+        assert_eq!(
+            store::cached(&db, "v", &hash, "15000-30000").unwrap(),
+            Some(("earlier".into(), texts.clone(), None))
+        );
+        q.id = Uuid::new_v4().to_string();
+        q.status = "running".into();
+        store::create(&db, "v", &q).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn discard_rejects_active_foreign_and_terminal_queues() {
+    let (dir, db, _, hash) = crate::commands::video_shots::tests::fixture();
+    let paths = LibraryPaths::init(dir.path().into()).unwrap();
+    let auth = AuthClient::with_test_session(CloudClient::new(Default::default()).unwrap());
+    let mut q = queue(&hash);
+    store::create(&db, "v", &q).unwrap();
+    let discard = || discard_queue(&db, &paths, &auth, "v", &hash);
+    let guard = activity(&paths, "v", &hash).unwrap();
+    assert!(discard().await.is_err());
+    drop(guard);
+    auth.set_test_user("other");
+    assert!(discard().await.is_err());
+    assert_eq!(
+        store::load(&db, "v", &hash).unwrap().unwrap().0.status,
+        "running"
+    );
+    auth.set_test_user("test-user");
+    for status in ["completed", "stopped", "failed"] {
+        q.status = status.into();
+        store::save(&db, "v", &q).unwrap();
+        assert!(discard().await.is_err());
+        let (saved, _) = store::load(&db, "v", &hash).unwrap().unwrap();
+        assert_eq!(saved.status, status);
+        assert!(saved.error.is_none());
+    }
 }
