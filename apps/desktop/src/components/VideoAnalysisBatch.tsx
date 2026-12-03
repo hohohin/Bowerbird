@@ -1,8 +1,12 @@
 import { useEffect, useId, useMemo } from "react";
 import { ScanLine } from "lucide-react";
 import { create } from "zustand";
-import { getVideoAnalysisCapabilities, getVideoAnalysisProgress, quoteVideoAnalysis, startVideoAnalysis, formatVideoAnalysisDuration, hasVideoAnalysisPrice, type PricedVideoAnalysisQuote } from "../lib/videoAnalysis";
 import { selectedVideoBatchScope, videoBatchScopeIds, type VideoBatchScope } from "../lib/videoBatchScope";
+import {
+  detectVideoShots, getVideoShotsPlan, getVideoShotsProgress, quoteVideoShots,
+  startVideoShots, updateVideoShots, type ShotBatchQuote,
+} from "../lib/videoShotBatch";
+import { segments } from "../lib/videoShots";
 import { isPendingOriginal } from "../lib/pendingOriginalDeletion";
 import { notify, notifySuccess } from "../lib/notify";
 import type { Asset } from "../lib/types";
@@ -15,13 +19,13 @@ import "./LibrarySidebar.css";
 
 type Plan = {
   owner: string;
-  videos: { assetId: string; quote: PricedVideoAnalysisQuote }[];
+  videos: { assetId: string; allShotIds: string[]; quote: ShotBatchQuote }[];
   exclusions: Map<string, number>;
 };
 type Task = {
   owner: string; label: string; total: number; done: number;
   stopping: boolean; running: boolean; message?: string;
-  currentSegments?: { completed: number; total: number };
+  currentShots?: { completed: number; total: number };
 };
 type Preparation = {
   token: number; owner: string; scopeKey: string; label: string; descendants: boolean;
@@ -30,6 +34,13 @@ type Preparation = {
 const useBatch = create<{ task?: Task; preparation?: Preparation }>(() => ({}));
 let nextPreparationToken = 0;
 let preparationQueue = Promise.resolve();
+const CUT_THRESHOLD = 0.35;
+const REQUOTE_MESSAGE = "镜头或报价已变化，请重新核对。";
+const ACCOUNT_CHANGED_MESSAGE = "账号已切换，剩余视频未提交。";
+
+function ipcErrorText(reason: unknown) {
+  return reason instanceof Error ? reason.message : String(reason);
+}
 
 function batchOwner({ cloudAuth }: ReturnType<typeof useStore.getState>) {
   return cloudAuth?.logged_in && cloudAuth.cloud_available ? cloudAuth.user_id : null;
@@ -57,12 +68,6 @@ function prepareBatch(owner: string, scope: VideoBatchScope, choice?: boolean) {
   preparationQueue = preparationQueue.then(async () => {
     try {
       if (!isCurrent()) return;
-      const capability = await getVideoAnalysisCapabilities();
-      if (!isCurrent()) return;
-      if (!capability.available) {
-        updatePreparation(token, { error: "画面分析服务暂未开放。" });
-        return;
-      }
       let ids = await videoBatchScopeIds(scope, descendants, isCurrent);
       if (!isCurrent()) return;
       if (!ids.length && scope.folderId && scope.assetIds === undefined) {
@@ -78,13 +83,44 @@ function prepareBatch(owner: string, scope: VideoBatchScope, choice?: boolean) {
       for (const [index, assetId] of ids.entries()) {
         if (!isCurrent()) return;
         try {
-          const quote = await quoteVideoAnalysis(assetId, { reuseCachedCapabilities: true });
-          if (quote.cloudPending) exclude("已有未完成任务");
-          else if (!quote.chargeRequired) exclude("已有当前版本的画面描述");
-          else if (hasVideoAnalysisPrice(quote)) plan.videos.push({ assetId, quote });
-          else exclude("报价暂不可用");
+          let shotPlan = await getVideoShotsPlan(assetId);
+          if (!isCurrent()) return;
+          // A native quote can be available while this video has a task to finish or resume.
+          const { status } = await getVideoShotsProgress(assetId, shotPlan.sourceHash);
+          if (!isCurrent()) return;
+          if (status === "running" || status === "interrupted") {
+            exclude("已有未完成任务");
+          } else {
+            if (!shotPlan.hardCutsDetected && Object.keys(shotPlan.results).length === 0) {
+              const { sourceHash, revision } = shotPlan;
+              const cuts = await detectVideoShots(assetId, sourceHash, revision, CUT_THRESHOLD, true);
+              if (!isCurrent()) return;
+              shotPlan = await updateVideoShots(assetId, sourceHash, revision, {
+                type: "cuts", cuts, threshold: CUT_THRESHOLD, confirmed: [],
+              });
+              if (!isCurrent()) return;
+            }
+            const shots = segments(shotPlan.cuts, shotPlan.durationMs);
+            if (!shots.length || shotPlan.durationMs <= 0) exclude("没有可分析的镜头");
+            else if (shots.length > 2000) exclude("镜头数超过 2000 个");
+            else if (shots.some(shot => shot.end - shot.start > 60_000)) exclude("单镜超过 60 秒");
+            else {
+              const allShotIds = shots.map(shot => shot.id);
+              const quote = await quoteVideoShots(assetId, shotPlan.sourceHash, allShotIds, false);
+              plan.videos.push({ assetId, allShotIds, quote });
+            }
+          }
         } catch (reason) {
-          exclude(userErrorMessage(reason, "原件或报价暂不可用。"));
+          if (!isCurrent()) return;
+          const error = ipcErrorText(reason);
+          if (error.includes("尚未开放")) {
+            updatePreparation(token, { error: "逐镜分析尚未开放。", running: false });
+            return;
+          }
+          if (error.includes("所选镜头均已分析")) exclude("已有镜头分析");
+          else if (error.includes("单镜超过 60 秒")) exclude("单镜超过 60 秒");
+          else if (/正在运行|待恢复/.test(error)) exclude("已有未完成任务");
+          else exclude(userErrorMessage(reason, "原件或报价暂不可用。"));
         }
         if (!isCurrent()) return;
         updatePreparation(token, { checked: index + 1 });
@@ -110,44 +146,67 @@ async function runBatch(plan: Plan) {
   useBatch.setState({ preparation: undefined, task: { owner: plan.owner, label: preparation.label, total, done: 0, stopping: false, running: true } });
   let done = 0;
   let message: string | undefined;
+  function sameAccount() {
+    const { cloudAuth } = useStore.getState();
+    return cloudAuth?.logged_in && cloudAuth.user_id === plan.owner;
+  }
+  function canSubmit(assetId: string) {
+    if (useBatch.getState().task?.stopping) return false;
+    if (!sameAccount()) message = ACCOUNT_CHANGED_MESSAGE;
+    else if (isPendingOriginal(assetId)) message = "视频原件已变更，请重新核对批量报价。";
+    return !message;
+  }
   try {
-    for (const { assetId, quote } of plan.videos) {
-      if (useBatch.getState().task?.stopping) break;
-      if (useStore.getState().cloudAuth?.user_id !== plan.owner) {
-        message = "账号已切换，剩余视频未提交。";
+    for (const { assetId, allShotIds, quote } of plan.videos) {
+      if (!canSubmit(assetId)) break;
+      let fresh: ShotBatchQuote;
+      try {
+        fresh = await quoteVideoShots(assetId, quote.sourceHash, allShotIds, false);
+      } catch {
+        if (canSubmit(assetId)) message = REQUOTE_MESSAGE;
         break;
       }
-      if (isPendingOriginal(assetId)) {
-        message = "视频原件已变更，请重新核对批量报价。";
+      if (!canSubmit(assetId)) break;
+      if (fresh.sourceHash !== quote.sourceHash || fresh.planRevision !== quote.planRevision ||
+          fresh.totalMilli !== quote.totalMilli || fresh.owner !== plan.owner ||
+          fresh.shotIds.length !== quote.shotIds.length ||
+          fresh.shotIds.some((id, index) => id !== quote.shotIds[index])) {
+        message = REQUOTE_MESSAGE;
         break;
       }
-      let result = await startVideoAnalysis(assetId, plan.owner, quote);
-      while (result.status === "running" && useStore.getState().cloudAuth?.user_id === plan.owner) {
-        updateTask({ currentSegments: result.segmentCount > 0
-          ? { completed: result.completedSegments, total: result.segmentCount }
-          : undefined });
+      let result = await startVideoShots(assetId, fresh);
+      while (result.status === "running" && sameAccount()) {
+        const total = fresh.shotIds.length;
+        updateTask({ currentShots: { completed: total - result.remaining.length, total } });
         await new Promise(resolve => setTimeout(resolve, 1500));
-        if (useStore.getState().cloudAuth?.user_id !== plan.owner) break;
-        const progress = await getVideoAnalysisProgress(assetId);
-        if (!progress) break;
-        result = progress;
+        if (!sameAccount()) break;
+        result = await getVideoShotsProgress(assetId, fresh.sourceHash);
       }
-      if (result.status !== "completed") {
-        message = result.priceChanged
-          ? "画面分析价格已变化，请重新核对报价，剩余视频未提交。"
-          : "当前视频尚未完成，剩余视频未提交。请在视频预览查看进度。";
-        break;
+      if (result.status === "completed") {
+        updateTask({ done: ++done, currentShots: undefined });
+        continue;
       }
-      updateTask({ done: ++done, currentSegments: undefined });
+      if (!sameAccount()) message = ACCOUNT_CHANGED_MESSAGE;
+      else if (result.status === "interrupted") {
+        message = "当前视频分析已中断，剩余视频未提交。请前往视频预览的「分析 → 复刻」，按原任务恢复。";
+      } else {
+        const fallback = result.status === "stopped" ? "当前视频的镜头分析已停止。"
+          : result.status === "failed" ? "当前视频的镜头分析失败。"
+          : "当前视频尚未完成，请在视频预览查看进度。";
+        message = `${userErrorMessage(result.error, fallback)} 剩余视频未提交。`;
+      }
+      break;
     }
   } catch (reason) {
-    message = userErrorMessage(reason, "当前视频尚未完成，剩余视频未提交。");
+    if (!sameAccount()) message = ACCOUNT_CHANGED_MESSAGE;
+    else if (/尚未开放|报价|所选镜头均已分析|镜头已变|原件(?:版本)?已变化/.test(ipcErrorText(reason))) message = REQUOTE_MESSAGE;
+    else message = userErrorMessage(reason, "当前视频尚未完成，剩余视频未提交。");
   } finally {
     const completed = done === total;
     const summary = message ?? (completed
       ? `批量画面分析全部完成（${done} / ${total} 个视频）。`
       : `批量画面分析已停止（完成 ${done} / ${total} 个视频）。`);
-    updateTask({ running: false, currentSegments: undefined, message: summary });
+    updateTask({ running: false, currentShots: undefined, message: summary });
     if (message) notify(`批量画面分析已中止。${message}`, "error");
     else if (completed) notifySuccess(summary);
     else notify(summary);
@@ -233,29 +292,31 @@ export function VideoAnalysisBatchDialog({ scope, onClose }: { scope: VideoBatch
       <button type="button" className="app-button-primary" disabled={busy || !plan?.videos.length}
         onClick={() => { if (plan) void runBatch(plan); }}>开始分析</button>
     </>}>
-    {task ? <div className="grid gap-3" role="status">
+    {task ? <div className="grid gap-3 tabular-nums" role="status">
       {task.running && <p>关闭此窗口后，分析将在后台继续进行。</p>}
       <p>{task.label} · {task.done} / {task.total}</p>
       <progress className="w-full" max={task.total} value={task.done} aria-label="批量画面分析进度"/>
-      {task.currentSegments && <p>当前视频分段进度（{task.currentSegments.completed} / {task.currentSegments.total}）</p>}
-      {task.message && <p>{task.message}</p>}
-    </div> : <div className="grid gap-3">
+      <p>{task.running
+        ? task.currentShots
+          ? `当前视频镜头进度（${task.currentShots.completed} / ${task.currentShots.total}）`
+          : "正在核对当前视频的镜头和费用…"
+        : task.message}</p>
+    </div> : <div className="grid gap-3 tabular-nums">
       <p>{label}</p>
       {folderId && assetIds === undefined && <label className="flex items-center gap-2"><input type="checkbox"
         checked={current?.descendants ?? false} disabled={!owner || busy}
         onChange={event => { if (owner) prepareBatch(owner, scope, event.target.checked); }}/>包含子文件夹</label>}
-      {!loggedIn ? <p>请先登录 Bowerbird 账号。</p> : !owner ? <p role="status">画面分析服务暂不可用。</p>
+      {!loggedIn ? <p>请先登录 Bowerbird 账号。</p> : !owner ? <p role="status">逐镜分析服务暂不可用。</p>
         : busy ? <p role="status">已有批量画面分析在运行。</p> : current?.error ? <p role="status">{current.error}</p> : plan ? <>
         <p>本次可处理 {plan.videos.length} 个视频</p>
         {Array.from(plan.exclusions, ([reason, count]) => <p key={reason}>{reason}（{count} 个视频）</p>)}
         {!!plan.videos.length && <>
-          <p>总时长 {formatVideoAnalysisDuration(plan.videos.reduce((sum, { quote }) => sum + quote.durationSeconds, 0))}
-            {" · 共 "}{plan.videos.reduce((sum, { quote }) => sum + quote.segmentCount, 0)} 段</p>
-          <p>预估上限 <BcoinAmount amount={plan.videos.reduce((sum, { quote }) => sum + quote.credits, 0)}/></p>
+          <p>共 {plan.videos.reduce((sum, { quote }) => sum + quote.shotIds.length, 0)} 个镜头</p>
+          <p>预计费用 <BcoinAmount amount={plan.videos.reduce((sum, { quote }) => sum + quote.totalMilli, 0) / 1000}/></p>
         </>}
       </> : <>
-        <p role="status">{current && current.total > 0 ? `正在核对时长和费用（${current.checked} / ${current.total}）…` : "正在读取视频列表…"}</p>
-        {current && current.total > 0 && <progress className="w-full" max={current.total} value={current.checked} aria-label="核对时长和费用进度"/>}
+        <p role="status">{current && current.total > 0 ? `正在识别镜头（${current.checked} / ${current.total}）…` : "正在读取视频列表…"}</p>
+        {current && current.total > 0 && <progress className="w-full" max={current.total} value={current.checked} aria-label="识别镜头进度"/>}
         <p>核对期间可关闭此窗口，再次打开查看进度。</p>
       </>}
     </div>}
