@@ -4,13 +4,14 @@ use crate::media::{
     tools::{self, Tool},
 };
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{process::Stdio, time::Duration};
 use tokio::process::Command;
 
 pub(crate) const MAX_SECONDS: f64 = 120.2;
 pub(crate) const MAX_LONG_SECONDS: f64 = 1800.0;
 pub(crate) const MAX_FULL_AUDIO_SECONDS: f64 = 7200.0;
 pub(crate) const MAX_FULL_AUDIO_BYTES: u64 = 32_000_000;
+pub(crate) const SILENT_AUDIO_MAX_DB: f64 = -50.0;
 const SEGMENT_MS: u64 = 115_000;
 const MP3_PADDING_SECONDS: f64 = 0.25;
 
@@ -92,6 +93,69 @@ pub(crate) async fn has_audio_track(source: &Path) -> AppResult<bool> {
     Ok(info["streams"][0]["index"].is_u64())
 }
 
+fn parse_volumedetect_max_db(stderr: &str) -> Option<f64> {
+    // FFmpeg can reinitialize the filter on a format change. Keep the loudest peak.
+    stderr
+        .split(['\r', '\n'])
+        .filter_map(|line| {
+            let line = line.trim();
+            let message = if line.starts_with("[Parsed_volumedetect_") {
+                line.split_once(']')?.1.trim_start()
+            } else {
+                line
+            };
+            let value = message
+                .strip_prefix("max_volume:")?
+                .trim()
+                .strip_suffix("dB")?
+                .trim();
+            if value == "-inf" {
+                Some(f64::NEG_INFINITY)
+            } else {
+                value.parse::<f64>().ok().filter(|db| db.is_finite())
+            }
+        })
+        .reduce(f64::max)
+}
+
+async fn audio_max_volume_db(source: &Path, timeout_secs: u64) -> AppResult<Option<f64>> {
+    let output = tokio::time::timeout(
+        Duration::from_secs(timeout_secs),
+        media_command(Tool::Ffmpeg)?
+            .stdin(Stdio::null())
+            .args([
+                "-hide_banner",
+                "-nostdin",
+                "-loglevel",
+                "info",
+                "-vn",
+                "-sn",
+                "-dn",
+                "-i",
+            ])
+            .arg(source)
+            .args(["-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-"])
+            .output(),
+    )
+    .await
+    .map_err(|_| error("检测音轨音量超时"))??;
+    if !output.status.success() {
+        return Err(error("无法检测音轨音量"));
+    }
+    Ok(parse_volumedetect_max_db(&String::from_utf8_lossy(
+        &output.stderr,
+    )))
+}
+
+async fn is_silent_audio(source: &Path) -> bool {
+    // An inconclusive scan must leave the audio eligible for transcription.
+    matches!(audio_max_volume_db(source, 30).await, Ok(Some(db)) if db <= SILENT_AUDIO_MAX_DB)
+}
+
+pub(crate) async fn has_audible_audio(source: &Path) -> AppResult<bool> {
+    Ok(has_audio_track(source).await? && !is_silent_audio(source).await)
+}
+
 pub(crate) async fn audio_source_duration(source: &Path) -> AppResult<f64> {
     let info = probe_first_audio(source).await?;
     if !info["streams"][0]["index"].is_u64() {
@@ -132,7 +196,6 @@ pub(crate) async fn prepare_full_mp3(
 pub(crate) async fn prepare_full_mp3_with_progress<F: FnMut(u8)>(
     source: &Path, target: &Path, source_duration_seconds: f64, mut on_progress: F,
 ) -> AppResult<Option<FullMp3>> {
-    use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, BufReader};
     validate_full_duration(source_duration_seconds)?;
     if !has_audio_track(source).await? {
@@ -226,6 +289,10 @@ pub(crate) async fn prepare_full_mp3_with_progress<F: FnMut(u8)>(
         let duration_seconds = probe_full_mp3(&temporary).await?;
         if duration_seconds > source_duration_seconds + MP3_PADDING_SECONDS {
             return Err(error("提取的音轨时长超出原件范围，请检查文件后重试"));
+        }
+        if is_silent_audio(&temporary).await {
+            fs::remove_file(&temporary)?;
+            return Ok(None);
         }
         fs::rename(&temporary, target)?;
         // A short -copyts encode may emit only out_time_us=0 and progress=end.
@@ -399,6 +466,88 @@ fn request(duration: f64, bytes: Vec<u8>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_volumedetect_peaks() {
+        assert_eq!(
+            parse_volumedetect_max_db("[Parsed_volumedetect_0 @ 123] max_volume: -91.0 dB"),
+            Some(-91.0)
+        );
+        assert_eq!(
+            parse_volumedetect_max_db("max_volume: -inf dB"),
+            Some(f64::NEG_INFINITY)
+        );
+        assert_eq!(
+            parse_volumedetect_max_db("max_volume: 0.0 dB\nmax_volume: -91.0 dB"),
+            Some(0.0)
+        );
+        for invalid in [
+            "",
+            "mean_volume: -60.0 dB",
+            "max_volume: unknown dB",
+            "max_volume: -80",
+            "max_volume: NaN dB",
+            "max_volume: inf dB",
+            "title : max_volume: -90 dB",
+        ] {
+            assert_eq!(parse_volumedetect_max_db(invalid), None, "{invalid}");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local FFmpeg"]
+    async fn silent_aac_skips_mp3_and_audible_aac_keeps_it() {
+        let directory = tempfile::tempdir().unwrap();
+        for (name, audio, audible) in [
+            ("silence", "anullsrc=r=16000:cl=mono", false),
+            ("tone", "sine=frequency=700:sample_rate=16000", true),
+        ] {
+            let source = directory.path().join(format!("{name}.mp4"));
+            let target = directory.path().join(format!("{name}.mp3"));
+            let output = media_command(Tool::Ffmpeg)
+                .unwrap()
+                .args([
+                    "-v",
+                    "error",
+                    "-nostdin",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=s=16x16:r=2",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    audio,
+                    "-t",
+                    "1",
+                    "-c:v",
+                    "mpeg4",
+                    "-c:a",
+                    "aac",
+                ])
+                .arg(&source)
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(has_audio_track(&source).await.unwrap());
+            assert_eq!(has_audible_audio(&source).await.unwrap(), audible, "{name}");
+            assert_eq!(
+                prepare_full_mp3(&source, &target, 1.0)
+                    .await
+                    .unwrap()
+                    .is_some(),
+                audible,
+                "{name}"
+            );
+            assert_eq!(target.exists(), audible);
+            assert!(!target.with_extension("pending.mp3").exists());
+        }
+    }
 
     #[tokio::test]
     #[ignore = "requires local FFmpeg; synthetic files only"]

@@ -1202,7 +1202,7 @@ pub async fn video_transcript_quote(
         !running && !record.view.is_complete() && cloud_pending(&root, &asset_id, &record);
     let candidate = !record.view.is_complete() && !pending && !running;
     let no_audio = record.view.status == Status::NoAudio
-        || (candidate && !speech::has_audio_track(&source.path).await?);
+        || (candidate && !speech::has_audible_audio(&source.path).await?);
     let owner = auth.snapshot().user_id;
     let billing = if let Some(owner) = owner.as_deref().filter(|_| candidate && !no_audio) {
         transcript_capabilities(file_speech::Service { cloud: &cloud, auth: &auth, owner }, false).await.ok()
@@ -1305,7 +1305,7 @@ async fn run_checked_transcript(
                 return Err(invalid("此素材有待取回的转录，请登录原账号后继续"));
             }
         } else if quote.as_ref().is_some_and(|q| q.source_hash == record.source_hash || q.source_hash == checked.version)
-            && !speech::has_audio_track(&checked.path).await?
+            && !speech::has_audible_audio(&checked.path).await?
         {
             record.view = VideoTranscript::new(Status::NoAudio);
         } else {

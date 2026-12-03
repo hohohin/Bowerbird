@@ -3,6 +3,7 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::Path,
+    process::Stdio,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, MutexGuard,
@@ -293,27 +294,62 @@ fn extract(part: &Path, staging: &Path, wrapper: &str, cancel: &AtomicBool) -> A
     Ok(())
 }
 
+async fn verify_with_retry<F: std::future::Future<Output = AppResult<()>>>(
+    cancel: &AtomicBool,
+    timeout: Duration,
+    mut verify: impl FnMut() -> F,
+) -> AppResult<()> {
+    let mut retried = false;
+    loop {
+        check_cancel(cancel)?;
+        let result = tokio::select! {
+            biased;
+            _ = wait_cancel(cancel) => return check_cancel(cancel),
+            result = tokio::time::timeout(timeout, verify()) => result,
+        };
+        check_cancel(cancel)?;
+        match result {
+            Ok(result) => return result,
+            Err(_) if retried => return Err(error("视频处理组件启动自检超时")),
+            Err(_) => retried = true,
+        }
+    }
+}
+
+async fn verify_binary(path: &Path, tool: Tool) -> AppResult<()> {
+    let mut command = tokio::process::Command::from(tools::command(path));
+    command
+        .arg("-version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    // Creating the process itself can block during a Windows security scan.
+    let child = tokio::task::spawn_blocking(move || command.spawn())
+        .await
+        .map_err(|_| error("视频处理组件启动自检中断"))?
+        .map_err(|source| tools::spawn_error(tool, path, source))?;
+    let output = child.wait_with_output().await?;
+    if !output.status.success()
+        || !output
+            .stdout
+            .starts_with(format!("{} version ", tool.name()).as_bytes())
+    {
+        return Err(error(format!(
+            "视频处理组件启动自检失败（{}）",
+            tool.name()
+        )));
+    }
+    Ok(())
+}
+
 async fn verify_binaries(staging: &Path, cancel: &AtomicBool) -> AppResult<()> {
     for tool in [Tool::Ffmpeg, Tool::Ffprobe] {
         let path = staging.join("bin").join(format!("{}.exe", tool.name()));
-        let mut command = tokio::process::Command::from(tools::command(&path));
-        command.arg("-version").kill_on_drop(true);
-        let output = tokio::select! {
-            _ = wait_cancel(cancel) => return check_cancel(cancel),
-            result = tokio::time::timeout(Duration::from_secs(15), command.output()) => result
-                .map_err(|_| error("视频处理组件启动自检超时"))?
-                .map_err(|source| tools::spawn_error(tool, &path, source))?,
-        };
-        if !output.status.success()
-            || !output
-                .stdout
-                .starts_with(format!("{} version ", tool.name()).as_bytes())
-        {
-            return Err(error(format!(
-                "视频处理组件启动自检失败（{}）",
-                tool.name()
-            )));
-        }
+        verify_with_retry(cancel, Duration::from_secs(60), || {
+            verify_binary(&path, tool)
+        })
+        .await?;
     }
     check_cancel(cancel)
 }
@@ -435,7 +471,11 @@ async fn install(package: &'static Package<'static>, setup: &Arc<Setup>) -> AppR
         ))?;
         Ok::<_, AppError>(staging)
     }).await.map_err(|_| error("视频处理组件解压中断，请重试。"))??;
-    setup.report("checking", package.bytes, "正在检查组件能否运行");
+    setup.report(
+        "checking",
+        package.bytes,
+        "正在首次检查组件能否运行（系统安全扫描可能需要十几秒）",
+    );
     verify_binaries(staging.path(), &setup.cancel).await?;
     // ACTIVE still owns the installation; leave its mutex free for cancellation during backoff.
     publish(staging, &root, &setup.cancel).await?;
@@ -574,6 +614,57 @@ mod tests {
 
     fn fixture_client() -> Client {
         Client::builder().no_proxy().build().unwrap()
+    }
+
+    #[tokio::test]
+    async fn first_self_check_timeout_retries_and_succeeds() {
+        let mut attempts = 0;
+        verify_with_retry(&AtomicBool::new(false), Duration::from_millis(10), || {
+            attempts += 1;
+            let first = attempts == 1;
+            async move {
+                if first {
+                    std::future::pending::<()>().await;
+                }
+                Ok(())
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn second_self_check_timeout_returns_timeout_error() {
+        let mut attempts = 0;
+        let result = verify_with_retry(&AtomicBool::new(false), Duration::from_millis(10), || {
+            attempts += 1;
+            std::future::pending()
+        })
+        .await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("视频处理组件启动自检超时"));
+        assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn cancel_interrupts_pending_self_check_without_retry() {
+        let cancel = AtomicBool::new(false);
+        let mut attempts = 0;
+        let check = verify_with_retry(&cancel, Duration::from_secs(60), || {
+            attempts += 1;
+            async {
+                cancel.store(true, Ordering::Relaxed);
+                std::future::pending().await
+            }
+        });
+        let result = tokio::time::timeout(Duration::from_secs(2), check)
+            .await
+            .unwrap();
+        assert!(result.unwrap_err().to_string().contains("已取消"));
+        assert_eq!(attempts, 1);
     }
 
     #[tokio::test]
