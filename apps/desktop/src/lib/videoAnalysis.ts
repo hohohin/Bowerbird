@@ -33,8 +33,7 @@ export function getVideoAnalysisCapabilities() {
   return invoke<{ available: boolean; billingMode?: "actual_token_1_6x" | null }>("video_analysis_capabilities");
 }
 
-export async function quoteVideoAnalysis(assetId: string, options?: { reuseCachedCapabilities?: boolean }) {
-  await requireMediaTools("视频分析");
+export function quoteVideoAnalysis(assetId: string, options?: { reuseCachedCapabilities?: boolean }) {
   return invoke<VideoAnalysisQuote>("video_analysis_quote", options?.reuseCachedCapabilities === true
     ? { assetId, reuseCachedCapabilities: true }
     : { assetId });

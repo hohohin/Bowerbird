@@ -14,7 +14,8 @@ const fixture = `
   import "/src/components/IndustrialTheme.css";
   import { MediaToolsSetupDialog } from "/src/components/MediaToolsSetupDialog";
   import { ensureMediaTools } from "/src/lib/mediaTools";
-  import { quoteVideoAnalysis } from "/src/lib/videoAnalysis";
+  import { quoteVideoAnalysis, startVideoAnalysis } from "/src/lib/videoAnalysis";
+  import { shotFrameLoader } from "/src/components/videoShots/ShotFrame";
   import { api } from "/src/lib/api";
 
   const callbacks = new Map();
@@ -24,6 +25,7 @@ const fixture = `
     ready: false, calls: [], results: [], nextCallback: 0, progressListeners: () => listeners.size,
     statusError: undefined,
     directEnsure: () => ensureMediaTools(),
+    frames: shotFrameLoader("asset", "v1"),
     progress(phase, bytes, message) {
       for (const [handler, event] of listeners) {
         if (event === progressEvent) callbacks.get(handler)?.({
@@ -59,17 +61,22 @@ const fixture = `
         return args.handler;
       }
       if (command === "plugin:event|unlisten") listeners.delete(args.eventId);
-      if (command === "video_analysis_quote" || command === "extract_video_audio") return command;
+      if (["video_analysis_quote", "video_analysis_start", "extract_video_audio"].includes(command)) return command;
     },
   };
   const track = operation => operation.then(
     result => state.results.push(result),
     error => state.results.push(error.message),
   );
+  const start = () => startVideoAnalysis("asset", "owner", {
+    durationSeconds: 2, durationMs: 2000, sourceHash: "v1", segmentCount: 1,
+    credits: 5, pricingVersion: 4, chargeRequired: true, cloudPending: false,
+  });
   createRoot(document.getElementById("root")).render(<>
-    <button onClick={() => track(quoteVideoAnalysis("asset"))}>视频分析</button>
+    <button onClick={() => track(quoteVideoAnalysis("asset"))}>视频报价</button>
+    <button onClick={() => track(start())}>视频分析</button>
     <button onClick={() => {
-      void track(quoteVideoAnalysis("asset"));
+      void track(start());
       void track(api.extractVideoAudio("asset.mp4", "operation"));
     }}>并行处理</button>
     <MediaToolsSetupDialog />
@@ -118,6 +125,29 @@ test("media component setup", async t => {
   );
   const waitForResults = (page, count) => page.waitForFunction(count => window.fixture.results.length === count, count);
 
+  await t.test("preview quotes directly even before media tools are ready", async subtest => {
+    const { page, dialog } = await open(subtest);
+    await page.getByRole("button", { name: "视频报价" }).click();
+    await waitForResults(page, 1);
+    assert.deepEqual(await calls(page), ["video_analysis_quote"]);
+    assert.equal(await dialog.count(), 0);
+  });
+
+  await t.test("cancelling a frame loader settles queued and subsequent thumbnails", async subtest => {
+    const { page, dialog } = await open(subtest);
+    await page.evaluate(() => {
+      const { frames, results } = window.fixture;
+      for (let i = 0; i < 15; i++) frames(i, value => results.push(value));
+    });
+    await waitForAttempts(page, 1);
+    await dialog.getByRole("button", { name: "取消" }).click();
+    await waitForResults(page, 15);
+    await page.evaluate(() => window.fixture.frames(15, value => window.fixture.results.push(value)));
+    assert.deepEqual(await page.evaluate(() => window.fixture.results), Array(16).fill(null));
+    assert.equal((await calls(page)).filter(command => command === "media_tools_ensure").length, 1);
+    assert.ok(!(await calls(page)).includes("video_shots_frame"));
+  });
+
   await t.test("shows real progress and resumes two operations after one download", async subtest => {
     const { page, dialog } = await open(subtest);
     await page.getByRole("button", { name: "并行处理" }).click();
@@ -133,7 +163,7 @@ test("media component setup", async t => {
     await page.evaluate(() => window.fixture.complete());
     await dialog.waitFor({ state: "hidden" });
     await waitForResults(page, 2);
-    assert.deepEqual(await page.evaluate(() => window.fixture.results.sort()), ["extract_video_audio", "video_analysis_quote"]);
+    assert.deepEqual(await page.evaluate(() => window.fixture.results.sort()), ["extract_video_audio", "video_analysis_start"]);
     assert.equal(await page.evaluate(() => window.fixture.progressListeners()), 0);
   });
 
@@ -146,13 +176,13 @@ test("media component setup", async t => {
     await dialog.waitFor({ state: "hidden" });
     await waitForResults(page, 1);
     assert.match(await page.evaluate(() => window.fixture.results[0]), /已取消准备视频处理组件/);
-    assert.equal((await calls(page)).includes("video_analysis_quote"), false);
+    assert.equal((await calls(page)).includes("video_analysis_start"), false);
     assert.equal(await trigger.evaluate(element => element === document.activeElement), true);
     await trigger.click();
     await waitForAttempts(page, 2);
     await page.evaluate(() => window.fixture.complete());
     await waitForResults(page, 2);
-    assert.equal((await calls(page)).filter(command => command === "video_analysis_quote").length, 1);
+    assert.equal((await calls(page)).filter(command => command === "video_analysis_start").length, 1);
   });
 
   await t.test("offers a one-click retry after a network error and resumes the original action", async subtest => {
@@ -166,12 +196,12 @@ test("media component setup", async t => {
     await page.evaluate(() => window.fixture.rejectSetup(new Error("connection refused")));
     await dialog.getByRole("alert").getByText(/请检查网络后重试/).waitFor();
     assert.equal(await page.evaluate(() => window.fixture.directEnsure()), false);
-    assert.equal((await calls(page)).includes("video_analysis_quote"), false);
+    assert.equal((await calls(page)).includes("video_analysis_start"), false);
     await dialog.getByRole("button", { name: "重试" }).click();
     await waitForAttempts(page, 2);
     await page.evaluate(() => window.fixture.complete());
     await waitForResults(page, 1);
-    assert.deepEqual(await page.evaluate(() => window.fixture.results), ["video_analysis_quote"]);
+    assert.deepEqual(await page.evaluate(() => window.fixture.results), ["video_analysis_start"]);
   });
 
   await t.test("ready or legacy IPC responses bypass the dialog", async subtest => {
@@ -189,10 +219,10 @@ test("media component setup", async t => {
       assert.equal(await dialog.count(), 0);
     }
     assert.deepEqual(await calls(page), [
-      "media_tools_status", "video_analysis_quote",
-      "media_tools_status", "video_analysis_quote",
-      "media_tools_status", "video_analysis_quote",
-      "media_tools_status", "video_analysis_quote",
+      "media_tools_status", "video_analysis_start",
+      "media_tools_status", "video_analysis_start",
+      "media_tools_status", "video_analysis_start",
+      "media_tools_status", "video_analysis_start",
     ]);
   });
 });

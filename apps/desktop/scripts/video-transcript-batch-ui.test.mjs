@@ -6,6 +6,15 @@ import { chromium } from '../../html-renderer/node_modules/playwright/index.mjs'
 process.chdir(fileURLToPath(new URL('../', import.meta.url)));
 const server = await createServer({
   cacheDir: '.tmp/video-transcript-batch/vite',
+  plugins: [{
+    name: 'batch-media-tools-dialog', enforce: 'pre',
+    transform(code, id) {
+      if (id.endsWith('/fixtures/catalog-paging/preview.tsx')) return code + `
+        import { MediaToolsSetupDialog } from "/src/components/MediaToolsSetupDialog";
+        createRoot(document.body.appendChild(document.createElement("div"))).render(<MediaToolsSetupDialog/>);
+      `;
+    },
+  }],
   server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false, watch: null },
 });
 await server.listen();
@@ -27,6 +36,8 @@ async function installMock({ available = false, loggedIn = true } = {}) {
     window.addEventListener('bowerbird://notify', event => window.notices.push(event.detail));
     window.transcriptCapabilities = { available, credits: available ? 5 : null, maxDurationMs: 7200000 };
     window.visualAvailable = true;
+    window.mediaReady = true;
+    window.mediaCalls = [];
     window.visualPlans = new Map();
     window.visualQuotes = [];
     const prior = window.__TAURI_INTERNALS__.invoke;
@@ -58,6 +69,12 @@ async function installMock({ available = false, loggedIn = true } = {}) {
     const libraryAssets = scope => [menuAsset(scope), menuAsset(`${scope}-second`), menuAsset(`${scope}-unselected`),
       { ...menuAsset(`${scope}-image`), name: '测试图片', ext: 'png', store_path: '/test.png' }];
     window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
+      if (command.startsWith('media_tools_')) {
+        window.mediaCalls.push(command);
+        if (command === 'media_tools_status') return { ready: window.mediaReady };
+        if (command === 'media_tools_ensure') return new Promise((_, reject) => { window.cancelSetup = reject; });
+        if (command === 'media_tools_cancel') { window.cancelSetup(new Error('已取消')); return; }
+      }
       if (['all', 'videos'].includes(args.filter?.media)) {
         const scope = args.filter.projectId || 'global';
         const assets = libraryAssets(scope).filter(asset => args.filter.media === 'all' || asset.ext === 'mp4');
@@ -85,6 +102,7 @@ async function installMock({ available = false, loggedIn = true } = {}) {
       }
       if (command === 'video_transcript_capabilities') {
         window.transcriptCalls.push({ command, args });
+        if (window.capabilityConnectionError) throw new Error('connection refused');
         return window.transcriptCapabilities;
       }
       if (command === 'video_analysis_capabilities') return { available: true };
@@ -96,10 +114,17 @@ async function installMock({ available = false, loggedIn = true } = {}) {
       if (command === 'video_text_tags_status') return { available: false, hasTranscript: true, hasDescription: false, credits: null };
       if (command.startsWith('video_shots_')) {
         window.visualCalls.push({ command, args });
+        if (command === 'video_shots_detect_cancel') {
+          window.cancelDetect?.(new Error('已取消镜头检测'));
+          return;
+        }
         const { assetId } = args;
         const plan = getPlan(assetId);
         if (command === 'video_shots_get') return plan;
-        if (command === 'video_shots_detect') return cuts(4000, 8000);
+        if (command === 'video_shots_detect') {
+          if (window.holdDetect) return new Promise((_, reject) => { window.cancelDetect = reject; });
+          return cuts(4000, 8000);
+        }
         if (command === 'video_shots_update') {
           const updated = { ...plan, cuts: args.change.cuts, revision: plan.revision + 1, hardCutsDetected: true };
           window.visualPlans.set(assetId, updated);
@@ -154,12 +179,14 @@ async function installMock({ available = false, loggedIn = true } = {}) {
         const isLong = args.assetId.endsWith('long');
         const cloudPending = args.assetId.endsWith('pending');
         return { sourceHash: `hash-${args.assetId}`, durationSeconds: isLong ? 250 : 2,
-          chargeRequired: !noAudio && !cloudPending, noAudio, cloudPending };
+          chargeRequired: !noAudio && !cloudPending, noAudio, cloudPending, ...window.transcriptBilling };
       }
       if (command === 'video_transcript_start') {
         window.submissions.push([command, args.assetId]);
         window.transcriptCalls.push({ command, args });
         if (window.transcriptStartGate) await window.transcriptStartGate;
+        if (args.assetId === window.transcriptInterruptedOn) return record('interrupted', { error: '转录未完成。' });
+        if (args.assetId === window.transcriptPollingOn) return record('running');
         if (args.assetId === window.transcriptPriceChangedOn) return record('interrupted', { cloudPending: false, priceChanged: true });
         if (args.assetId.endsWith('silent')) return record('no_speech');
         if (args.assetId.endsWith('held') && !window.completeHeld) return record('interrupted', { cloudPending: true });
@@ -290,12 +317,45 @@ try {
   assert.equal(await full.isChecked(), true);
   assert.equal(await dialog.getByRole('progressbar').count(), 0);
   await speech.check();
+  const check = button('核对视频与费用');
+  await dialog.getByRole('status').getByText('视频转录服务暂不可用。', { exact: true }).waitFor();
+  assert.equal(await check.isEnabled(), false);
+  await page.evaluate(() => { window.transcriptCapabilities.reason = 'pilot_exhausted'; });
+  await button('刷新服务状态').click();
+  await dialog.getByText('本次试转录名额已使用。', { exact: true }).waitFor();
+  assert.equal(await check.isEnabled(), false);
+  await page.evaluate(() => { window.capabilityConnectionError = true; });
+  await button('刷新服务状态').click();
+  await dialog.getByText('暂时无法连接转录服务。', { exact: true }).waitFor();
+  assert.equal(await check.isEnabled(), false);
+  await page.evaluate(() => {
+    window.capabilityConnectionError = false;
+    window.transcriptCapabilities = { available: true, credits: 5, maxDurationMs: 7200000 };
+  });
+  await button('刷新服务状态').click();
+  await check.and(page.locator(':enabled')).waitFor();
+  await page.evaluate(() => { window.transcriptCapabilities = { available: false, credits: null, maxDurationMs: 7200000 }; });
+  await closeBatch();
+  await openBatch();
   await full.check();
   assert.deepEqual(await page.evaluate(() => [
     window.visualCalls, window.transcriptCalls.filter(call => call.command !== 'video_transcript_capabilities'),
   ]), [[], []]);
+  await page.evaluate(() => { window.mediaReady = false; });
   await checkQuote();
-  await visualQuote.getByText('逐镜分析尚未开放。（4 个视频）', { exact: true }).waitFor();
+  const setup = page.getByRole('dialog', { name: '准备视频处理组件' });
+  await setup.getByRole('button', { name: '取消' }).click();
+  await dialog.getByRole('alert').getByText(/已取消准备视频处理组件/).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.mediaCalls), ['media_tools_status', 'media_tools_ensure', 'media_tools_cancel']);
+  assert.deepEqual(await page.evaluate(() => [window.visualCalls, window.transcriptCalls.filter(c => /^video_transcript_(get|quote)$/.test(c.command))]), [[], []]);
+  await button('返回选择方式').click();
+  await page.evaluate(() => { window.mediaReady = true; });
+  await checkQuote();
+  await visualQuote.getByText('逐镜分析尚未开放。（6 个视频）', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.visualCalls.filter(c => c.command === 'video_shots_get').map(c => c.args.assetId)),
+    ['global-saved', 'global-unavailable', 'global-noaudio']);
+  assert.deepEqual(await page.evaluate(() => window.visualCalls.filter(c => c.args.assetId === 'global-noaudio' && c.command === 'video_shots_quote').map(c => c.args.shotIds)), [['0-12000']]);
+  assert.equal(await page.evaluate(() => window.visualCalls.some(c => c.command === 'video_shots_detect')), false);
   await speechQuote.getByText('视频转录服务暂不可用。（7 个视频）', { exact: true }).waitFor();
   assert.equal(await button('开始分析').isEnabled(), false);
   await closeBatch();
@@ -412,11 +472,23 @@ try {
   assert.equal(await quoteProgress.getAttribute('aria-valuenow'), '1');
   await button('后台核对').click();
   await page.evaluate(() => window.releaseSecondVisualQuote());
-  await badge.waitFor({ state: 'hidden' });
+  await badge.getByText('待确认', { exact: true }).waitFor();
+  assert.equal(await toolbar().getAttribute('aria-description'), '预检完成，待确认报价');
+  assert.ok(await page.evaluate(() => window.notices.some(n => n.tone === 'success' && n.message === '视频预检已完成，点击「分析」确认费用并开始。')));
   await openBatch();
   await visualQuote.getByText('4 个视频 · 7 个镜头 · 0.378 Bcoin', { exact: true }).waitFor();
   await speechQuote.getByText('4 条音轨 · 20 Bcoin', { exact: true }).waitFor();
   await dialog.getByText('预计合计 20.378 Bcoin', { exact: true }).waitFor();
+  await page.evaluate(() => window.store.setState({ cloudEntitlement: {
+    user_id: 'test-owner', offline_state: 'fresh', balances: { daily: 1, sub: 9, topup: 10 },
+  } }));
+  await dialog.getByRole('status').getByText('可用积分不足，请补充积分后继续。').waitFor();
+  assert.equal(await button('开始分析').isEnabled(), false);
+  await page.evaluate(() => window.store.setState({ cloudEntitlement: {
+    user_id: 'test-owner', offline_state: 'fresh', balances: { daily: 1, sub: 9, topup: 10.378 },
+  } }));
+  await button('开始分析').and(page.locator(':enabled')).waitFor();
+  await page.evaluate(() => window.store.setState({ cloudEntitlement: null }));
   await speechQuote.getByText('已有转录结果。（1 个视频）', { exact: true }).waitFor();
   await speechQuote.getByText('视频没有音轨。（1 个视频）', { exact: true }).waitFor();
   for (const reason of ['已有镜头分析', '单镜超过 60 秒', '已有未完成任务', '无法确认视频时长']) {
@@ -518,6 +590,7 @@ try {
   await checkQuote();
   await page.waitForFunction(start => window.visualCalls.slice(start).some(call => call.command === 'video_shots_quote'), beforeCancel);
   await button('返回选择方式').click();
+  assert.equal(await page.evaluate(start => window.visualCalls.slice(start).filter(c => c.command === 'video_shots_detect_cancel').length, beforeCancel), 1);
   await speech.check();
   await page.evaluate(() => window.releaseCancelledQuote());
   await closeBatch();
@@ -538,6 +611,78 @@ try {
   await page.evaluate(() => window.releaseVisualRun());
   await dialog.getByText('完成 1，跳过 3，未完成 0，未提交 4', { exact: true }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.submissions), [['video_shots_start', 'global-noaudio']]);
+  await closeBatch();
+
+  await openBatch();
+  await checkQuote();
+  await button('开始分析').and(page.locator(':enabled')).waitFor();
+  await page.evaluate(() => {
+    window.visualRun = { assetId: 'global-long', status: 'completed',
+      gate: new Promise(resolve => { window.releaseVisualRun = resolve; }) };
+    window.submissions = [];
+  });
+  await button('开始分析').click();
+  await dialog.getByText('正在分析画面（当前视频已完成 0 / 2 镜）', { exact: true }).waitFor();
+  await page.waitForFunction(() => window.submissions.some(([command, id]) => command === 'video_shots_start' && id === 'global-long'));
+  await button('停止剩余视频').click();
+  await page.evaluate(() => window.releaseVisualRun());
+  await dialog.getByText('已完成当前视频的画面分析，已停止后续转录与剩余视频。', { exact: true }).waitFor();
+  await dialog.getByText('完成 2，跳过 3，未完成 0，未提交 3', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.submissions), [['video_shots_start', 'global-noaudio'], ['video_shots_start', 'global-long']]);
+  await closeBatch();
+
+  // Close during an active native detect. Its cancellation must release the preparation queue.
+  const cancelIndex = await page.evaluate(() => {
+    window.holdDetect = true;
+    window.visualPlans.clear();
+    return window.visualCalls.length;
+  });
+  await openBatch();
+  await checkQuote();
+  await page.waitForFunction(() => !!window.cancelDetect);
+  await closeBatch();
+  await page.waitForFunction(index => window.visualCalls.slice(index).some(c => c.command === 'video_shots_detect_cancel'), cancelIndex);
+  await page.evaluate(() => { window.holdDetect = false; });
+  await openBatch();
+  await page.evaluate(() => {
+    window.transcriptBilling = { reserveCredits: 5, estimatedMilli: 100 };
+    window.store.setState({ cloudEntitlement: {
+      user_id: 'test-owner', offline_state: 'fresh', balances: { daily: 1, sub: 0, topup: 0 },
+    } });
+  });
+  await checkQuote(true);
+  await speechQuote.getByText('4 条音轨 · 0.4 Bcoin', { exact: true }).waitFor();
+  await speechQuote.getByText('按实际音轨时长结算 · 预授权 20 Bcoin', { exact: true }).waitFor();
+  await dialog.getByText('可用积分不足，请补充积分后继续。').waitFor();
+  assert.equal(await button('开始转录').isEnabled(), false);
+  await page.evaluate(() => {
+    window.store.setState({ cloudEntitlement: null });
+    window.transcriptInterruptedOn = 'global-long';
+  });
+  await button('开始转录').and(page.locator(':enabled')).waitFor();
+  assert.equal(await page.evaluate(index => window.visualCalls.slice(index).some(c => c.command === 'video_shots_update'), cancelIndex), false);
+  await button('开始转录').click();
+  await dialog.getByText('完成 3，跳过 4，未完成 1', { exact: true }).waitFor();
+  assert.ok(await page.evaluate(() => window.notices.at(-1).tone === 'error'));
+  await closeBatch();
+
+  await page.evaluate(() => {
+    delete window.transcriptBilling;
+    delete window.transcriptInterruptedOn;
+    window.transcriptPollingOn = 'global-long';
+    window.submissions = [];
+  });
+  await openBatch();
+  await checkQuote();
+  await button('开始分析').click();
+  await page.waitForFunction(() => window.submissions.some(([command]) => command === 'video_transcript_start'));
+  await page.evaluate(() => window.store.setState({ cloudAuth: { logged_in: true, user_id: 'other-owner', cloud_available: true } }));
+  await page.waitForFunction(() => window.notices.at(-1)?.message.includes('转录已提交，请用原账号查看结果。'));
+  await page.evaluate(() => window.store.setState({ cloudAuth: { logged_in: true, user_id: 'test-owner', cloud_available: true } }));
+  await dialog.getByText('完成 1，跳过 3，未完成 1，未提交 3', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.submissions), [
+    ['video_shots_start', 'global-noaudio'], ['video_shots_start', 'global-long'], ['video_transcript_start', 'global-long'],
+  ]);
   await closeBatch();
 
   await page.goto(`${base}scripts/fixtures/connected-collections/preview.html`);

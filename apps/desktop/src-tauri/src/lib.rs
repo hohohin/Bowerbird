@@ -762,6 +762,8 @@ pub fn run() {
             commands::video_analysis::video_analysis_get,
             commands::video_shots::video_shots_get,
             commands::video_shots::video_shots_detect,
+            commands::video_shots::video_shots_detect_cancel,
+            commands::video_shots::video_shots_peek,
             commands::video_shots::video_shots_update,
             commands::video_shots::video_shots_frame,
             commands::video_shots::video_shots_frame_asset,

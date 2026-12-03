@@ -7,11 +7,37 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
+    sync::LazyLock,
     time::Duration,
 };
-use tokio::{process::Command, sync::Semaphore};
+use tokio::{process::Command, sync::{watch, Semaphore}};
 
 static DECODERS: Semaphore = Semaphore::const_new(2);
+static BACKGROUND_DETECT_CANCEL: LazyLock<watch::Sender<u64>> =
+    LazyLock::new(|| watch::channel(0).0);
+
+pub(super) fn cancel_background_detection() {
+    BACKGROUND_DETECT_CANCEL.send_modify(|generation| *generation = generation.wrapping_add(1));
+}
+
+pub(super) fn background_cancellation(background: bool) -> Option<watch::Receiver<u64>> {
+    background.then(|| BACKGROUND_DETECT_CANCEL.subscribe())
+}
+
+pub(super) async fn detection_window<T>(
+    cancel: &mut Option<watch::Receiver<u64>>,
+    work: impl std::future::Future<Output = AppResult<T>>,
+) -> AppResult<T> {
+    if let Some(receiver) = cancel {
+        tokio::select! {
+            biased;
+            _ = receiver.changed() => Err(invalid("已取消镜头检测")),
+            result = work => result,
+        }
+    } else {
+        work.await
+    }
+}
 
 fn ffmpeg(background: bool) -> AppResult<Command> {
     let path = tools::resolve(Tool::Ffmpeg)?;
@@ -90,8 +116,9 @@ pub(super) async fn detect(
     path: &Path,
     h: &Header,
     threshold: f64,
-    background: bool,
+    mut cancel: Option<watch::Receiver<u64>>,
 ) -> AppResult<Vec<Cut>> {
+    let background = cancel.is_some();
     const WINDOW: i64 = 300_000;
     let mut cuts = h
         .layout
@@ -135,7 +162,7 @@ pub(super) async fn detect(
             "null",
             "-",
         ]);
-        let bytes = run(&mut cmd).await?;
+        let bytes = detection_window(&mut cancel, run(&mut cmd)).await?;
         for line in String::from_utf8_lossy(&bytes).lines() {
             let Some(time) = line
                 .split_once("pts_time:")

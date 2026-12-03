@@ -452,6 +452,33 @@ pub(super) fn apply_result_with_facts(
 }
 
 #[tauri::command]
+pub async fn video_shots_peek(db: State<'_, Arc<Database>>, asset_id: String) -> AppResult<Option<Plan>> {
+    let db = db.inner().clone();
+    tokio::task::spawn_blocking(move || peek(&db, &asset_id))
+        .await
+        .map_err(|e| invalid(&e.to_string()))?
+}
+
+fn peek(db: &Database, asset: &str) -> AppResult<Option<Plan>> {
+    let Ok(path) = source(db, asset, SourceUsage::VideoAnalysis) else {
+        return Ok(None);
+    };
+    let conn = db.conn.lock().unwrap();
+    let Some((id, h)) = stored(&conn, asset)? else {
+        return Ok(None);
+    };
+    if verify(&h, &conn, asset, &path).is_err() {
+        return Ok(None);
+    }
+    to_plan(&conn, &id, h).map(Some)
+}
+
+#[tauri::command]
+pub async fn video_shots_detect_cancel() {
+    media::cancel_background_detection();
+}
+
+#[tauri::command]
 pub async fn video_shots_get(db: State<'_, Arc<Database>>, asset_id: String) -> AppResult<Plan> {
     let db = db.inner().clone();
     tokio::task::spawn_blocking(move || get(&db, &asset_id))
@@ -481,13 +508,14 @@ pub async fn video_shots_detect(
     threshold: f64,
     background: Option<bool>,
 ) -> AppResult<Vec<Cut>> {
+    let cancel = media::background_cancellation(background.unwrap_or(false));
     model::valid_threshold(threshold)?;
     let path = source(&db, &asset_id, SourceUsage::VideoAnalysis)?;
     let (_, h) = matching(&db.conn.lock().unwrap(), &asset_id, &path, &source_hash)?;
     if h.revision != revision {
         return Err(invalid("分镜已变化，请刷新"));
     }
-    let cuts = media::detect(&path, &h, threshold, background.unwrap_or(false)).await?;
+    let cuts = media::detect(&path, &h, threshold, cancel).await?;
     let (_, now) = matching(&db.conn.lock().unwrap(), &asset_id, &path, &source_hash)?;
     if now.revision != revision {
         return Err(invalid("检测期间分镜已更新，请重新检测"));

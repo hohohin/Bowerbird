@@ -1,11 +1,15 @@
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { ImageOff } from "lucide-react";
+import { mediaToolsReadyForAction } from "../../lib/mediaTools";
+import { getVideoShotFrame } from "../../lib/videoShotBatch";
 
 export function shotFrameLoader(assetId: string, sourceHash: string) {
   const cached = new Map<number, string>();
   const pending = new Map<number, Set<(path: string | null) => void>>();
   let running = false;
+  let readyPromise: Promise<boolean> | undefined;
+  let aborted = false;
   async function drain() {
     if (running) return;
     running = true;
@@ -14,9 +18,12 @@ export function shotFrameLoader(assetId: string, sourceHash: string) {
         const startMs = pending.keys().next().value!;
         let url: string | null = null;
         try {
-          const path = await invoke<string>("video_shots_frame", { assetId, sourceHash, startMs });
-          url = convertFileSrc(path);
-          cached.set(startMs, url);
+          readyPromise ??= mediaToolsReadyForAction("镜头首帧").catch(() => false);
+          aborted = !await readyPromise;
+          if (!aborted && pending.has(startMs)) {
+            url = convertFileSrc(await getVideoShotFrame(assetId, sourceHash, startMs));
+            cached.set(startMs, url);
+          }
         } catch { /* Keep a visible placeholder when this frame cannot be decoded. */ }
         pending.get(startMs)?.forEach(fn => fn(url));
         pending.delete(startMs);
@@ -24,6 +31,7 @@ export function shotFrameLoader(assetId: string, sourceHash: string) {
     } finally { running = false; }
   }
   return (startMs: number, receive: (path: string | null) => void) => {
+    if (aborted) { receive(null); return () => {}; }
     const url = cached.get(startMs);
     if (url) { receive(url); return () => {}; }
     const listeners = pending.get(startMs) ?? new Set();

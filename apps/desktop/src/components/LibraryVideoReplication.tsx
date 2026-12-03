@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { detectVideoShots } from "../lib/videoShotBatch";
 import { ArrowLeft, Copy, Merge, Minus, Plus, RotateCcw, Undo2 } from "lucide-react";
 import { ModalShell } from "./ModalShell";
 import { ShotBoardDelivery, type ShotDeliveryRow } from "./ShotBoardDelivery";
@@ -217,7 +218,7 @@ function Editor({assetId, currentProjectId, video,onBack,onSeek,onOpenBoard,onTr
     void withSavedEdits(async () => {
       setDetecting(true);
       try {
-        const cuts = await invoke<Cut[]>("video_shots_detect",{assetId,sourceHash:draft.sourceHash,revision:latest.current.revision,threshold});
+        const cuts = await detectVideoShots(assetId, draft.sourceHash, latest.current.revision, threshold, false);
         if (!alive.current) return;
         setDetected(true);
         await proposeChange({title:detectionLabel,cuts,threshold,message:"检测到 " + cuts.filter(c => c.kind === "scene").length + " 个硬切"});

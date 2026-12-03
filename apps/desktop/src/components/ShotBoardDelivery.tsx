@@ -4,6 +4,7 @@ import { ModalShell } from "./ModalShell";
 import { TacticalSelect } from "./TacticalSelect";
 import { useStore } from "../store";
 import { api } from "../lib/api";
+import { requireMediaTools } from "../lib/mediaTools";
 import { canvasWorkflowController } from "../lib/canvasWorkflowRuntime";
 import { assetPayloadJson, createCanvasAssetSnapshot } from "../lib/creativeCanvas";
 import { newWorkflowNode, type WorkflowNode } from "../lib/canvasWorkflow";
@@ -42,6 +43,7 @@ async function deliver(projectId: string, { mode, assetId, sourceHash, rows }: P
   );
   const existing = await invoke<string | null>("video_shots_delivery_get", { projectId, deliveryKey: key });
   if (existing) return { nodeId: existing, existing: true };
+  await requireMediaTools("镜头截帧");
   let y = 48 +
     Math.max(
       0,

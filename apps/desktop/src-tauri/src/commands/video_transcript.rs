@@ -13,6 +13,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -1130,6 +1131,27 @@ pub async fn video_transcript_refresh_timing(
     Ok(view)
 }
 
+type CapabilitiesCache = HashMap<(String, String), (Instant, file_speech::Capabilities)>;
+static CAPABILITIES_CACHE: LazyLock<Mutex<CapabilitiesCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+const CAPABILITIES_TTL: Duration = Duration::from_secs(60);
+
+async fn transcript_capabilities(service: file_speech::Service<'_>, refresh: bool) -> AppResult<file_speech::Capabilities> {
+    let endpoint = service.cloud.config().endpoint("understand-proxy")
+        .ok_or_else(|| invalid("当前构建未配置 Bowerbird Cloud"))?;
+    let key = (endpoint, service.owner.to_owned());
+    if !refresh {
+        if let Some((_, caps)) = CAPABILITIES_CACHE.lock().unwrap().get(&key)
+            .filter(|(at, _)| at.elapsed() < CAPABILITIES_TTL) {
+            return Ok(caps.clone());
+        }
+    }
+    let caps = service.capabilities().await?;
+    let mut cache = CAPABILITIES_CACHE.lock().unwrap();
+    cache.retain(|_, (at, _)| at.elapsed() < CAPABILITIES_TTL);
+    cache.insert(key, (Instant::now(), caps.clone()));
+    Ok(caps)
+}
+
 #[tauri::command]
 pub async fn video_transcript_capabilities(
     cloud: State<'_, CloudClient>,
@@ -1146,13 +1168,11 @@ pub async fn video_transcript_capabilities(
             ceiling_credits_per_hour: None,
         });
     };
-    file_speech::Service {
+    transcript_capabilities(file_speech::Service {
         cloud: &cloud,
         auth: &auth,
         owner: &owner,
-    }
-    .capabilities()
-    .await
+    }, true).await
 }
 
 #[tauri::command]
@@ -1185,7 +1205,7 @@ pub async fn video_transcript_quote(
         || (candidate && !speech::has_audio_track(&source.path).await?);
     let owner = auth.snapshot().user_id;
     let billing = if let Some(owner) = owner.as_deref().filter(|_| candidate && !no_audio) {
-        (file_speech::Service { cloud: &cloud, auth: &auth, owner }).capabilities().await.ok()
+        transcript_capabilities(file_speech::Service { cloud: &cloud, auth: &auth, owner }, false).await.ok()
             .filter(|caps| caps.available && caps.billing_mode.is_some())
     } else {
         None
@@ -1361,6 +1381,41 @@ mod tests {
     use super::*;
     use crate::core::{catalog_browser::CatalogFilter, external_files::fingerprint};
     use serde_json::json;
+
+    #[tokio::test]
+    async fn quotes_reuse_capabilities_until_refresh_expiry_or_account_change() {
+        use axum::{routing::post, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let requests = calls.clone();
+        let router = Router::new().route("/functions/v1/understand-proxy", post(move || {
+            let available = requests.fetch_add(1, Ordering::SeqCst) == 0;
+            async move { Json(json!({"available": available, "credits": 5, "max_duration_ms": 7200000})) }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cloud = CloudClient::new(crate::cloud::config::CloudConfig {
+            supabase_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            supabase_publishable_key: Some("test".into()),
+            ..Default::default()
+        }).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let auth = AuthClient::with_test_session(cloud.clone());
+        let service = |owner| file_speech::Service { cloud: &cloud, auth: &auth, owner };
+        assert!(transcript_capabilities(service("test-user"), true).await.unwrap().available);
+        assert!(transcript_capabilities(service("test-user"), false).await.unwrap().available);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(!transcript_capabilities(service("test-user"), true).await.unwrap().available);
+        assert!(!transcript_capabilities(service("test-user"), false).await.unwrap().available);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let key = (cloud.config().endpoint("understand-proxy").unwrap(), "test-user".into());
+        CAPABILITIES_CACHE.lock().unwrap().get_mut(&key).unwrap().0 = Instant::now() - CAPABILITIES_TTL;
+        transcript_capabilities(service("test-user"), false).await.unwrap();
+        auth.set_test_user("other-account");
+        transcript_capabilities(service("other-account"), false).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        server.abort();
+    }
 
     fn row(source_hash: &str, status: Status, db: &Database, path: &Path) -> Record {
         Record {

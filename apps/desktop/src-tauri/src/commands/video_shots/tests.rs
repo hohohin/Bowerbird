@@ -36,7 +36,7 @@ async fn local_scene_and_frame_smoke() {
     let plan = get(&db, "v").unwrap();
     assert_eq!(plan.duration_ms, 2000);
     let (_, h) = matching(&db.conn.lock().unwrap(), "v", &path, &plan.source_hash).unwrap();
-    let cuts = media::detect(&path, &h, 0.3, false).await.unwrap();
+    let cuts = media::detect(&path, &h, 0.3, None).await.unwrap();
     assert_eq!(
         cuts,
         vec![Cut {
@@ -44,7 +44,7 @@ async fn local_scene_and_frame_smoke() {
             kind: Kind::Scene
         }]
     );
-    assert_eq!(media::detect(&path, &h, 0.3, true).await.unwrap(), cuts);
+    assert_eq!(media::detect(&path, &h, 0.3, media::background_cancellation(true)).await.unwrap(), cuts);
     let frame = media::frame(&path, tmp.path(), 1000, &h.version)
         .await
         .unwrap();
@@ -118,6 +118,50 @@ pub(in crate::commands) fn fixture() -> (tempfile::TempDir, Database, PathBuf, S
 }
 fn texts(label: &str) -> Texts {
     [label.into(), "首帧".into(), "运镜".into()]
+}
+
+#[test]
+fn peek_unanalysed_video_leaves_analyses_empty() {
+    let (_dir, db, _, _) = fixture();
+    db.conn.lock().unwrap().execute("DELETE FROM analyses", []).unwrap();
+    assert!(peek(&db, "v").unwrap().is_none());
+    let count: i64 = db.conn.lock().unwrap()
+        .query_row("SELECT COUNT(*) FROM analyses", [], |row| row.get(0)).unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn peek_reads_results_and_facts_only_for_current_original() {
+    let (_dir, db, path, hash) = fixture();
+    let facts = serde_json::json!({"shot_size": "中景"});
+    let shot = "0-15000";
+    apply_result_with_facts(&db, "v", &hash, shot, "task", texts("画面"), None, Some(facts.clone())).unwrap();
+    let plan = peek(&db, "v").unwrap().unwrap();
+    assert_eq!(plan.results[shot], texts("画面"));
+    assert_eq!(plan.facts[shot], facts);
+    std::fs::write(&path, b"changed").unwrap();
+    assert!(peek(&db, "v").unwrap().is_none());
+    std::fs::remove_file(path).unwrap();
+    assert!(peek(&db, "v").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn detect_cancel_interrupts_only_existing_background_windows() {
+    let mut background = media::background_cancellation(true);
+    let mut foreground = media::background_cancellation(false);
+    let work = media::detection_window::<()>(&mut background, std::future::pending());
+    tokio::pin!(work);
+    tokio::select! {
+        biased;
+        _ = &mut work => panic!("background window returned before cancellation"),
+        _ = std::future::ready(()) => {}
+    }
+    video_shots_detect_cancel().await;
+    let result = tokio::time::timeout(std::time::Duration::from_secs(1), work).await.unwrap();
+    assert!(result.unwrap_err().to_string().contains("已取消镜头检测"));
+    media::detection_window(&mut foreground, async { Ok(()) }).await.unwrap();
+    let mut next = media::background_cancellation(true);
+    media::detection_window(&mut next, async { Ok(()) }).await.unwrap();
 }
 
 #[test]

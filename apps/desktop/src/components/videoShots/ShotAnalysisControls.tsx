@@ -4,15 +4,9 @@ import { ModalShell } from "../ModalShell";
 import { BcoinAmount } from "../BcoinAmount";
 import { userErrorMessage } from "../../lib/userError";
 import type { Shot } from "../../lib/videoShots";
+import { resumeVideoShots, startVideoShots, type ShotBatchProgress as Progress, type ShotBatchQuote as Quote } from "../../lib/videoShotBatch";
 import { useStore } from "../../store";
 
-type Quote = {
-  sourceHash: string; planRevision: number; owner: string; shotIds: string[]; rerun: boolean; pricingVersion: number; totalMilli: number; expiresAt: number;
-};
-type Progress = {
-  status: "idle" | "running" | "interrupted" | "stopped" | "completed" | "failed";
-  remaining: string[]; stopping: boolean; error: string | null;
-};
 export function useShotJobs(assetId: string, sourceHash: string, onChange: () => void) {
   const [progress,setProgress] = useState<Progress>();
   const [error,setError] = useState("");
@@ -42,7 +36,10 @@ export function useShotJobs(assetId: string, sourceHash: string, onChange: () =>
   async function action(name: "start" | "resume" | "stop", quote?: Quote) {
     version.current++;
     try {
-      const next = await invoke<Progress>("video_shots_" + name, quote ? {assetId,quote} : {assetId,sourceHash});
+      if (name === "start" && !quote) throw new Error("请重新获取镜头报价。");
+      const next = name === "start" ? await startVideoShots(assetId, quote!)
+        : name === "resume" ? await resumeVideoShots(assetId, sourceHash)
+        : await invoke<Progress>("video_shots_stop", {assetId,sourceHash});
       setProgress(next); setError(""); refresh.current();
     } finally { setReload(n => n + 1); }
   }

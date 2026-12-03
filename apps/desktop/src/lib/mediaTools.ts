@@ -127,6 +127,8 @@ export async function mediaToolsReadyForAction(reason: string): Promise<boolean>
   });
 }
 
+export class MediaToolsCancelledError extends Error {}
+
 export async function requireMediaTools(reason: string): Promise<void> {
-  if (!await mediaToolsReadyForAction(reason)) throw new Error("已取消准备视频处理组件，请重新发起操作。");
+  if (!await mediaToolsReadyForAction(reason)) throw new MediaToolsCancelledError("已取消准备视频处理组件，请重新发起操作。");
 }

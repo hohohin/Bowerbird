@@ -8,8 +8,14 @@ import { chromium } from "../../html-renderer/node_modules/playwright/index.mjs"
 
 const directory = ".tmp/video-replication/tasks";
 await mkdir(directory,{recursive:true});
-execFileSync(process.env.BOWERBIRD_FFMPEG_BINARY || resolve("../../Windows/.work/.tmp/video-integration/tools/local/ffmpeg.exe"),
-  ["-v","error","-y","-f","lavfi","-i","color=red:s=320x180:r=25:d=2","-c:v","libx264","-pix_fmt","yuv420p",directory + "/video.mp4"]);
+const ffmpeg = process.env.BOWERBIRD_FFMPEG_BINARY || resolve("../../Windows/.work/.tmp/video-integration/tools/local/ffmpeg.exe");
+const encoders = execFileSync(ffmpeg, ["-hide_banner", "-encoders"], { encoding: "utf8" });
+const nativeEncoder = { win32: "h264_mf", darwin: "h264_videotoolbox" }[process.platform];
+const encoder = [nativeEncoder, "libopenh264", "libx264"].find(name =>
+  name && encoders.split("\n").some(line => line.trim().split(/\s+/)[1] === name));
+assert.ok(encoder, "Fixture FFmpeg must support H.264");
+execFileSync(ffmpeg,
+  ["-v","error","-y","-f","lavfi","-i","color=red:s=320x180:r=25:d=2","-c:v",encoder,"-pix_fmt","yuv420p",directory + "/video.mp4"]);
 const entry = "scripts/fixtures/canvas-reference/preview.html";
 const server = await createServer({cacheDir:directory+"/vite",optimizeDeps:{entries:[entry]},
   server:{host:"127.0.0.1",port:1697,strictPort:false,hmr:false,watch:null}});
