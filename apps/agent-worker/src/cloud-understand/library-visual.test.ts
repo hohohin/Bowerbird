@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { libraryVisualCredits, libraryVisualVideoKey, parseLibraryVisualVideo } from "../../../cloud/supabase/functions/_shared/library-visual.ts";
-import { describeLibraryVisual, libraryVisualMessages, loadLibraryVisualMedia, parseLibraryVisualResult } from "./library-visual.ts";
+import { describeLibraryVisual, LIBRARY_VISUAL_PROMPT, libraryVisualMessages, loadLibraryVisualMedia, normalizeShotFacts, parseLibraryVisualResult } from "./library-visual.ts";
 import type { WorkerFetch } from "../cloud-generation/runtime.ts";
 import { probeSilentH264Mp4 } from "../cloud-generation/video.ts";
 import { configFromEnv, runUnderstandWorker } from "./runtime.ts";
@@ -69,6 +69,8 @@ test("uses the configured vision model and one silent video message in the provi
     assert.equal(body.max_tokens, 500);
     assert.equal(body.messages[0].content[0].video_url.fps, 0.2);
     assert.equal(body.messages[0].content[0].video_url.url, "data:video/mp4;base64,AQID");
+    assert.equal(body.messages[0].content[1].text, LIBRARY_VISUAL_PROMPT);
+    assert.equal(body.response_format, undefined);
     return jsonResponse({ usage: { prompt_tokens: 321, completion_tokens: 6 },
       choices: [{ finish_reason: "stop", message: { content: "蓝色球场" } }] }, 200, "request-123");
   }, { baseUrl: "https://ark.example", apiKey: "test-only", model: "visual-model" }, payload);
@@ -99,9 +101,11 @@ test("native FFprobe accepts silent H.264 and rejects the same container with au
   await assert.rejects(() => probeSilentH264Mp4(nativeSample(true)), /invalid_silent_video_media/);
 });
 
+const shotFields = { description: "蓝色球场", first_frame_prompt: "网球场侧景", motion_prompt: "保持固定机位" };
+
 for (const shot of [false,true]) test(`running ${shot ? "shot" : "visual"} Worker verifies staged video and fences provider POST`, async () => {
-  const fields = {description:"蓝色球场",first_frame_prompt:"网球场侧景",motion_prompt:"保持固定机位"};
-  const output = shot ? JSON.stringify(fields) : "蓝色画面";
+  const output = shot ? JSON.stringify({ ...shotFields, facts: { shot_size: " 中景 " } }) : "蓝色画面";
+  const expected = shot ? JSON.stringify({ ...shotFields, facts: { shot_size: "中景" } }) : output;
   const bytes = nativeSample(false);
   const jobId = "00000000-0000-0000-0000-000000000001";
   const leaseId = "00000000-0000-0000-0000-000000000002";
@@ -118,9 +122,11 @@ for (const shot of [false,true]) test(`running ${shot ? "shot" : "visual"} Worke
       events.push("provider");
       if (shot) {
         const body = JSON.parse(String(request?.body));
-        assert.equal(body.messages[0].content[0].video_url.fps,1);
-        assert.equal(body.response_format.type,"json_object");
-        assert.equal(body.max_tokens,800);
+        assert.equal(body.model, "shot-model");
+        assert.equal(body.messages[0].content[0].video_url.fps, 1);
+        assert.match(body.messages[0].content[1].text, /可选对象 facts/);
+        assert.equal(body.response_format.type, "json_object");
+        assert.equal(body.max_tokens, 1500);
       }
       return jsonResponse({ id: "provider-1", service_tier:"default", usage: { prompt_tokens: 11,completion_tokens:9 },
         choices: [{ finish_reason: "stop", message: { content: output } }] }, 200, "provider-request");
@@ -136,7 +142,7 @@ for (const shot of [false,true]) test(`running ${shot ? "shot" : "visual"} Worke
     }
     if (body.action === "finish") {
       stop.requested = true;
-      assert.equal(body.resultText, output);
+      assert.equal(body.resultText, expected);
       if (shot) assert.equal(body.providerReceipt.serviceTier,"default");
       assert.equal(body.providerReceipt.requestId, "provider-request");
       assert.equal(body.providerReceipt.usage.prompt_tokens, 11);
@@ -168,4 +174,86 @@ test("keeps usage counters without retaining unrelated provider text", () => {
     assert.throws(() => parseLibraryVisualResult({ ...valid, usage }), /library_visual_usage_invalid/);
   }
   assert.deepEqual(libraryVisualMessages(payload)[0].content.map(item => item.type), ["video_url", "text"]);
+});
+
+test("normalizes every supported shot fact and keeps false and zero", () => {
+  assert.deepEqual(normalizeShotFacts({
+    shot_size: " 特写 ", camera_motion: " 跟 ", subjects: [" 网球拍 "], actions: [" 挥拍 "],
+    scene: " 室外球场 ", lighting: " 自然光 ", mood: [" 轻松 "], colors: [" 蓝色 "],
+    season_holiday: [" 夏季 "], on_screen_text: [" 入口 "], product_visible: false, people_count: 0,
+    quality_issues: [" 模糊 ", "水印", "模糊", "风噪", false, " 抖动 "], usability: 4,
+    extra: "丢弃",
+  }), {
+    shot_size: "特写", camera_motion: "跟", subjects: ["网球拍"], actions: ["挥拍"],
+    scene: "室外球场", lighting: "自然光", mood: ["轻松"], colors: ["蓝色"],
+    season_holiday: ["夏季"], on_screen_text: ["入口"], product_visible: false, people_count: 0,
+    quality_issues: ["模糊", "水印", "抖动"], usability: 4,
+  });
+});
+
+test("drops invalid shot facts and caps valid people counts", () => {
+  assert.deepEqual(normalizeShotFacts({
+    shot_size: " 中近景 ", camera_motion: "俯拍", product_visible: "true", usability: 6,
+    subjects: "网球拍", actions: [" ", null, 12], scene: " ", colors: [], quality_issues: ["收音差"],
+    people_count: 28,
+  }), { people_count: 20 });
+  for (const people_count of [-1, 1.5, "3"]) {
+    assert.equal(normalizeShotFacts({ people_count }), undefined);
+  }
+  for (const usability of [0, 5.1, 2.5, "5"]) {
+    assert.equal(normalizeShotFacts({ usability }), undefined);
+  }
+  assert.deepEqual(normalizeShotFacts({ usability: 1 }), { usability: 1 });
+  assert.deepEqual(normalizeShotFacts({ usability: 5 }), { usability: 5 });
+  for (const value of [null, [], "特写", 3, new Date(0)]) {
+    assert.equal(normalizeShotFacts(value), undefined);
+  }
+});
+
+test("truncates shot strings by Unicode code point and counts only valid array items", () => {
+  const longText = ` ${"🎬".repeat(41)} `;
+  const items = [false, " ", longText, "甲", "乙", "丙", "丁", "戊", "己"];
+  const shortList = ["🎬".repeat(12), "甲", "乙", "丙"];
+  const subjectList = ["🎬".repeat(20), "甲", "乙", "丙", "丁", "戊"];
+  assert.deepEqual(normalizeShotFacts({
+    scene: longText, lighting: longText, subjects: items, actions: items, mood: items, colors: items,
+    season_holiday: items, on_screen_text: items,
+  }), {
+    scene: "🎬".repeat(40), lighting: "🎬".repeat(20), subjects: subjectList, actions: subjectList,
+    mood: shortList, colors: shortList, season_holiday: shortList,
+    on_screen_text: ["🎬".repeat(40), "甲", "乙", "丙", "丁", "戊"],
+  });
+});
+
+function parseShotResult(fields: unknown, usage: unknown = { prompt_tokens: 11, completion_tokens: 9 }) {
+  return parseLibraryVisualResult({
+    usage, choices: [{ finish_reason: "stop", message: { content: JSON.stringify(fields) } }],
+  }, true);
+}
+
+test("shot output keeps the original required strings and includes only known normalized fields", () => {
+  const fields = { ...shotFields, description: " 蓝色球场 \n" };
+  const result = parseShotResult({ ...fields, extra: "丢弃", facts: { camera_motion: " 固定 ", extra: "丢弃" } });
+  assert.equal(result.text, JSON.stringify({ ...fields, facts: { camera_motion: "固定" } }));
+  assert.deepEqual(result.usage, { prompt_tokens: 11, completion_tokens: 9 });
+});
+
+test("shot output accepts missing or entirely invalid facts", () => {
+  for (const facts of [undefined, null, [], "中景", {}, { shot_size: "中近景", people_count: -1, extra: "丢弃" }]) {
+    assert.equal(parseShotResult({ ...shotFields, facts }).text, JSON.stringify(shotFields));
+  }
+});
+
+test("shot output requires all three nonempty strings and both usage counters", () => {
+  for (const key of Object.keys(shotFields)) {
+    const fields: Record<string, unknown> = { ...shotFields, facts: { shot_size: "中景" } };
+    delete fields[key];
+    assert.throws(() => parseShotResult(fields), /invalid_library_shot_response/, key);
+    for (const invalid of [" \n ", 12]) {
+      assert.throws(() => parseShotResult({ ...fields, [key]: invalid }), /invalid_library_shot_response/, key);
+    }
+  }
+  for (const usage of [{ completion_tokens: 9 }, { prompt_tokens: 11 }, { prompt_tokens: 11, completion_tokens: -1 }]) {
+    assert.throws(() => parseShotResult(shotFields, usage), /invalid_library_shot_response/);
+  }
 });
