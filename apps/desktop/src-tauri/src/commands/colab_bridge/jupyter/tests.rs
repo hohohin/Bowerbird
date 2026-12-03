@@ -14,12 +14,28 @@ use axum::{
 };
 use std::sync::{Arc, Mutex};
 
+const STDIN_FIXTURE: &str = "synthetic-private-source";
+
 #[derive(Default)]
 struct Fixture {
     files: std::collections::HashMap<String, String>,
     kernel: Option<Uuid>,
     calls: Vec<(Method, String)>,
     wrong_report: bool,
+    stdin_request: Option<Value>,
+    idle_before_reply: Option<Duration>,
+}
+
+async fn send_execute_reply(ws: &mut WebSocket, parent: &Value, status: &str) {
+    ws.send(Message::Text(
+        json!({
+            "header":{"msg_type":"execute_reply"}, "parent_header":parent,
+            "channel":"shell", "content":{"status":status}
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
 }
 
 async fn wire(mut ws: WebSocket, state: Arc<Mutex<Fixture>>, scope: GuestScope, key: String) {
@@ -30,39 +46,43 @@ async fn wire(mut ws: WebSocket, state: Arc<Mutex<Fixture>>, scope: GuestScope, 
     assert_eq!(request["header"]["version"], "5.3");
     assert_eq!(request["header"]["msg_type"], "execute_request");
     assert_eq!(request["content"]["store_history"], false);
-    if request["content"]["allow_stdin"] == true {
-        let request_id = Uuid::new_v4().to_string();
-        assert!(!request.to_string().contains("synthetic-private-source"));
-        assert_eq!(
-            state.lock().unwrap().files[&scope.path(".bootstrap.py")],
-            "fixed_fixture"
+    let idle_before_reply = state.lock().unwrap().idle_before_reply;
+    if let Some(delay) = idle_before_reply {
+        let (_, frame) = tokio::join!(tokio::time::sleep(delay), ws.recv());
+        assert!(
+            matches!(frame, Some(Ok(Message::Ping(payload))) if payload.is_empty()),
+            "expected a client keepalive Ping during the idle period"
         );
-        ws.send(Message::Text(
-            json!({
-                "header":{"msg_type":"input_request", "msg_id":request_id},
-                "parent_header":request["header"], "channel":"stdin",
-                "content":{"prompt":"bb-model-sources", "password":true}
-            })
-            .to_string(),
-        ))
-        .await
-        .unwrap();
-        let Message::Text(reply) = ws.recv().await.unwrap().unwrap() else {
-            panic!("expected private input")
+        send_execute_reply(&mut ws, &request["header"], "ok").await;
+        // Keep the socket open until the client consumes the reply and disconnects.
+        while let Some(Ok(_)) = ws.recv().await {}
+        return;
+    }
+    if request["content"]["allow_stdin"] == true {
+        assert!(!request.to_string().contains(STDIN_FIXTURE));
+        let mut input_request = {
+            let state = state.lock().unwrap();
+            assert!(state.files[&scope.path(".bootstrap.py")] == "fixed_fixture");
+            state.stdin_request.clone().unwrap()
+        };
+        input_request["parent_header"] = request["header"].clone();
+
+        let ping = b"jupyter-stdin".to_vec();
+        ws.send(Message::Ping(ping.clone())).await.unwrap();
+        assert!(matches!(ws.recv().await, Some(Ok(Message::Pong(payload))) if payload == ping));
+        ws.send(Message::Text(input_request.to_string()))
+            .await
+            .unwrap();
+        let Some(Ok(Message::Text(reply))) = ws.recv().await else {
+            // Rejected requests close the connection without a reply.
+            return;
         };
         let reply: Value = serde_json::from_str(&reply).unwrap();
-        assert_eq!(reply["parent_header"]["msg_id"], request_id);
-        assert_eq!(reply["header"]["msg_type"], "input_reply");
-        assert_eq!(reply["content"]["value"], "synthetic-private-source");
-        ws.send(Message::Text(
-            json!({
-                "header":{"msg_type":"execute_reply"}, "parent_header":request["header"],
-                "channel":"shell", "content":{"status":"ok"}
-            })
-            .to_string(),
-        ))
-        .await
-        .unwrap();
+        assert!(reply["parent_header"]["msg_id"] == input_request["header"]["msg_id"]);
+        assert!(reply["header"]["msg_type"] == "input_reply");
+        assert!(reply["channel"] == "stdin");
+        assert!(reply["content"]["value"] == STDIN_FIXTURE);
+        send_execute_reply(&mut ws, &request["header"], "ok").await;
         return;
     }
     assert_eq!(request["content"]["allow_stdin"], false);
@@ -93,22 +113,14 @@ async fn wire(mut ws: WebSocket, state: Arc<Mutex<Fixture>>, scope: GuestScope, 
         (json!({"msg_id":"unrelated"}), "error"),
         (request["header"].clone(), "ok"),
     ] {
-        ws.send(Message::Text(
-            json!({
-                "header":{"msg_type":"execute_reply"}, "parent_header":parent,
-                "channel":"shell", "content":{"status":status}
-            })
-            .to_string(),
-        ))
-        .await
-        .unwrap();
+        send_execute_reply(&mut ws, &parent, status).await;
     }
 }
 
-#[tokio::test]
-async fn colab_collects_host_evidence_from_mock_jupyter_and_rejects_wrong_nonce() {
-    let state = Arc::new(Mutex::new(Fixture::default()));
-    let scope = GuestScope::new(Attempt::new());
+async fn start_mock_jupyter(
+    state: &Arc<Mutex<Fixture>>,
+    scope: &GuestScope,
+) -> (Jupyter, ConnectionInfo, tokio::task::JoinHandle<()>) {
     let key =
         russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
     let public = key.public_key().to_openssh().unwrap();
@@ -130,8 +142,8 @@ async fn colab_collects_host_evidence_from_mock_jupyter_and_rejects_wrong_nonce(
                                 format!("/mount/deep/api/kernels/{kernel}/channels")
                             );
                             assert!(req.0.query().unwrap().starts_with("session_id="));
-                            assert_eq!(headers[TOKEN], "proxy-token-fixture");
-                            assert_eq!(headers[header::ORIGIN], "https://fixture.colab.dev");
+                            assert!(headers[TOKEN] == "proxy-token-fixture");
+                            assert!(headers[header::ORIGIN] == "https://fixture.colab.dev");
                             ws.on_upgrade(move |ws| wire(ws, state, scope, public))
                         }
                     },
@@ -148,7 +160,7 @@ async fn colab_collects_host_evidence_from_mock_jupyter_and_rejects_wrong_nonce(
                             .strip_prefix("/mount/deep/")
                             .unwrap()
                             .to_owned();
-                        assert_eq!(request.headers()[TOKEN], "proxy-token-fixture");
+                        assert!(request.headers()[TOKEN] == "proxy-token-fixture");
                         assert!(request.uri().query().is_none());
                         let method = request.method().clone();
                         let body = to_bytes(request.into_body(), API_LIMIT).await.unwrap();
@@ -216,6 +228,14 @@ async fn colab_collects_host_evidence_from_mock_jupyter_and_rejects_wrong_nonce(
     )
     .unwrap();
     jupyter.base = Url::parse(&format!("http://{address}/mount/deep/")).unwrap();
+    (jupyter, connection, task)
+}
+
+#[tokio::test]
+async fn colab_collects_host_evidence_from_mock_jupyter_and_rejects_wrong_nonce() {
+    let state = Arc::new(Mutex::new(Fixture::default()));
+    let scope = GuestScope::new(Attempt::new());
+    let (jupyter, connection, task) = start_mock_jupyter(&state, &scope).await;
     assert!(jupyter.request(Method::GET, "/api/status").is_err());
     let first = HostKeyEvidence::collect_from(&jupyter, &scope, &connection)
         .await
@@ -230,16 +250,88 @@ async fn colab_collects_host_evidence_from_mock_jupyter_and_rejects_wrong_nonce(
         Err(BridgeError::HostEvidenceMismatch)
     ));
     assert!(state.lock().unwrap().kernel.is_none());
+    task.abort();
+}
+
+#[tokio::test]
+async fn colab_replies_to_valid_stdin_requests_and_rejects_invalid_ones() {
+    let state = Arc::new(Mutex::new(Fixture::default()));
+    let scope = GuestScope::new(Attempt::new());
+    let (jupyter, _, task) = start_mock_jupyter(&state, &scope).await;
+    let uuid = Uuid::new_v4();
+    let prompt = "bb-model-sources";
+    let cases = [
+        ("ipykernel ID", format!("{uuid}_42_1"), true, prompt, true),
+        ("standard UUID", uuid.to_string(), true, prompt, true),
+        ("128-byte ID", "a-_.".repeat(32), true, prompt, true),
+        ("empty ID", String::new(), true, prompt, false),
+        ("whitespace ID", " \t".into(), true, prompt, false),
+        ("129-byte ID", "a".repeat(129), true, prompt, false),
+        (
+            "invalid ID character",
+            "invalid/id".into(),
+            true,
+            prompt,
+            false,
+        ),
+        (
+            "non-password request",
+            uuid.to_string(),
+            false,
+            prompt,
+            false,
+        ),
+        ("unexpected prompt", uuid.to_string(), true, "other", false),
+    ];
+
+    for (case, msg_id, password, prompt, valid) in cases {
+        state.lock().unwrap().stdin_request = Some(json!({
+            "header":{"msg_type":"input_request", "msg_id":msg_id},
+            "channel":"stdin", "content":{"prompt":prompt, "password":password}
+        }));
+        let result = jupyter
+            .execute(
+                &scope,
+                ".bootstrap.py",
+                "fixed_fixture",
+                Some(STDIN_FIXTURE.into()),
+                Instant::now() + Duration::from_secs(4),
+            )
+            .await;
+        if valid {
+            assert!(result.is_ok(), "{case} should complete: {result:?}");
+        } else {
+            assert!(
+                matches!(result, Err(BridgeError::JupyterProtocol)),
+                "{case} should fail immediately with JupyterProtocol: {result:?}"
+            );
+        }
+        assert!(state.lock().unwrap().kernel.is_none());
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn colab_sends_keepalive_ping_while_waiting_for_execute_reply() {
+    let state = Arc::new(Mutex::new(Fixture {
+        idle_before_reply: Some(Duration::from_millis(120)),
+        ..Fixture::default()
+    }));
+    let scope = GuestScope::new(Attempt::new());
+    let (mut jupyter, _, task) = start_mock_jupyter(&state, &scope).await;
+    jupyter.keepalive = Duration::from_millis(25);
+
     jupyter
         .execute(
             &scope,
             ".bootstrap.py",
             "fixed_fixture",
-            Some("synthetic-private-source".into()),
+            None,
             Instant::now() + Duration::from_secs(4),
         )
         .await
         .unwrap();
+
     assert!(state.lock().unwrap().kernel.is_none());
     task.abort();
 }

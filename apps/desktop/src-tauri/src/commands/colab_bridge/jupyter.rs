@@ -18,12 +18,15 @@ use crate::commands::colab_api::{Attempt, ConnectionInfo};
 const TOKEN: &str = "x-colab-runtime-proxy-token";
 const API_LIMIT: usize = 64 * 1024;
 const REQUEST_BUDGET: Duration = Duration::from_secs(12);
+const WS_KEEPALIVE: Duration = Duration::from_secs(30);
 
 pub(crate) struct Jupyter {
     http: Client,
     base: Url,
     token: header::HeaderValue,
     origin: String,
+    #[cfg(test)]
+    keepalive: Duration,
 }
 
 #[derive(Clone)]
@@ -79,6 +82,8 @@ impl Jupyter {
             base,
             token,
             origin,
+            #[cfg(test)]
+            keepalive: WS_KEEPALIVE,
         })
     }
 
@@ -252,10 +257,31 @@ impl Jupyter {
             "content": {"code": code, "silent": input.is_none(), "store_history": false,
                 "user_expressions": {}, "allow_stdin": input.is_some(), "stop_on_error": true}
         });
+        // Keep transport traces suppressed while allowing the fixed handshake log.
+        let dispatcher = tracing::dispatcher::get_default(Clone::clone);
+        #[cfg(not(test))]
+        let keepalive_interval = WS_KEEPALIVE;
+        #[cfg(test)]
+        let keepalive_interval = self.keepalive;
         timeout_at(deadline, redacted_io(async {
             stream.send(Message::Text(execute.to_string())).await.map_err(|_| BridgeError::JupyterTransport)?;
-            while let Some(frame) = stream.next().await {
+            let mut keepalive = tokio::time::interval_at(Instant::now() + keepalive_interval, keepalive_interval);
+            keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                let frame = tokio::select! {
+                    biased;
+                    _ = keepalive.tick() => {
+                        stream.send(Message::Ping(Vec::new())).await.map_err(|_| BridgeError::JupyterTransport)?;
+                        continue;
+                    }
+                    frame = stream.next() => frame,
+                };
+                let Some(frame) = frame else { break };
                 let frame = frame.map_err(|_| BridgeError::JupyterTransport)?;
+                if let Message::Ping(payload) = frame {
+                    stream.send(Message::Pong(payload)).await.map_err(|_| BridgeError::JupyterTransport)?;
+                    continue;
+                }
                 let Message::Text(text) = frame else { continue };
                 let value: Value = serde_json::from_str(&text).map_err(|_| BridgeError::JupyterProtocol)?;
                 if value["parent_header"]["msg_id"] != message {
@@ -269,10 +295,13 @@ impl Jupyter {
                             Err(BridgeError::JupyterExecution)
                         };
                     }
-                    (Some("stdin"), Some("input_request")) if value["content"]["password"] == true
-                        && value["content"]["prompt"] == "bb-model-sources"
-                        && value["header"]["msg_id"].as_str().and_then(|id| id.parse::<Uuid>().ok()).is_some() =>
-                    {
+                    (Some("stdin"), Some("input_request")) => {
+                        if !(value["content"]["password"] == true
+                            && value["content"]["prompt"] == "bb-model-sources"
+                            && value["header"]["msg_id"].as_str().is_some_and(valid_msg_id))
+                        {
+                            return Err(BridgeError::JupyterProtocol);
+                        }
                         let secret = input.take().ok_or(BridgeError::JupyterProtocol)?;
                         let reply = json!({
                             "header": header(&session, &Uuid::new_v4().simple().to_string(), "input_reply"),
@@ -280,6 +309,9 @@ impl Jupyter {
                             "content": {"value": secret}
                         });
                         stream.send(Message::Text(reply.to_string())).await.map_err(|_| BridgeError::JupyterTransport)?;
+                        tracing::dispatcher::with_default(&dispatcher, || {
+                            tracing::debug!("Colab Jupyter stdin input_reply sent");
+                        });
                     }
                     _ => (),
                 }
@@ -287,6 +319,14 @@ impl Jupyter {
             Err(BridgeError::JupyterTransport)
         })).await.map_err(|_| BridgeError::Timeout)?
     }
+}
+
+fn valid_msg_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 fn header(session: &str, message: &str, kind: &str) -> Value {
