@@ -1,5 +1,11 @@
 # Bowerbird Cloud · 部署指引（凭据已备好）
 
+## 2026-12-03 生产逐镜分析 Worker 核验
+
+Windows 26.12.301 发版时，生产 Worker 已运行包含结构化镜头结果的镜像 `dba24eae73ec`。容器于北京时间 09:32 启动。容器内的 `library-visual.ts`、`runtime.ts` 与桌面冻结提交中的配套源码逐文件哈希相同，现役镜像的 14 项断网回归通过。本轮核验复用了正在运行的实例。
+
+生产服务目录的 `active`、`pilot_only` 和单账号绑定均已核对。验收时，新镜像启动后尚无生产逐镜订单。下一笔试用订单可验证上游模型实际返回的镜头字段。现役部署记录与恢复脚本位于服务器 `/opt/bowerbird/deploy-backups/shot-facts-20261203-v2/`。回退前须核对队列与在途任务。
+
 ## 2026-12-01 角色声音提示词优化已部署
 
 北京时间 04:52:37，生产 `generation-worker` 从 `76ec05f7caa3` 切换至 `dfe6581dd7af`。角色声音 Skill 以只读方式挂载。Chromium 中的声音卡使用新台词调用生产 DSH，首轮优化和同一会话续聊均成功，卡片保存的文本与续聊回复一致。[发布、验收与回退回执](../../project_logs/2026-12-01-voxcpm-voice-prompt-deployment.md)

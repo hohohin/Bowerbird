@@ -73,6 +73,14 @@ macOS 的双架构回执单独维护。[macOS 全量发布验收](../macOS/RELEA
 
 发布模式本地候选在断网的干净 Windows 11 Sandbox 通过安装及首次启动验证。沙盒先就绪微软独立版 WebView2，Bowerbird 安装器随后自行安装 VC++ x64 14.44.35211，并成功启动加载系统运行库的桌面窗口。[验收回执](../project_logs/2026-11-30-windows-nsis-vcredist.md) · [打包说明](../Windows/README.md#构建安装包)
 
+## Windows 26.12.301 已公开发布（2026-12-03）
+
+冻结源码 `5bf749a46`，标签 `v26.12.301`，SQLite 0068。视频批量分析支持逐镜报价、后台进度和镜头内容检索；改善视频预览与裁剪，新增画板时间轴缩放。Colab 测试账号可排列 GPU 优先级并选择是否回退至 T4，改善了连接保活和故障诊断。逐镜分析沿用已登记的试用账号。[生产 Worker 核验](../apps/cloud/DEPLOY.md#2026-12-03-生产逐镜分析-worker-核验)
+
+TypeScript、Vite 生产构建、八组桌面专项回归与安装器静态检查通过。Rust 原生累计 1716 项通过，77 项按配置忽略。旧库迁移测试的预期版本由 0067 修正为 0068 后通过，画板内容和工作流保留。即梦 CLI 用例在禁网沙盒中复验通过。
+
+官网和 Windows 自动更新已切换，CDN 完整回读及 Tauri 验签通过，安装包 SHA-256 为 `c1a6f608cb823538af6440e4b4e552186c5ecb5f77a5a015e6c7bbde4ce49c51`。按授权跳过应用安装器 Authenticode。回滚目标为 26.12.203 的官网目录 `/opt/bowerbird/website-releases/20261202-windows-26.12.203`，隐私政策和服务条款两页按线上原文哈希验收。断网 Windows Sandbox 从 26.12.203 通过 NSIS /UPDATE 升级，26.12.301 窗口正常打开，合成 CLI 配置保留。真实账号在旧客户端点击更新仍待实机验证。回执目录 `.tmp/release-windows-26.12.301/`。[Windows 安装包](https://cdn.bowerbird.cn/windows_package/Bowerbird_26.12.301_x64-setup.exe)
+
 ## Windows 26.12.203 已公开发布（2026-12-02）
 
 冻结源码 `f68616759`，标签 `v26.12.203`，SQLite 0067。改善连接文件夹的缩略图排列、视频分析报价与批量范围，实时显示转录进度，修复部分网页视频的读取问题。Colab 接入限在线核验且 OAuth 配置有效的测试账号，真实账号端到端验收及 Google OAuth 审核待完成。
