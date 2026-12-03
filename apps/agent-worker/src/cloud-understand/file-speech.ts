@@ -1,10 +1,12 @@
 import type { WorkerFetch } from "../cloud-generation/runtime.ts";
-import { FILE_SPEECH_AUDIO_TOLERANCE_MS, FILE_SPEECH_MAX_RESULT_BYTES } from "../../../cloud/supabase/functions/_shared/file-speech.ts";
+import { FILE_SPEECH_MAX_RESULT_BYTES } from "../../../cloud/supabase/functions/_shared/file-speech.ts";
 
 const API_ROOT = "https://openspeech.bytedance.com/api/v3/auc/bigmodel";
 const RESOURCE_ID = "volc.seedasr.auc";
 const REQUEST_TIMEOUT_MS = 30_000;
 const MAX_PROVIDER_RESPONSE_BYTES = 32 * 1024 * 1024;
+const FILE_SPEECH_TIMING_TOLERANCE_MS = 2_000;
+const FILE_SPEECH_MAX_OVERLAP_MS = 2_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface FileSpeechSubmitInput {
@@ -174,20 +176,30 @@ function normalizeResult(raw: unknown, durationMs: number): FileSpeechQueryResul
   if (!result.text.trim()) return INVALID_RESPONSE;
 
   const utterances: TranscriptSegment[] = [];
+  const latestEnd = durationMs + FILE_SPEECH_TIMING_TOLERANCE_MS;
   let previousEnd = 0;
   for (const value of result.utterances) {
     const segment = value as { text: string; start_time: number; end_time: number; words?: unknown } | null;
-    if (!segment || typeof segment.text !== "string" || !Number.isSafeInteger(segment.start_time) ||
-        !Number.isSafeInteger(segment.end_time) || segment.start_time < previousEnd ||
-        segment.end_time <= segment.start_time || segment.end_time > durationMs + FILE_SPEECH_AUDIO_TOLERANCE_MS) {
+    if (!segment || typeof segment !== "object" || Array.isArray(segment) || typeof segment.text !== "string" ||
+        typeof segment.start_time !== "number" || !Number.isFinite(segment.start_time) || segment.start_time < 0 ||
+        typeof segment.end_time !== "number" || !Number.isFinite(segment.end_time) || segment.end_time < 0 ||
+        segment.end_time < segment.start_time) {
       return INVALID_RESPONSE;
     }
-    previousEnd = segment.end_time;
-    const words = timedWords(segment.words, segment.start_time, segment.end_time, durationMs);
-    const utterance: TranscriptSegment = { text: segment.text, startMs: segment.start_time, endMs: segment.end_time };
+    let start = Math.round(segment.start_time);
+    let end = Math.round(segment.end_time);
+    if (end > latestEnd || previousEnd - start > FILE_SPEECH_MAX_OVERLAP_MS) return INVALID_RESPONSE;
+    if (!segment.text.trim()) continue;
+
+    start = Math.max(previousEnd, Math.min(start, durationMs));
+    end = Math.max(start, Math.min(end, latestEnd));
+    previousEnd = end;
+    const words = timedWords(segment.words, start, end, durationMs);
+    const utterance: TranscriptSegment = { text: segment.text, startMs: start, endMs: end };
     if (words.length) utterance.words = words;
     utterances.push(utterance);
   }
+  if (!utterances.length) return INVALID_RESPONSE;
   const transcript = { text: result.text, utterances, timingSource: "doubao-speech" };
   const encoder = new TextEncoder();
   let resultText = JSON.stringify(transcript);

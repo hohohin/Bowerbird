@@ -1,4 +1,5 @@
 import { assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1";
+import { ApiError } from "../_shared/errors.ts";
 import {
   catalogue,
   discoveryResult,
@@ -6,6 +7,7 @@ import {
   judgeInput,
   readJson,
   videoTextInput,
+  videoTextResult,
 } from "./protocol.ts";
 import { handler } from "./index.ts";
 
@@ -115,6 +117,15 @@ Deno.test("video tags use only text, gate new work, replay the original result, 
       else Deno.env.set(name, value);
     }
   }
+});
+
+Deno.test("video tag results accept fenced JSON and report malformed JSON as an upstream failure", () => {
+  const expected = { matched_label_ids: ["poster"] };
+  for (const fence of ["```json", "```", "```JSON"]) {
+    assertEquals(videoTextResult([fence, JSON.stringify(expected), "```"].join("\n"), labels), expected);
+  }
+  const error = assertThrows(() => videoTextResult("```json\n{\n```", labels), ApiError);
+  assertEquals(error.code, "upstream_failed");
 });
 
 Deno.test("video sources accept either current text or both, with a shared byte budget", () => {

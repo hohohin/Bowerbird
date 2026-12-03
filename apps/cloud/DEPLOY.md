@@ -479,7 +479,7 @@ supabase secrets set ALLOWED_ORIGINS="https://bowerbird.cn,http://127.0.0.1:5173
 supabase secrets set DAILY_COST_LIMIT_CNY=500
 supabase secrets set COST_CNY_PER_CREDIT=0.047
 supabase secrets set PROXY_TIMEOUT_MS=140000
-supabase secrets set RATE_LIMIT_PER_USER_PER_MIN=10
+supabase secrets set RATE_LIMIT_PER_USER_PER_MIN=60
 supabase secrets set AGENT_GLOBAL_ACTIVE_LIMIT=100
 supabase secrets set BOWERBIRD_CLOUD_MOCK=false
 supabase secrets set GENERATION_WORKER_TOKEN=$GENERATION_WORKER_TOKEN
@@ -536,6 +536,8 @@ GENERATION_HEARTBEAT_INTERVAL_MS=30000
 UNDERSTAND_CONTROL_URL=https://<project-ref>.supabase.co/functions/v1/understand-worker
 UNDERSTAND_WORKER_TOKEN=<与 Supabase Secret 完全一致的高熵随机值>
 UNDERSTAND_WORKER_ID=lighthouse-guangzhou-1
+# 理解 Worker 每个进程默认并发消费 4 个任务，可按 VPS 容量设置为 1–16。
+UNDERSTAND_CONCURRENCY=4
 AGENT_CONTROL_URL=https://<project-ref>.supabase.co/functions/v1/agent-worker
 AGENT_WORKER_TOKEN=<与对应 Edge Secret 一致的独立高熵随机值>
 AGENT_WORKER_ID=lighthouse-guangzhou-1

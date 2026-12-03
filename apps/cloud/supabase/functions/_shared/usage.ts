@@ -11,7 +11,7 @@ function positiveNumber(name: string, fallback: number): number {
 
 export function managedUsagePolicy() {
   const dailyLimitCny = positiveNumber("DAILY_COST_LIMIT_CNY", 500);
-  const perUserPerMinute = Math.floor(positiveNumber("RATE_LIMIT_PER_USER_PER_MIN", 10));
+  const perUserPerMinute = Math.floor(positiveNumber("RATE_LIMIT_PER_USER_PER_MIN", 60));
   const costCnyPerCredit = positiveNumber("COST_CNY_PER_CREDIT", 0.047);
   const mock = (Deno.env.get("BOWERBIRD_CLOUD_MOCK") ?? "true") === "true";
   const unitCostMicros = mock ? 0 : costCnyPerCredit * 1_000_000;

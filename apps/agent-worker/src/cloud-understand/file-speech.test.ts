@@ -210,17 +210,65 @@ test("delivers all sentences when two hours of validated word timings exceed the
   });
 });
 
+function readTranscript(text: string, utterances: unknown[]) {
+  return queryFileSpeech({ requestId, durationMs: 1_000 }, "test-key",
+    async () => reply("20000000", { result: { text, utterances } }));
+}
+
 test("rejects missing or invalid timing and bounds normalized UTF-8 results", async () => {
-  const read = (text: string, utterances: unknown[]) =>
-    queryFileSpeech({ ...queryInput, durationMs: 1_000 }, "test-key", async () => reply("20000000", { result: { text, utterances } }));
   const first = { text: "你好", start_time: 40, end_time: 800 };
   const invalid = { status: "failed", code: "invalid_provider_response" };
-  deepEqual(await read("你好", []), invalid);
-  deepEqual(await read("你好", [null]), invalid);
-  deepEqual(await read("你好", [{ ...first, end_time: 1251 }]), invalid);
-  deepEqual(await read("你好", [first, { ...first, start_time: 799, end_time: 1000 }]), invalid);
+  for (const utterances of [
+    [], [null], [[]], [42], [{ ...first, text: null }], [{ ...first, text: " \t " }],
+    [{ text: "你好", start_time: 0 }], [{ ...first, start_time: "40" }],
+    [{ ...first, start_time: -0.1 }], [{ ...first, end_time: -1 }],
+    [{ ...first, start_time: NaN }], [{ ...first, end_time: NaN }],
+    [{ ...first, start_time: 40.2, end_time: 40.1 }], [{ ...first, end_time: 3001 }],
+    [{ ...first, end_time: 2500 }, { ...first, start_time: 499 }],
+    [first, { ...first, text: " ", end_time: 3001 }],
+  ]) {
+    deepEqual(await readTranscript("你好", utterances), invalid);
+  }
+  const boundary = await readTranscript("你好", [{ ...first, end_time: 3000 }]);
+  equal(boundary.status, "completed");
   const largeText = "超".repeat(750_000);
-  deepEqual(await read(largeText, [{ ...first, text: largeText }]), invalid);
+  deepEqual(await readTranscript(largeText, [{ ...first, text: largeText }]), invalid);
+});
+
+test("rounds fractional times, skips blank segments, and clamps overlapping utterances", async () => {
+  const result = await readTranscript("甲乙丙丁戊", [
+    { text: "甲", start_time: 100.4, end_time: 500.6 },
+    { text: " \n", start_time: 501, end_time: 1000 },
+    { text: "乙", start_time: 501, end_time: 800 },
+    { text: "丙", start_time: 798, end_time: 799 },
+    { text: "丁", start_time: 800, end_time: 800 },
+    { text: "戊", start_time: 799, end_time: 900 },
+  ]);
+  ok(result.status === "completed");
+  deepEqual(JSON.parse(result.resultText).utterances, [
+    { text: "甲", startMs: 100, endMs: 501 },
+    { text: "乙", startMs: 501, endMs: 800 },
+    { text: "丙", startMs: 800, endMs: 800 },
+    { text: "丁", startMs: 800, endMs: 800 },
+    { text: "戊", startMs: 800, endMs: 900 },
+  ]);
+});
+
+test("clamps tail starts to the audio duration while preserving utterance order", async () => {
+  for (const [start, end] of [[1000, 1500], [1200, 3000]]) {
+    const result = await readTranscript("尾", [{ text: "尾", start_time: start, end_time: end }]);
+    ok(result.status === "completed");
+    deepEqual(JSON.parse(result.resultText).utterances, [{ text: "尾", startMs: 1000, endMs: end }]);
+  }
+  const result = await readTranscript("甲乙", [
+    { text: "甲", start_time: 900, end_time: 2500 },
+    { text: "乙", start_time: 500, end_time: 2800 },
+  ]);
+  ok(result.status === "completed");
+  deepEqual(JSON.parse(result.resultText).utterances, [
+    { text: "甲", startMs: 900, endMs: 2500 },
+    { text: "乙", startMs: 2500, endMs: 2800 },
+  ]);
 });
 
 test("bounds streamed provider data even when the response omits Content-Length", async () => {

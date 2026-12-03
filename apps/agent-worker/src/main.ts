@@ -25,7 +25,7 @@ if (process.env.GENERATION_CONTROL_URL?.trim()) {
 
 if (process.env.UNDERSTAND_CONTROL_URL?.trim()) {
   loops += 1;
-  runUnderstandWorker(understandConfigFromEnv(process.env)).catch(fatal("understand_worker_fatal"));
+  runUnderstandWorker(understandConfigFromEnv({ UNDERSTAND_CONCURRENCY: "4", ...process.env })).catch(fatal("understand_worker_fatal"));
 }
 
 if (process.env.AGENT_CONTROL_URL?.trim()) {

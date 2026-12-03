@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { libraryVisualCredits, libraryVisualVideoKey, parseLibraryVisualVideo } from "../../../cloud/supabase/functions/_shared/library-visual.ts";
-import { describeLibraryVisual, LIBRARY_VISUAL_PROMPT, libraryVisualMessages, loadLibraryVisualMedia, normalizeShotFacts, parseLibraryVisualResult } from "./library-visual.ts";
+import { describeLibraryVisual, LIBRARY_VISUAL_MAX_TOKENS, LIBRARY_VISUAL_PROMPT, libraryVisualMessages, loadLibraryVisualMedia, normalizeShotFacts, parseLibraryVisualResult } from "./library-visual.ts";
 import type { WorkerFetch } from "../cloud-generation/runtime.ts";
 import { probeSilentH264Mp4 } from "../cloud-generation/video.ts";
 import { configFromEnv, runUnderstandWorker } from "./runtime.ts";
@@ -66,7 +66,7 @@ test("uses the configured vision model and one silent video message in the provi
     assert.equal(request?.headers?.authorization, "Bearer test-only");
     const body = JSON.parse(String(request?.body));
     assert.equal(body.model, "visual-model");
-    assert.equal(body.max_tokens, 500);
+    assert.equal(body.max_tokens, LIBRARY_VISUAL_MAX_TOKENS);
     assert.equal(body.messages[0].content[0].video_url.fps, 0.2);
     assert.equal(body.messages[0].content[0].video_url.url, "data:video/mp4;base64,AQID");
     assert.equal(body.messages[0].content[1].text, LIBRARY_VISUAL_PROMPT);
@@ -103,7 +103,14 @@ test("native FFprobe accepts silent H.264 and rejects the same container with au
 
 const shotFields = { description: "蓝色球场", first_frame_prompt: "网球场侧景", motion_prompt: "保持固定机位" };
 
-for (const shot of [false,true]) test(`running ${shot ? "shot" : "visual"} Worker verifies staged video and fences provider POST`, async () => {
+for (const { name, shot, replies, action, safeCode } of [
+  { name: "visual verifies staged video and fences provider POST", replies: ["ok"], action: "finish" },
+  { name: "shot verifies staged video and fences provider POST", shot: true, replies: ["ok"], action: "finish" },
+  { name: "visual retries RequestBurstTooFast and finishes", replies: ["RequestBurstTooFast", "ok"], action: "finish" },
+  { name: "visual fails when the burst retry is exhausted", replies: ["RequestBurstTooFast", "RequestBurstTooFast"], action: "fail", safeCode: "provider_burst" },
+  { name: "visual settles a non-burst 429 immediately", replies: ["QuotaExceeded"], action: "fail", safeCode: "provider_burst" },
+  { name: "visual settles a 504 as unknown immediately", replies: ["timeout"], action: "outcome_unknown", safeCode: "provider_timeout" },
+]) test(name, async (t) => {
   const output = shot ? JSON.stringify({ ...shotFields, facts: { shot_size: " 中景 " } }) : "蓝色画面";
   const expected = shot ? JSON.stringify({ ...shotFields, facts: { shot_size: "中景" } }) : output;
   const bytes = nativeSample(false);
@@ -116,10 +123,17 @@ for (const shot of [false,true]) test(`running ${shot ? "shot" : "visual"} Worke
   const mediaUrl = `https://storage.example/storage/v1/object/sign/generation-temp/${libraryVisualVideoKey(jobId)}?token=opaque`;
   const stop = { requested: false };
   const events: string[] = [];
+  const warnings = t.mock.method(console, "warn", () => {});
+  let providerCalls = 0;
+  let settlement: Record<string, any> | undefined;
   const fetch: WorkerFetch = async (url, request) => {
     if (url === mediaUrl) { events.push("download"); return response(bytes); }
     if (url === "https://ark.example/chat/completions") {
       events.push("provider");
+      const reply = replies[providerCalls++];
+      if (reply !== "ok") {
+        return jsonResponse({ error: { code: reply } }, reply === "timeout" ? 504 : 429, `error-${providerCalls}`);
+      }
       if (shot) {
         const body = JSON.parse(String(request?.body));
         assert.equal(body.model, "shot-model");
@@ -134,22 +148,14 @@ for (const shot of [false,true]) test(`running ${shot ? "shot" : "visual"} Worke
     assert.equal(url, controlUrl);
     const body = JSON.parse(String(request?.body));
     events.push(body.action);
-    if (body.action === "fail" || body.action === "outcome_unknown") stop.requested = true;
+    if (["finish", "fail", "outcome_unknown"].includes(body.action)) {
+      stop.requested = true;
+      settlement = body;
+    }
     if (body.action === "claim") {
       assert.equal(body.libraryVisualCapable, true);
       return jsonResponse({ job: { id: jobId, inputManifestHash: sha(JSON.stringify(manifest)) },
         lease: { leaseId, leaseSeconds: 90 }, libraryVisual: { videoUrl: mediaUrl, video: manifest, shot } }, 200, "claim");
-    }
-    if (body.action === "finish") {
-      stop.requested = true;
-      assert.equal(body.resultText, expected);
-      if (shot) {
-        assert.equal(body.providerReceipt.serviceTier, "default");
-        assert.equal(body.providerReceipt.maxOutputTokens, 1500);
-      }
-      assert.equal(body.providerReceipt.requestId, "provider-request");
-      assert.equal(body.providerReceipt.usage.prompt_tokens, 11);
-      assert.equal(body.providerReceipt.sourceSegmentMs, 1000);
     }
     assert.equal(shot ? body.libraryShot : body.libraryVisual, true);
     assert.equal(body.leaseId, leaseId);
@@ -159,8 +165,31 @@ for (const shot of [false,true]) test(`running ${shot ? "shot" : "visual"} Worke
     UNDERSTAND_CONTROL_URL: controlUrl, UNDERSTAND_WORKER_TOKEN: "test-only", ARK_API_KEY: "test-only",
     ARK_VISION_MODEL: "image", ARK_LIBRARY_VISUAL_MODEL: "visual", ARK_BASE_URL: "https://ark.example",
     UNDERSTAND_HEARTBEAT_INTERVAL_MS: "100", ARK_LIBRARY_SHOT_MODEL: shot ? "shot-model" : undefined,
+    UNDERSTAND_BURST_RETRY_MAX: "1", UNDERSTAND_BURST_RETRY_BASE_MS: "10",
   }), fetch, stop);
-  assert.deepEqual(events.filter(action => action !== "heartbeat"), ["claim", "download", "submitted", "provider", "finish"]);
+  assert.deepEqual(events.filter(event => event !== "heartbeat"), ["claim", "download", "submitted", ...replies.map(() => "provider"), action]);
+  const retries = warnings.mock.calls.map(call => JSON.parse(call.arguments[0]));
+  assert.equal(retries.length, replies.length - 1);
+  for (const retry of retries) {
+    assert.equal(retry.event, "understand_burst_retry");
+    assert.equal(retry.attempt, 1);
+    assert.equal(retry.max, 1);
+    assert.ok(retry.delay_ms >= 10 && retry.delay_ms <= 15);
+  }
+  assert.ok(settlement);
+  assert.equal(settlement.safeErrorCode, safeCode);
+  if (action === "finish") {
+    assert.equal(settlement.resultText, expected);
+    assert.equal(settlement.providerReceipt.requestId, "provider-request");
+    assert.equal(settlement.providerReceipt.usage.prompt_tokens, 11);
+    assert.equal(settlement.providerReceipt.sourceSegmentMs, 1000);
+    if (shot) {
+      assert.equal(settlement.providerReceipt.serviceTier, "default");
+      assert.equal(settlement.providerReceipt.maxOutputTokens, 1500);
+    }
+  } else {
+    assert.equal(settlement.providerReceipt.requestId, `error-${providerCalls}`);
+  }
 });
 
 test("keeps usage counters without retaining unrelated provider text", () => {
@@ -177,6 +206,34 @@ test("keeps usage counters without retaining unrelated provider text", () => {
     assert.throws(() => parseLibraryVisualResult({ ...valid, usage }), /library_visual_usage_invalid/);
   }
   assert.deepEqual(libraryVisualMessages(payload)[0].content.map(item => item.type), ["video_url", "text"]);
+});
+
+test("accepts a metered length-limited visual description from 20 characters", () => {
+  const text = "蓝色球场上".repeat(4);
+  const usage = { prompt_tokens: 120, completion_tokens: 20 };
+  const result = (content: string, finish_reason: string) => ({
+    id: "response-1", model: "visual-model", usage, choices: [{ finish_reason, message: { content } }],
+  });
+  const truncated = result(text, "length");
+  assert.deepEqual(parseLibraryVisualResult(truncated, false), {
+    text, providerId: "response-1", model: "visual-model", usage,
+  });
+  for (const invalid of [
+    result(text.slice(1) + " ", "length"), result(text.repeat(801), "length"), result(text, "content_filter"),
+  ]) {
+    assert.throws(() => parseLibraryVisualResult(invalid, false), /library_visual_result_invalid/);
+  }
+  for (const incomplete of [{ prompt_tokens: 120 }, { completion_tokens: 20 }]) {
+    assert.throws(() => parseLibraryVisualResult({ ...truncated, usage: incomplete }, false), /library_visual_usage_invalid/);
+  }
+});
+
+test("rejects length-limited shot output even when it contains valid JSON", () => {
+  const result = {
+    usage: { prompt_tokens: 120, completion_tokens: 20 },
+    choices: [{ finish_reason: "length", message: { content: JSON.stringify(shotFields) } }],
+  };
+  assert.throws(() => parseLibraryVisualResult(result, true), /library_visual_result_invalid/);
 });
 
 test("normalizes every supported shot fact and keeps false and zero", () => {
@@ -233,6 +290,18 @@ function parseShotResult(fields: unknown, usage: unknown = { prompt_tokens: 11, 
     usage, choices: [{ finish_reason: "stop", message: { content: JSON.stringify(fields) } }],
   }, true);
 }
+
+test("shot output accepts fenced JSON and rejects malformed JSON inside a fence", () => {
+  const parse = (content: string) => parseLibraryVisualResult({
+    usage: { prompt_tokens: 11, completion_tokens: 9 },
+    choices: [{ finish_reason: "stop", message: { content } }],
+  }, true);
+  const json = JSON.stringify(shotFields);
+  for (const fence of ["```json", "```", "```JSON"]) {
+    assert.equal(parse([fence, json, "```"].join("\n")).text, json);
+  }
+  assert.throws(() => parse("```json\n{\n```"), SyntaxError);
+});
 
 test("shot output keeps the original required strings and includes only known normalized fields", () => {
   const fields = { ...shotFields, description: " 蓝色球场 \n" };

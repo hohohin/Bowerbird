@@ -107,11 +107,15 @@ export function videoTextJudgeInput(body: Record<string, unknown>) {
   return { key, sources, labels, credits, pricingVersion };
 }
 
+function stripJsonFence(raw: string): string {
+  return raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/```$/, "").trim();
+}
+
 export function videoTextResult(raw: string, labels: Label[]): { matched_label_ids: string[] } {
   const failure = () => new ApiError("upstream_failed", "方舟未返回有效的视频标签，预留将退回", false, 502);
   let result;
   try {
-    result = object(JSON.parse(raw));
+    result = object(JSON.parse(stripJsonFence(raw)));
   } catch {
     throw failure();
   }
@@ -285,11 +289,7 @@ export function discoveryResult(
 ): { value: any; success: boolean } {
   let v: any;
   try {
-    v = object(
-      JSON.parse(
-        raw.trim().replace(/^```(?:json)?\s*/, "").replace(/\s*```$/, ""),
-      ),
-    );
+    v = object(JSON.parse(stripJsonFence(raw)));
   } catch {
     throw new ApiError("upstream_failed", "Cloud 未返回有效分类，此图不计费");
   }

@@ -30,6 +30,7 @@ export interface UnderstandWorkerConfig {
   controlUrl: string;
   workerToken: string;
   workerId: string;
+  concurrency: number;
   arkApiKey: string;
   arkBaseUrl: string;
   arkVisionModel: string;
@@ -111,10 +112,16 @@ export function burstBackoffMs(
 export function configFromEnv(env: Record<string, string | undefined>): UnderstandWorkerConfig {
   const workerId = env.UNDERSTAND_WORKER_ID?.trim() || `understand-${env.HOSTNAME?.trim() || randomUUID()}`;
   if (workerId.length > 120) throw new Error("UNDERSTAND_WORKER_ID_invalid");
+  const rawConcurrency = env.UNDERSTAND_CONCURRENCY?.trim() || "1";
+  const concurrency = Number.parseInt(rawConcurrency, 10);
+  if (!/^\d+$/.test(rawConcurrency) || concurrency < 1 || concurrency > 16) {
+    throw new Error("UNDERSTAND_CONCURRENCY_invalid");
+  }
   return {
     controlUrl: required(env, "UNDERSTAND_CONTROL_URL"),
     workerToken: required(env, "UNDERSTAND_WORKER_TOKEN"),
     workerId,
+    concurrency,
     arkApiKey: required(env, "ARK_API_KEY"),
     arkBaseUrl: (env.ARK_BASE_URL?.trim() || "https://ark.cn-beijing.volces.com/api/v3").replace(/\/+$/, ""),
     arkVisionModel: required(env, "ARK_VISION_MODEL"),
@@ -149,6 +156,14 @@ export function visionPrompt(input: UnderstandInput): string {
 }
 
 
+async function waitForBurstRetry(attempt: number, config: UnderstandWorkerConfig): Promise<void> {
+  const delayMs = burstBackoffMs(attempt, config.burstRetryBaseMs);
+  console.warn(JSON.stringify({
+    event: "understand_burst_retry", attempt: attempt + 1, max: config.burstRetryMax, delay_ms: delayMs,
+  }));
+  await sleep(delayMs);
+}
+
 class ArkVisionClient {
   private readonly config: UnderstandWorkerConfig;
   private readonly fetch: WorkerFetch;
@@ -172,14 +187,7 @@ class ArkVisionClient {
           !["video-analysis", "text-rewrite"].includes(input.operation) && error instanceof KnownProviderError && error.safeCode === "provider_burst" &&
           attempt < this.config.burstRetryMax
         ) {
-          const delayMs = burstBackoffMs(attempt, this.config.burstRetryBaseMs);
-          console.warn(JSON.stringify({
-            event: "understand_burst_retry",
-            attempt: attempt + 1,
-            max: this.config.burstRetryMax,
-            delay_ms: delayMs,
-          }));
-          await sleep(delayMs);
+          await waitForBurstRetry(attempt, this.config);
           if (!leaseValid()) throw new Error("understand_lease_lost");
           continue;
         }
@@ -341,9 +349,20 @@ async function executeClaim(
       await control.post({ action: "submitted", jobId, leaseId, ...visualControl });
       submitted = true;
       if (control.remainingMs(leaseId) <= 1) return;
-      const result = media ? await describeLibraryVisual(fetchImpl, {
-        baseUrl: config.arkBaseUrl, apiKey: config.arkApiKey, model: model!, shot,
-      }, media) : { text: "离线示例画面描述", usage: { prompt_tokens: 0, completion_tokens: 0 }, model: null, requestId: null, providerId: null };
+      let result;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          result = media ? await describeLibraryVisual(fetchImpl, {
+            baseUrl: config.arkBaseUrl, apiKey: config.arkApiKey, model: model!, shot,
+          }, media) : { text: "离线示例画面描述", usage: { prompt_tokens: 0, completion_tokens: 0 }, model: null, requestId: null, providerId: null };
+          break;
+        } catch (error) {
+          if (!(error instanceof LibraryVisualProviderError) || error.safeCode !== "provider_burst" ||
+              error.ambiguous || attempt >= config.burstRetryMax) throw error;
+          await waitForBurstRetry(attempt, config);
+          if (control.remainingMs(leaseId) <= 1) return;
+        }
+      }
       const { text, ...receipt } = result;
       await control.post({
         action: "finish", jobId, leaseId, ...visualControl, resultText: text,
@@ -388,7 +407,9 @@ async function executeClaim(
     const visualProviderError = error instanceof LibraryVisualProviderError ? error : null;
     const known = error instanceof KnownProviderError && !visualProviderError?.ambiguous;
     const action = known || !submitted ? "fail" : "outcome_unknown";
-    const safeErrorCode = error instanceof KnownProviderError ? error.safeCode : safeErrorKind(error);
+    // Library visual settlements group both 429 responses under the same public code.
+    const safeErrorCode = visualProviderError?.safeCode === "provider_busy" ? "provider_burst"
+      : error instanceof KnownProviderError ? error.safeCode : safeErrorKind(error);
     const safeMessage = known
       ? error.safeMessage
       : submitted ? "请求已提交上游服务，但连接中断，结果状态暂时无法确认" : "理解任务启动失败";
@@ -404,38 +425,50 @@ async function executeClaim(
   }
 }
 
+function slotWorkerId(baseId: string, slot: number, concurrency: number): string {
+  if (concurrency === 1) return baseId;
+  const suffix = `-${slot + 1}`;
+  return baseId.slice(0, 120 - suffix.length) + suffix;
+}
+
 export async function runUnderstandWorker(
   config: UnderstandWorkerConfig,
   fetchImpl: WorkerFetch = defaultFetch(),
   stop: { requested: boolean } = { requested: false },
 ): Promise<void> {
-  const control = new ControlClient(config, fetchImpl);
   const ark = new ArkVisionClient(config, fetchImpl);
-  const idleBackoff = new IdlePollBackoff(config.pollIntervalMs);
   let nextCleanupAt = Date.now() + CLEANUP_INTERVAL_MS;
   const libraryVisualCapable = config.arkLibraryVisualModel ? { libraryVisualCapable: true } : {};
-  console.log(JSON.stringify({ event: "understand_worker_started", worker_id: config.workerId }));
-  while (!stop.requested) {
-    if (Date.now() >= nextCleanupAt) {
-      nextCleanupAt = Date.now() + CLEANUP_INTERVAL_MS;
+  console.log(JSON.stringify({ event: "understand_worker_started", worker_id: config.workerId, concurrency: config.concurrency }));
+
+  async function runSlot(slot: number) {
+    const workerId = slotWorkerId(config.workerId, slot, config.concurrency);
+    const control = new ControlClient({ ...config, workerId }, fetchImpl);
+    const idleBackoff = new IdlePollBackoff(config.pollIntervalMs);
+    while (!stop.requested) {
+      if (slot === 0 && Date.now() >= nextCleanupAt) {
+        nextCleanupAt = Date.now() + CLEANUP_INTERVAL_MS;
+        try {
+          await control.post({ action: "cleanup_expired", libraryVisualCleanup: true, libraryShotCleanup:true });
+        } catch (error) {
+          console.error(JSON.stringify({ event: "understand_cleanup_failed", error: safeErrorKind(error) }));
+        }
+        if (stop.requested) return;
+      }
       try {
-        await control.post({ action: "cleanup_expired", libraryVisualCleanup: true, libraryShotCleanup:true });
+        const claimed = await control.post({ action: "claim", fileSpeechCapable: true, ...libraryVisualCapable,
+          ...(config.arkLibraryShotModel && !config.mock ? { libraryShotCapable:true } : {}) }) as unknown as ClaimedJob;
+        if (claimed.job) {
+          idleBackoff.reset();
+          await executeClaim(config, control, ark, fetchImpl, claimed);
+        } else if (!stop.requested) {
+          await sleep(idleBackoff.nextDelayMs());
+        }
       } catch (error) {
-        console.error(JSON.stringify({ event: "understand_cleanup_failed", error: safeErrorKind(error) }));
+        console.error(JSON.stringify({ event: "understand_claim_failed", error: safeErrorKind(error) }));
+        if (!stop.requested) await sleep(Math.max(idleBackoff.nextDelayMs(), 5_000));
       }
-    }
-    try {
-      const claimed = await control.post({ action: "claim", fileSpeechCapable: true, ...libraryVisualCapable,
-        ...(config.arkLibraryShotModel && !config.mock ? { libraryShotCapable:true } : {}) }) as unknown as ClaimedJob;
-      if (claimed.job) {
-        idleBackoff.reset();
-        await executeClaim(config, control, ark, fetchImpl, claimed);
-      } else {
-        await sleep(idleBackoff.nextDelayMs());
-      }
-    } catch (error) {
-      console.error(JSON.stringify({ event: "understand_claim_failed", error: safeErrorKind(error) }));
-      await sleep(Math.max(idleBackoff.nextDelayMs(), 5_000));
     }
   }
+  await Promise.all(Array.from({ length: config.concurrency }, (_, slot) => runSlot(slot)));
 }

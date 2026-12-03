@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { deepEqual, equal, ok } from "node:assert/strict";
+import { deepEqual, equal, ok, throws } from "node:assert/strict";
 import { test } from "node:test";
 import { execFile } from "node:child_process";
 import { Buffer } from "node:buffer";
@@ -72,6 +72,7 @@ function baseConfig(overrides: Partial<UnderstandWorkerConfig> = {}): Understand
     controlUrl: CONTROL_URL,
     workerToken: "token",
     workerId: "understand-worker-1",
+    concurrency: 1,
     arkApiKey: "ark-key",
     arkBaseUrl: "https://ark.cn-beijing.volces.com/api/v3",
     arkVisionModel: "doubao-vision-model",
@@ -96,6 +97,22 @@ test("config requires understand control credentials and vision model", () => {
   equal(config.arkVisionModel, "doubao-vision");
   equal(config.mock, false);
   equal(config.pollIntervalMs, 2_000);
+});
+
+test("concurrency defaults to one and accepts decimal integers from 1 to 16", () => {
+  const env = {
+    UNDERSTAND_CONTROL_URL: CONTROL_URL, UNDERSTAND_WORKER_TOKEN: "token",
+    ARK_API_KEY: "ark-key", ARK_VISION_MODEL: "doubao-vision",
+  };
+  for (const value of [undefined, "", " "]) {
+    equal(configFromEnv({ ...env, UNDERSTAND_CONCURRENCY: value }).concurrency, 1);
+  }
+  for (const value of ["1", "4", "16"]) {
+    equal(configFromEnv({ ...env, UNDERSTAND_CONCURRENCY: value }).concurrency, Number(value));
+  }
+  for (const value of ["0", "17", "abc", "4.5", "4x", "0x4"]) {
+    throws(() => configFromEnv({ ...env, UNDERSTAND_CONCURRENCY: value }), { message: "UNDERSTAND_CONCURRENCY_invalid" });
+  }
 });
 
 test("visionPrompt prefers the explicit instruction then falls back per operation", () => {
@@ -223,6 +240,78 @@ test("success flow claims, submits, calls vision and finishes with result text",
   const arkBody = recorded.arkRequestBody as { model: string; temperature: number; messages: unknown[] };
   equal(arkBody.model, "doubao-vision-model");
   equal(arkBody.temperature, 0.2);
+});
+
+test("three slots run concurrently with independent leases and one cleanup owner", async (t) => {
+  const workerId = "w".repeat(120);
+  const config = baseConfig({ concurrency: 3, workerId, heartbeatIntervalMs: 5 });
+  const expectedIds = [1, 2, 3].map(n => workerId.slice(0, 118) + "-" + n);
+  const stop = { requested: false };
+  let now = Date.now();
+  const cleanupAt = now + 10 * 60_000;
+  t.mock.method(Date, "now", () => now);
+  const jobs = new Map<string, string>();
+  const calls: { worker: string; action: string; jobId: string; leaseId: string }[] = [];
+  const renewed = new Set<string>();
+  let active = 0;
+  let peakActive = 0;
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  let releaseFirstSlot!: () => void;
+  const otherSlotPolled = new Promise<void>(resolve => { releaseFirstSlot = resolve; });
+  // Keep all provider requests in flight until every slot has renewed its lease.
+  function checkReady() {
+    if (active === 3 && renewed.size === 3) {
+      now = cleanupAt;
+      release();
+    }
+  }
+  const fetch: WorkerFetch = async (url, request) => {
+    if (url === CONTROL_URL) {
+      const worker = request?.headers?.["x-worker-id"] ?? "";
+      const body = JSON.parse(String(request?.body));
+      calls.push({ worker, ...body });
+      if (body.action === "claim") {
+        if (jobs.has(worker)) {
+          if (worker === expectedIds[0]) stop.requested = true;
+          else releaseFirstSlot();
+          return jsonResponse({ job: null });
+        }
+        const jobId = `job-${jobs.size + 1}`;
+        jobs.set(worker, jobId);
+        return jsonResponse({
+          job: { id: jobId, inputManifestHash: createHash("sha256").update(INPUT).digest("hex"), attempt: 1 },
+          lease: { leaseId: "lease-" + jobId, leaseSeconds: 90 }, inputUrl: INPUT_URL,
+        });
+      }
+      if (body.action === "heartbeat") { renewed.add(worker); checkReady(); }
+      // Let another slot poll past the cleanup deadline while the first is still settling.
+      if (body.action === "finish" && worker === expectedIds[0]) await otherSlotPolled;
+      return jsonResponse({});
+    }
+    if (url === INPUT_URL) return jsonResponse(JSON.parse(INPUT));
+    active++;
+    peakActive = Math.max(peakActive, active);
+    checkReady();
+    await ready;
+    active--;
+    return jsonResponse({ choices: [{ message: { content: "done" } }] });
+  };
+  const timeout = setTimeout(() => { stop.requested = true; release(); releaseFirstSlot(); }, 3_000);
+  try {
+    await runUnderstandWorker(config, fetch, stop);
+  } finally {
+    clearTimeout(timeout);
+  }
+  equal(peakActive, 3);
+  deepEqual([...jobs.keys()].sort(), expectedIds);
+  deepEqual(calls.filter(c => c.action === "cleanup_expired").map(c => c.worker), [expectedIds[0]]);
+  for (const [worker, jobId] of jobs) {
+    const leased = calls.filter(c => c.worker === worker && c.action !== "claim" && c.action !== "cleanup_expired");
+    deepEqual(leased.filter(c => c.action !== "heartbeat").map(c => c.action), ["submitted", "finish"]);
+    ok(leased.some(c => c.action === "heartbeat"));
+    ok(leased.every(c => c.jobId === jobId && c.leaseId === "lease-" + jobId));
+  }
 });
 
 test("known Ark moderation failure settles as fail with a safe code", async () => {
