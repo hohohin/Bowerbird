@@ -24,7 +24,9 @@ use super::{
         Result, RuntimeApi, Secret, Spec, Tier,
     },
     colab_auth::{cancelled, Account, Auth, GoogleOAuth, SystemVault},
-    colab_bootstrap::{self, BootstrapError, Code as BootstrapCode, Plan, Progress, Release},
+    colab_bootstrap::{
+        self, bridge_diagnostic_code, BootstrapError, Code as BootstrapCode, Plan, Progress, Release,
+    },
     colab_bridge::{
         wait_stopped, Bridge, BridgeAccess, BridgeError, GuestScope, Jupyter, AUTH_HEADER,
     },
@@ -191,6 +193,7 @@ pub struct ColabStatus {
     managed: bool,
     authorization_pending: bool,
     error: Option<ColabError>,
+    diagnostic: Option<String>,
 }
 
 impl ColabStatus {
@@ -210,7 +213,13 @@ impl ColabStatus {
             managed: false,
             authorization_pending: false,
             error: None,
+            diagnostic: None,
         }
+    }
+
+    fn set_ready(&mut self) {
+        self.phase = Phase::Ready;
+        self.diagnostic = None;
     }
 }
 
@@ -268,6 +277,52 @@ struct BootstrapJob {
     cancel: watch::Sender<bool>,
     progress: watch::Sender<Progress>,
     task: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ComfyProbeError {
+    SystemStats,
+    VersionMismatch,
+    ModeCheck,
+}
+
+#[derive(Clone, Copy)]
+enum EnvironmentFailure {
+    Bootstrap(BootstrapError),
+    ConnectBridge(BridgeError),
+    ProbeComfy(ComfyProbeError),
+}
+
+impl EnvironmentFailure {
+    const CANCELLED: Self = Self::Bootstrap(BootstrapError::Guest(BootstrapCode::BootstrapCancelled));
+    const CLEANUP_UNCONFIRMED: Self = Self::Bootstrap(BootstrapError::CleanupUnconfirmed);
+
+    fn is_cancelled(self) -> bool {
+        matches!(self, Self::Bootstrap(BootstrapError::Guest(BootstrapCode::BootstrapCancelled)))
+    }
+
+    fn diagnostic(self) -> (&'static str, String) {
+        let (stage, detail) = match self {
+            Self::Bootstrap(error) => (
+                if error == BootstrapError::CleanupUnconfirmed { "cleanup" } else { "bootstrap" },
+                error.diagnostic_code(),
+            ),
+            Self::ConnectBridge(error) => ("connect_bridge", bridge_diagnostic_code(error)),
+            Self::ProbeComfy(error) => ("probe_comfy", match error {
+                ComfyProbeError::SystemStats => "system_stats",
+                ComfyProbeError::VersionMismatch => "version_mismatch",
+                ComfyProbeError::ModeCheck => "mode_check",
+            }.into()),
+        };
+        (stage, format!("{stage}:{detail}"))
+    }
+
+    fn warn(self, gpu: Gpu, mode: Mode) {
+        if !self.is_cancelled() {
+            let (stage, diag) = self.diagnostic();
+            tracing::warn!(stage, gpu = gpu.name(), mode = ?mode, diagnostic = %diag, "Colab environment preparation failed");
+        }
+    }
 }
 
 impl BootstrapJob {
@@ -743,6 +798,7 @@ impl Core {
             session.status.started_at = Some(Utc::now());
             session.status.last_activity = None;
             session.status.error = None;
+            session.status.diagnostic = None;
         }
         let result = self
             .provision(owner, &selection, &mut control, &is_current)
@@ -760,6 +816,7 @@ impl Core {
         match outcome {
             Ok(()) => Ok(self.status(Some(owner))),
             Err(error) => {
+                tracing::warn!(?error, "Colab runtime creation failed");
                 let error = if self.release_locked(owner, false).await.is_err() {
                     ColabError::ReleaseUnconfirmed
                 } else {
@@ -1036,6 +1093,7 @@ impl Core {
             session.status.started_at = None;
             session.status.last_activity = None;
             session.status.error = None;
+            session.status.diagnostic = None;
         } else {
             session.status.phase = Phase::Failed;
             session.status.error = Some(ColabError::ReleaseUnconfirmed);
@@ -1336,7 +1394,7 @@ impl Core {
             let mut session = self.session.lock().unwrap();
             if session.exit_pending { return Err(ColabError::Cancelled); }
             session.bridge = Some(bridge);
-            session.status.phase = Phase::Ready;
+            session.status.set_ready();
             session.status.error = None;
             session.status.resolved_gpu = colab_api::GPU_ORDER.into_iter().find(|gpu| spec.matches_gpu(*gpu));
         }
@@ -1437,17 +1495,23 @@ impl Core {
         plan: &Plan,
         progress: &watch::Sender<Progress>,
         mut stopped: watch::Receiver<bool>,
-    ) -> std::result::Result<(), BootstrapError> {
+    ) -> std::result::Result<(), EnvironmentFailure> {
         let outcome = async {
-            colab_bootstrap::run(scope, connection, gpu, plan, progress, stopped.clone()).await?;
+            colab_bootstrap::run(scope, connection, gpu, plan, progress, stopped.clone())
+                .await
+                .map_err(EnvironmentFailure::Bootstrap)?;
             let open = async {
-                let bridge = self.connect_bridge(owner, scope.clone(), connection.clone()).await?;
-                probe_comfy(&bridge.access(), mode).await?;
-                Ok::<_, BootstrapError>(bridge)
+                let bridge = self.connect_bridge(owner, scope.clone(), connection.clone())
+                    .await
+                    .map_err(EnvironmentFailure::ConnectBridge)?;
+                probe_comfy(&bridge.access(), mode)
+                    .await
+                    .map_err(EnvironmentFailure::ProbeComfy)?;
+                Ok::<_, EnvironmentFailure>(bridge)
             };
             let bridge = tokio::select! {
                 biased;
-                _ = wait_stopped(&mut stopped) => return Err(BootstrapError::Guest(BootstrapCode::BootstrapCancelled)),
+                _ = wait_stopped(&mut stopped) => return Err(EnvironmentFailure::CANCELLED),
                 result = open => result?,
             };
             let mut session = self.session.lock().unwrap();
@@ -1455,42 +1519,48 @@ impl Core {
                 || session.exit_pending || *stopped.borrow()
                 || !session.bootstrap.as_ref().is_some_and(|job| job.scope.nonce == scope.nonce)
             {
-                return Err(BootstrapError::Guest(BootstrapCode::BootstrapCancelled));
+                return Err(EnvironmentFailure::CANCELLED);
             }
             session.bridge = Some(bridge);
             session.runtime_checked = Some(Instant::now());
-            session.status.phase = Phase::Ready;
+            session.status.set_ready();
             touch(&mut session);
             Ok(())
         }.await;
+        let Err(failure) = outcome else { return Ok(()); };
+        failure.warn(gpu, mode);
+
         // A guest may already have spawned ComfyUI when native readiness fails.
-        if outcome.is_err() && progress.borrow().phase == colab_bootstrap::Phase::Ready {
-            let guest = Jupyter::new(connection)?;
-            if !matches!(
+        if progress.borrow().phase == colab_bootstrap::Phase::Ready {
+            let cleanup = async {
+                let guest = Jupyter::new(connection)?;
                 tokio::time::timeout(
                     Duration::from_secs(20),
                     colab_bootstrap::stop_guest(&guest, scope)
                 )
-                .await,
-                Ok(Ok(()))
-            ) {
-                return Err(BootstrapError::CleanupUnconfirmed);
+                .await
+                .map_err(|_| BridgeError::Timeout)?
+            }.await;
+            if cleanup.is_err() {
+                let failure = EnvironmentFailure::CLEANUP_UNCONFIRMED;
+                failure.warn(gpu, mode);
+                return Err(failure);
             }
         }
-        outcome
+        Err(failure)
     }
 
     fn finish_environment_failure(
         &self,
         scope: &GuestScope,
         progress: &watch::Sender<Progress>,
-        error: BootstrapError,
+        failure: EnvironmentFailure,
     ) {
-        let code = match error {
-            BootstrapError::Guest(code) => code,
+        let code = match failure {
+            EnvironmentFailure::Bootstrap(BootstrapError::Guest(code)) => code,
             _ => BootstrapCode::BootstrapIoError,
         };
-        let was_cancelled = code == BootstrapCode::BootstrapCancelled;
+        let was_cancelled = failure.is_cancelled();
         progress.send_modify(|value| {
             value.phase = if was_cancelled {
                 colab_bootstrap::Phase::Cancelled
@@ -1515,6 +1585,7 @@ impl Core {
                 }
                 _ => ColabError::InvalidResponse,
             });
+            session.status.diagnostic = Some(failure.diagnostic().1);
         }
     }
 
@@ -1663,7 +1734,7 @@ impl Core {
             if observed_gpu.is_some_and(|gpu| {
                 session.status.resolved_gpu == Some(gpu) && vram_mib >= colab_bootstrap::min_vram_mib(gpu)
             }) {
-                session.status.phase = Phase::Ready;
+                session.status.set_ready();
                 touch(&mut session);
                 return Ok(());
             }
@@ -1707,7 +1778,7 @@ async fn stop_environment(bridge: Option<Bridge>, bootstrap: Option<BootstrapJob
     );
 }
 
-async fn probe_comfy(access: &BridgeAccess, mode: Mode) -> std::result::Result<(), BridgeError> {
+async fn probe_comfy(access: &BridgeAccess, mode: Mode) -> std::result::Result<(), ComfyProbeError> {
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(AUTH_HEADER, access.auth.clone());
     let http = reqwest::Client::builder()
@@ -1717,24 +1788,24 @@ async fn probe_comfy(access: &BridgeAccess, mode: Mode) -> std::result::Result<(
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .build()
-        .map_err(|_| BridgeError::Configuration)?;
+        .map_err(|_| ComfyProbeError::SystemStats)?;
     let response = http
         .get(format!("{}/system_stats", access.endpoint))
         .send()
         .await
-        .map_err(|_| BridgeError::UpstreamHttp)?;
+        .map_err(|_| ComfyProbeError::SystemStats)?;
     if !response.status().is_success() {
-        return Err(BridgeError::UpstreamHttp);
+        return Err(ComfyProbeError::SystemStats);
     }
     let stats = colab_api::body(response)
         .await
-        .map_err(|_| BridgeError::UpstreamHttp)?;
+        .map_err(|_| ComfyProbeError::SystemStats)?;
     if stats["system"]["comfyui_version"] != colab_bootstrap::COMFY_VERSION {
-        return Err(BridgeError::UpstreamHttp);
+        return Err(ComfyProbeError::VersionMismatch);
     }
     mode.check(&http, &access.endpoint)
         .await
-        .map_err(|_| BridgeError::UpstreamHttp)
+        .map_err(|_| ComfyProbeError::ModeCheck)
 }
 
 fn touch(session: &mut Session) {
@@ -2404,6 +2475,152 @@ mod tests {
             progress,
             task,
         });
+    }
+
+    #[tokio::test]
+    async fn colab_environment_failure_keeps_the_diagnostic_and_error_contract() {
+        let (core, _, owner, other) = fixture(Tier::Pro, [Reply::Allocated]);
+        core.create(&owner, GpuSelection::Pinned { gpu: Gpu::L4 }, || true)
+            .await
+            .unwrap();
+        let (attempt, _, _) = core.connection_snapshot(&owner).unwrap();
+        let scope = GuestScope::new(attempt.clone());
+        let drained = Arc::new(tokio::sync::Notify::new());
+        drained.notify_one();
+        attach_mock_bootstrap(
+            &core, &attempt, scope.clone(), drained, Arc::new(tokio::sync::Notify::new()),
+        );
+        let progress = core.session.lock().unwrap().bootstrap.as_ref().unwrap().progress.clone();
+        core.finish_environment_failure(&scope, &progress, EnvironmentFailure::CANCELLED);
+        let status = core.status(Some(&owner));
+        assert_eq!(status.phase, Phase::Bootstrapping);
+        assert_eq!(status.error, None);
+        assert_eq!(status.diagnostic, None);
+        assert_eq!(progress.borrow().phase, colab_bootstrap::Phase::Cancelled);
+
+        for (failure, diagnostic, error) in [
+            (
+                EnvironmentFailure::Bootstrap(BootstrapError::Guest(BootstrapCode::InsufficientGuestDisk)),
+                "bootstrap:insufficient_guest_disk",
+                ColabError::InvalidResponse,
+            ),
+            (
+                EnvironmentFailure::Bootstrap(BootstrapError::Guest(BootstrapCode::ComfyStartFailed)),
+                "bootstrap:comfy_start_failed",
+                ColabError::InvalidResponse,
+            ),
+            (
+                EnvironmentFailure::Bootstrap(BootstrapError::Guest(BootstrapCode::InsufficientGuestVram)),
+                "bootstrap:insufficient_guest_vram",
+                ColabError::AllocationMismatch,
+            ),
+            (
+                EnvironmentFailure::ConnectBridge(BridgeError::SshHandshake),
+                "connect_bridge:ssh_handshake",
+                ColabError::InvalidResponse,
+            ),
+            (
+                EnvironmentFailure::ConnectBridge(BridgeError::UpgradeStatus(403)),
+                "connect_bridge:upgrade_status_403",
+                ColabError::InvalidResponse,
+            ),
+            (
+                EnvironmentFailure::CLEANUP_UNCONFIRMED,
+                "cleanup:cleanup_unconfirmed",
+                ColabError::InvalidResponse,
+            ),
+        ] {
+            core.session.lock().unwrap().status.phase = Phase::Bootstrapping;
+            core.finish_environment_failure(&scope, &progress, failure);
+            let status = core.status(Some(&owner));
+            assert_eq!(status.phase, Phase::Failed);
+            assert!(status.managed);
+            assert_eq!(status.resolved_gpu, Some(Gpu::L4));
+            assert_eq!(status.error, Some(error));
+            assert_eq!(status.diagnostic.as_deref(), Some(diagnostic));
+            assert_eq!(core.status(Some(&other)).diagnostic, None);
+        }
+
+        core.release_for_current(&owner, false, || true).await.unwrap();
+        let status = core.status(Some(&owner));
+        assert_eq!(status.phase, Phase::Idle);
+        assert!(!status.managed);
+        assert_eq!(status.diagnostic, None);
+    }
+
+    #[tokio::test]
+    async fn colab_create_and_ready_clear_existing_diagnostic() {
+        let (core, _, owner, _) = fixture(Tier::Pro, [Reply::Allocated]);
+        core.switch_locked(Some(&owner)).await.unwrap();
+        let set_diagnostic = || {
+            core.session.lock().unwrap().status.diagnostic = Some("bootstrap:comfy_start_failed".into());
+        };
+        set_diagnostic();
+        let status = core.create(&owner, GpuSelection::Pinned { gpu: Gpu::L4 }, || true).await.unwrap();
+        assert_eq!(status.phase, Phase::Bootstrapping);
+        assert_eq!(status.diagnostic, None);
+
+        set_diagnostic();
+        core.mark_ready(&owner, Some(Gpu::L4), colab_bootstrap::min_vram_mib(Gpu::L4)).await.unwrap();
+        let status = core.status(Some(&owner));
+        assert_eq!(status.phase, Phase::Ready);
+        assert_eq!(status.diagnostic, None);
+    }
+
+    #[tokio::test]
+    async fn colab_probe_failures_serialize_only_safe_diagnostics() {
+        use axum::{http::{HeaderMap, StatusCode}, routing::get, Router};
+
+        const UPSTREAM_BODY: &str = "fixture-private-upstream-body";
+        const BRIDGE_AUTH: &str = "fixture-private-bridge-auth";
+        let (core, _, owner, _) = fixture(Tier::Pro, [Reply::Allocated]);
+        core.create(&owner, GpuSelection::Auto, || true).await.unwrap();
+        let (attempt, _, connection) = core.connection_snapshot(&owner).unwrap();
+        let scope = GuestScope::new(attempt.clone());
+        let drained = Arc::new(tokio::sync::Notify::new());
+        drained.notify_one();
+        attach_mock_bootstrap(
+            &core, &attempt, scope.clone(), drained, Arc::new(tokio::sync::Notify::new()),
+        );
+        let progress = core.session.lock().unwrap().bootstrap.as_ref().unwrap().progress.clone();
+        for (http_status, version, diagnostic) in [
+            (StatusCode::BAD_GATEWAY, None, "probe_comfy:system_stats"),
+            (StatusCode::OK, None, "probe_comfy:system_stats"),
+            (StatusCode::OK, Some("0.0.1"), "probe_comfy:version_mismatch"),
+            (StatusCode::OK, Some(colab_bootstrap::COMFY_VERSION), "probe_comfy:mode_check"),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let access = BridgeAccess {
+                endpoint: format!("http://{}", listener.local_addr().unwrap()),
+                auth: BRIDGE_AUTH.parse().unwrap(),
+                attempt: attempt.clone(),
+            };
+            let router = Router::new()
+                .route("/system_stats", get(move |headers: HeaderMap| async move {
+                    assert_eq!(headers[AUTH_HEADER], BRIDGE_AUTH);
+                    let body = version.map_or_else(|| UPSTREAM_BODY.to_owned(), |version| {
+                        serde_json::json!({ "system": { "comfyui_version": version }, "detail": UPSTREAM_BODY }).to_string()
+                    });
+                    (http_status, body)
+                }))
+                .route("/object_info", get(|| async { (StatusCode::BAD_GATEWAY, UPSTREAM_BODY) }));
+            let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+            let failure = probe_comfy(&access, Mode::Frames).await.unwrap_err();
+            server.abort();
+            core.session.lock().unwrap().status.phase = Phase::Bootstrapping;
+            core.finish_environment_failure(&scope, &progress, EnvironmentFailure::ProbeComfy(failure));
+            let status = core.status(Some(&owner));
+            assert_eq!(status.phase, Phase::Failed);
+            assert_eq!(status.error, Some(ColabError::InvalidResponse));
+            let json = serde_json::to_value(status).unwrap();
+            assert_eq!(json["diagnostic"], diagnostic);
+            let serialized = json.to_string();
+            for private in [connection.url.as_str(), connection.token.expose(), &access.endpoint, BRIDGE_AUTH, UPSTREAM_BODY] {
+                assert!(!serialized.contains(private));
+            }
+        }
+        core.release_for_current(&owner, false, || true).await.unwrap();
     }
 
     #[tokio::test]

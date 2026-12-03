@@ -128,6 +128,7 @@ export interface ColabStatus {
   managed: boolean;
   authorization_pending: boolean;
   error?: unknown;
+  diagnostic?: string | null;
 }
 
 export const colabStatus = () => invoke<ColabStatus>("colab_status");

@@ -85,6 +85,7 @@ const COLAB_STAGES = {
 
 function ColabPanel({ cloud, mode, dialog }: { cloud: ReturnType<typeof useColabEnvironment>; mode: ComfyEnvironmentMode; dialog: HTMLDialogElement }) {
   const { status, allowed, gpuPreferences, selectedGpus, operation, cancelling, error } = cloud;
+  const diagnostic = status?.diagnostic || status?.bootstrap_progress?.code || undefined;
   const fieldId = useId();
   const [now, setNow] = useState(Date.now);
   const tier = status?.tier;
@@ -92,6 +93,7 @@ function ColabPanel({ cloud, mode, dialog }: { cloud: ReturnType<typeof useColab
   const starting = operation === "start" || status?.phase === "provisioning" || status?.phase === "bootstrapping";
   const releasing = operation === "release" || status?.phase === "stopping" || (operation === "unlink" && status?.managed);
   const hot = status?.resolved_gpu && (status.phase === "ready" || releasing);
+  const showRuntime = hot || (status?.managed && status.resolved_gpu && status.phase === "failed");
   const started = hot && status?.started_at ? Date.parse(status.started_at) : NaN;
   useEffect(() => {
     if (!Number.isFinite(started)) return;
@@ -115,9 +117,10 @@ function ColabPanel({ cloud, mode, dialog }: { cloud: ReturnType<typeof useColab
   const login = allowed && !status.managed && !starting && !authenticating &&
     (status.phase === "unauthenticated" || ["authentication_required", "credentials", "oauth_denied", "cancelled", "transport", "timeout"].includes(String(status.error)) && !tier);
   const progress = status.bootstrap_progress;
+  const failed = status.error || (status.phase === "failed" && diagnostic);
   const notice = releasing ? "正在释放显卡…" : authenticating ? "正在等待 Google 授权…" :
     status.phase === "bootstrapping" ? "正在准备 Colab 环境…" : starting ? "正在申请显卡…" :
-    error || (status.error ? colabErrorMessage(status.error, requestedLabel) :
+    error || (failed ? colabErrorMessage(status.error, requestedLabel, undefined, diagnostic) :
       status.phase === "ready" ? "环境已就绪" :
       freeWithoutGpu ? colabErrorMessage("free_tier") :
       login ? "请先登录 Google 账号。" :
@@ -125,8 +128,8 @@ function ColabPanel({ cloud, mode, dialog }: { cloud: ReturnType<typeof useColab
       allowed && tier && !hasEligibleGpu ? colabErrorMessage("no_eligible_gpu") : "环境未就绪");
   return <section aria-label="Google Colab 环境" className="comfy-colab-panel">
     {tier && <div className="comfy-colab-account"><UserRound size={14} aria-hidden="true" /><strong>{COLAB_TIERS[tier]}</strong></div>}
-    <p role="status" aria-live="polite" className={freeWithoutGpu || status.error || error ? "comfy-colab-warning" : undefined}>{notice}</p>
-    {hot && <div className="comfy-colab-runtime">
+    <p role="status" aria-live="polite" className={freeWithoutGpu || failed || error ? "comfy-colab-warning" : undefined}>{notice}</p>
+    {showRuntime && <div className="comfy-colab-runtime">
       <div className="comfy-colab-runtime-line">
         <strong>Colab · {status.resolved_gpu}</strong>
         {elapsed && <span>运行时间 <time>{elapsed}</time></span>}
@@ -198,6 +201,8 @@ export function ComfyEnvironmentControl({ node, disabled, onChange, imageMode, c
   const [driverOpening, setDriverOpening] = useState(false);
   const [pickerError, setPickerError] = useState("");
   const cloud = useColabEnvironment();
+  const { status } = cloud;
+  const diagnostic = status?.diagnostic || status?.bootstrap_progress?.code || undefined;
   const usesColab = cloud.target === "colab";
   const colabReady = cloud.allowed && cloud.status?.phase === "ready" && cloud.operation !== "release" && cloud.operation !== "unlink";
   const colabModel = usesColab && cloud.status?.resolved_gpu && cloud.status.managed ? "Colab · " + cloud.status.resolved_gpu : "";
@@ -245,7 +250,9 @@ export function ComfyEnvironmentControl({ node, disabled, onChange, imageMode, c
     : canPrepare ? `${message}。点击启动已有环境并检查模型，无需重新下载。`
     : `${failed ? `${message}。` : ""}点击下载并安装所需环境，已下载的资源会校验后继续使用。`);
   const colabEntryStatus = colabReady ? "环境已就绪" : cloud.error ||
-    (cloud.status?.error ? colabErrorMessage(cloud.status.error) : "Colab 环境未就绪，点击配置");
+    (status?.error || (status?.phase === "failed" && diagnostic)
+      ? colabErrorMessage(status?.error, undefined, undefined, diagnostic)
+      : "Colab 环境未就绪，点击配置");
   const colabChecking = cloud.operation === "start" || cloud.status?.phase === "provisioning" || cloud.status?.phase === "bootstrapping";
   useEffect(() => {
     onStatusChange?.(usesColab ? { ready: colabReady, checking: colabChecking, message: colabEntryStatus }

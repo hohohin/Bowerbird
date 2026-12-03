@@ -48,12 +48,82 @@ pub(crate) enum Code {
     GuestDeadline,
 }
 
+impl Code {
+    fn diagnostic_code(self) -> &'static str {
+        match self {
+            Self::InvalidManifest => "invalid_manifest",
+            Self::InvalidModelSource => "invalid_model_source",
+            Self::UnexpectedGuestGpu => "unexpected_guest_gpu",
+            Self::InsufficientGuestVram => "insufficient_guest_vram",
+            Self::InsufficientGuestDisk => "insufficient_guest_disk",
+            Self::UnsafeModelCachePath => "unsafe_model_cache_path",
+            Self::ModelSizeMismatch => "model_size_mismatch",
+            Self::ModelShaMismatch => "model_sha_mismatch",
+            Self::BootstrapProgressUnavailable => "bootstrap_progress_unavailable",
+            Self::BootstrapIoError => "bootstrap_io_error",
+            Self::BootstrapCancelled => "bootstrap_cancelled",
+            Self::GuestPortInUse => "guest_port_in_use",
+            Self::UnsupportedComfyBuild => "unsupported_comfy_build",
+            Self::ComfyStartFailed => "comfy_start_failed",
+            Self::ModelSourceUnavailable => "model_source_unavailable",
+            Self::GuestDeadline => "guest_deadline",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BootstrapError {
     Guest(Code),
     Jupyter(BridgeError),
     InvalidReport,
     CleanupUnconfirmed,
+}
+
+impl BootstrapError {
+    pub(crate) fn diagnostic_code(self) -> String {
+        match self {
+            Self::Guest(code) => code.diagnostic_code().into(),
+            Self::Jupyter(error) => bridge_diagnostic_code(error),
+            Self::InvalidReport => "invalid_report".into(),
+            Self::CleanupUnconfirmed => "cleanup_unconfirmed".into(),
+        }
+    }
+}
+
+pub(crate) fn bridge_diagnostic_code(error: BridgeError) -> String {
+    match error {
+        BridgeError::JupyterTransport => "jupyter_transport",
+        BridgeError::JupyterStatus(status) => return format!("jupyter_status_{status}"),
+        BridgeError::JupyterProtocol => "jupyter_protocol",
+        BridgeError::JupyterExecution => "jupyter_execution",
+        BridgeError::SshHandshake => "ssh_handshake",
+        BridgeError::SshAuthentication => "ssh_auth",
+        BridgeError::SshChannel => "ssh_channel",
+        BridgeError::SshChannelRejected(reason) => return format!("ssh_channel_rejected_{reason}"),
+        BridgeError::SshClose => "ssh_close",
+        BridgeError::HostKeyMismatch => "host_key_mismatch",
+        BridgeError::HostEvidenceMismatch => "host_evidence_mismatch",
+        BridgeError::InvalidHostKeyReport => "invalid_host_key_report",
+        BridgeError::UpgradeStatus(status) => return format!("upgrade_status_{status}"),
+        BridgeError::UpgradeTransport => "upgrade_transport",
+        BridgeError::UpgradeProtocol => "upgrade_protocol",
+        BridgeError::WebSocketStream => "websocket_stream",
+        BridgeError::WebSocketClose => "websocket_close",
+        BridgeError::CredentialExpired => "credential_expired",
+        BridgeError::InvalidConnection => "invalid_connection",
+        BridgeError::ClientKeyGeneration => "client_key_generation",
+        BridgeError::InvalidOriginator => "invalid_originator",
+        BridgeError::PortInUse => "port_in_use",
+        BridgeError::Listen => "listen",
+        BridgeError::Stopped => "stopped",
+        BridgeError::OwnershipChanged => "ownership_changed",
+        BridgeError::UpstreamHttp => "upstream_http",
+        BridgeError::UpstreamWebSocket => "upstream_websocket",
+        BridgeError::Timeout => "timeout",
+        BridgeError::Connect => "connect",
+        BridgeError::Configuration => "configuration",
+    }
+    .into()
 }
 
 impl From<BridgeError> for BootstrapError {
@@ -323,7 +393,9 @@ pub(crate) async fn run(
     let memory = tokio::select! {
         biased;
         _ = wait_stopped(&mut stop) => return Err(BootstrapError::Guest(Code::BootstrapCancelled)),
-        result = gpu_check => result?,
+        result = gpu_check => result.inspect_err(|err| {
+            tracing::warn!(stage = "gpu_check", gpu = gpu.name(), diagnostic = %err.diagnostic_code(), "Colab bootstrap step failed");
+        })?,
     };
 
     let input = plan.source_input();
@@ -354,14 +426,16 @@ pub(crate) async fn run(
         _ = wait_stopped(&mut stop) => BootstrapError::Guest(Code::BootstrapCancelled),
         error = monitor => error,
         result = &mut run => {
-            let status = collect_status(&guest, scope, plan, progress).await?;
-            return match status {
-                Some(Progress { code: Some(code), .. }) => Err(BootstrapError::Guest(code)),
-                Some(Progress { phase: Phase::Ready, .. }) => result.map(|_| memory).map_err(Into::into),
-                _ => Err(result.err().map(BootstrapError::from).unwrap_or(BootstrapError::InvalidReport)),
+            let outcome = match collect_status(&guest, scope, plan, progress).await {
+                Ok(Some(Progress { code: Some(code), .. })) => Err(BootstrapError::Guest(code)),
+                Ok(Some(Progress { phase: Phase::Ready, .. })) => result.map(|_| memory).map_err(Into::into),
+                Ok(_) => Err(result.err().map(BootstrapError::from).unwrap_or(BootstrapError::InvalidReport)),
+                Err(error) => Err(error),
             };
+            return outcome.inspect_err(|err| warn_guest_failure(gpu, *err));
         }
     };
+    warn_guest_failure(gpu, interrupted);
     let cleanup = timeout(STOP_BUDGET, async {
         guest.write(scope, ".cancel", "1").await?;
         let _ = (&mut run).await;
@@ -373,7 +447,15 @@ pub(crate) async fn run(
     if matches!(cleanup, Ok(Ok(()))) {
         Err(interrupted)
     } else {
-        Err(BootstrapError::CleanupUnconfirmed)
+        let error = BootstrapError::CleanupUnconfirmed;
+        warn_guest_failure(gpu, error);
+        Err(error)
+    }
+}
+
+fn warn_guest_failure(gpu: Gpu, err: BootstrapError) {
+    if err != BootstrapError::Guest(Code::BootstrapCancelled) {
+        tracing::warn!(stage = "guest", gpu = gpu.name(), diagnostic = %err.diagnostic_code(), "Colab bootstrap step failed");
     }
 }
 

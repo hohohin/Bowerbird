@@ -462,6 +462,48 @@ try {
     } finally { await page.close(); }
   });
 
+  for (const [diagnostic, reason] of [
+    ["bootstrap:insufficient_guest_disk", "Colab 实例磁盘空间不足（H3 模型需约 52–59 GB 空闲空间），请释放显卡后重试。"],
+    ["connect_bridge:ssh_handshake", "已申请显卡，但建立 Colab SSH 桥接失败，请释放显卡后重试。"],
+    ["probe_comfy:mode_check", "Colab 内 ComfyUI 探活或模型检查未通过，请释放显卡后重试。"],
+  ]) {
+    await test(`Colab 准备失败后显示已申请的显卡并保留释放操作（${diagnostic}）`, async () => {
+      const page = await fixture(true, {
+        managed: true, phase: "failed", resolved_gpu: "L4", error: "invalid_response", diagnostic,
+        started_at: new Date().toISOString(),
+        bootstrap_progress: { phase: "failed", mode: "frames", completedBytes: 0, verifiedBytes: 0, totalBytes: 0, code: "bootstrap_io_error" },
+      });
+      try {
+        const panel = await openColabPanel(page);
+        const colab = panel.getByRole("region", { name: "Google Colab 环境" });
+        const notice = `${reason}（${diagnostic}）`;
+        await colab.getByText("Colab · L4", { exact: true }).waitFor();
+        assert.equal(await colab.getByRole("status").textContent(), notice);
+        assert.equal(await colab.locator("time").count(), 0);
+        assert.equal(await colab.getByRole("button", { name: "释放显卡", exact: true }).isEnabled(), true);
+        assert.equal(await page.locator('[data-entry="card"] button').getAttribute("title"), notice);
+      } finally { await page.close(); }
+    });
+  }
+
+  await test("Colab 诊断兼容旧进度代码，并过滤非白名单和过长文本", async () => {
+    const page = await fixture(true);
+    try {
+      const messages = await page.evaluate(async () => {
+        const { colabErrorMessage } = await import("/src/lib/userError.ts");
+        return ["guest_port_in_use", "cleanup:cleanup_unconfirmed", "https://proxy.invalid/?token=fixture", "x".repeat(81)]
+          .map(diagnostic => colabErrorMessage("invalid_response", undefined, undefined, diagnostic));
+      });
+      const fallback = "Colab 环境准备未完成，请核对进度，释放原显卡后重试。";
+      assert.deepEqual(messages, [
+        "Colab 实例 8188 端口被占用，请释放显卡后重试。（guest_port_in_use）",
+        `${fallback}（cleanup:cleanup_unconfirmed）`,
+        fallback,
+        fallback,
+      ]);
+    } finally { await page.close(); }
+  });
+
   await test("关闭态仅允许原账号释放留存实例，切号清理后恢复本机面板", async () => {
     const page = await fixture(false, { enabled: false, phase: "failed", managed: true, error: "release_unconfirmed" });
     try {

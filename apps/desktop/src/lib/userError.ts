@@ -92,8 +92,38 @@ const colabMessages: Record<string, string> = {
   release_unconfirmed: "尚未确认 Colab 显卡已释放，请用原账号重试释放。",
   runtime_released: "原 Colab 实例已释放，无法继续取回。可以重新生成。",
 };
-export function colabErrorMessage(error: unknown, requestedLabel?: string, fallback = "Colab 操作未完成，请稍后重试。"): string {
+const colabDiagnosticMessages: Record<string, string> = {
+  insufficient_guest_disk: "Colab 实例磁盘空间不足（H3 模型需约 52–59 GB 空闲空间），请释放显卡后重试。",
+  model_source_unavailable: "Colab 实例下载或校验 H3 模型失败，请释放显卡后重试。",
+  model_size_mismatch: "Colab 实例下载或校验 H3 模型失败，请释放显卡后重试。",
+  model_sha_mismatch: "Colab 实例下载或校验 H3 模型失败，请释放显卡后重试。",
+  invalid_model_source: "Colab 实例下载或校验 H3 模型失败，请释放显卡后重试。",
+  unsupported_comfy_build: "Colab 实例安装 ComfyUI 或 Python 依赖失败，请释放显卡后重试。",
+  comfy_start_failed: "Colab 实例内 ComfyUI 启动超时或失败，请释放显卡后重试。",
+  guest_port_in_use: "Colab 实例 8188 端口被占用，请释放显卡后重试。",
+  guest_deadline: "Colab 环境准备超时，请释放显卡后重试。",
+  unexpected_guest_gpu: "Colab 分配的显卡型号或显存未达要求，请释放显卡后重试。",
+  insufficient_guest_vram: "Colab 分配的显卡型号或显存未达要求，请释放显卡后重试。",
+};
+
+export function colabErrorMessage(
+  error: unknown,
+  requestedLabel?: string,
+  fallback = "Colab 操作未完成，请稍后重试。",
+  diagnostic?: string,
+): string {
   const code = errorText(error).trim().replace(/^Error:\s*/i, "");
+  const diag = typeof diagnostic === "string" && diagnostic.length <= 80 && /^[a-z0-9_]+(?::[a-z0-9_]+)?$/i.test(diagnostic)
+    ? diagnostic : undefined;
+  if (diag) {
+    const detail = diag.slice(diag.indexOf(":") + 1);
+    const message = diag.startsWith("connect_bridge:") ? "已申请显卡，但建立 Colab SSH 桥接失败，请释放显卡后重试。"
+      : diag.startsWith("probe_comfy:") ? "Colab 内 ComfyUI 探活或模型检查未通过，请释放显卡后重试。"
+      : Object.prototype.hasOwnProperty.call(colabDiagnosticMessages, detail) ? colabDiagnosticMessages[detail]
+      : Object.prototype.hasOwnProperty.call(colabMessages, code) ? colabMessages[code]
+      : colabMessages.invalid_response;
+    return `${message}（${diag}）`;
+  }
   if (code === "no_runtimes" && requestedLabel) {
     return requestedLabel.includes("、")
       ? `所选显卡（${requestedLabel}）暂无库存，请稍后重试或调整优先级。`
