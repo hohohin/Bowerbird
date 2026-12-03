@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { CanvasVideoSequenceSnapshot, SequenceBgm, SequenceEditOp, SequenceSlot, SequenceVoiceClip, SequenceVoicePatch } from "../lib/canvasVideoSequence";
+import { sequenceStackMemberStatus, type CanvasVideoSequenceSnapshot, type SequenceBgm, type SequenceEditOp, type SequenceSlot, type SequenceStackInfo, type SequenceVoiceClip, type SequenceVoicePatch } from "../lib/canvasVideoSequence";
 import type { Asset } from "../lib/types";
+import { SequenceStackNavigation } from "./SequenceStackPicker";
 
 export type SequenceSelection = { kind: "slot" | "voice" | "music"; id: string };
 export type SequenceEdit = SequenceEditOp | ((sequence: CanvasVideoSequenceSnapshot) => SequenceEditOp | null);
@@ -71,13 +72,18 @@ interface Props {
   assets: Map<string, Asset>;
   disabled: boolean;
   pickerOpen: boolean;
+  stack?: SequenceStackInfo;
+  stackPickerOpen: boolean;
   onEdit: (action: SequenceEdit) => Promise<CanvasVideoSequenceSnapshot | null>;
   onTogglePicker: () => void;
+  onToggleStackPicker: () => void;
+  onReplaceSlotNode: (slotId: string, nodeId: string) => void;
   onSource: (clip: SequenceVoiceClip) => void;
   onGenerate?: (id: string) => void;
 }
 
-export function SequenceInspector({ sequence, selection, assets, disabled, pickerOpen, onEdit, onTogglePicker, onSource, onGenerate }: Props) {
+export function SequenceInspector({ sequence, selection, assets, disabled, pickerOpen, stack, stackPickerOpen, onEdit,
+  onTogglePicker, onToggleStackPicker, onReplaceSlotNode, onSource, onGenerate }: Props) {
   const [saved, setSaved] = useState(false);
   const [feedback, setFeedback] = useState("");
   const timer = useRef(0);
@@ -121,6 +127,7 @@ export function SequenceInspector({ sequence, selection, assets, disabled, picke
     const transition = (durationMs: number): SequenceEditOp => ({
       type: "set_transition", slotId: slot.id, transition: durationMs ? { type: "dissolve", durationMs } : { type: "cut" },
     });
+    const chooseMember = (nodeId: string) => onReplaceSlotNode(slot.id, nodeId);
     body = <>
       {slot.takes.length >= 2 && <div className="sequence-inspector-field" title="快捷键 ↑ / ↓ 切换版本">版本
         <div className="sequence-segments">{slot.takes.map((take, i) => <button key={take.id} type="button" disabled={disabled}
@@ -128,6 +135,22 @@ export function SequenceInspector({ sequence, selection, assets, disabled, picke
           aria-pressed={take.id === slot.activeTakeId} onClick={() => {
             if (take.id !== slot.activeTakeId) void save({ type: "switch_active_take", slotId: slot.id, takeId: take.id });
           }}>v{i + 1}</button>)}</div>
+      </div>}
+      {stack && <div className="sequence-inspector-field sequence-inspector-stack" role="group" aria-label="组图">
+        <span>组图</span>
+        <SequenceStackNavigation stack={stack} slots={sequence.slots} slotId={slot.id} disabled={disabled} onChoose={chooseMember}/>
+        {stack.members.length <= 8 && <div className="sequence-segments">{stack.members.map(member => {
+          const status = sequenceStackMemberStatus(member, sequence.slots, slot.id);
+          const active = member.index === stack.currentIndex;
+          return <button key={member.nodeId} type="button" disabled={disabled || !!status} aria-pressed={active}
+            aria-label={`组图第 ${member.index + 1} 项${status ? ` · ${status}` : ""}`}
+            title={status ? `${member.name} · ${status}` : member.name}
+            onClick={() => { if (!active) chooseMember(member.nodeId); }}>{member.index + 1}</button>;
+        })}</div>}
+        <button type="button" data-sequence-stack-trigger="" aria-label="展开组图缩略图"
+          aria-expanded={stackPickerOpen} disabled={disabled} onClick={onToggleStackPicker}>
+          {stack.members.length <= 8 ? "缩略图" : `${stack.currentIndex + 1}/${stack.members.length}`}
+        </button>
       </div>}
       {slot.state === "pending" && onGenerate && <button type="button" onClick={() => onGenerate(slot.id)}>去生成</button>}
       {slot.state === "unavailable" && <span className="sequence-field-error">{slot.mediaError || "原件不可用"}</span>}

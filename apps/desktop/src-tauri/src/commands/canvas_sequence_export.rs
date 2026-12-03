@@ -1,7 +1,7 @@
 use super::local_install::spawn_managed;
 use crate::{
     core::{
-        canvas_sequence::VideoClip,
+        canvas_sequence::{SequenceSnapshot, VideoClip},
         creative_session_contract::{CreativeNodeKind, CreativeNodeRole},
         external_files::fingerprint,
         ingest,
@@ -84,6 +84,47 @@ fn voice_source(db: &Database, project: &str, asset: &str, expected_version: &st
     Ok((path, duration, Some(hash)))
 }
 
+fn normalize_even_dimensions(w: u32, h: u32) -> Option<(u32, u32)> {
+    if w < 2 || h < 2 {
+        return None;
+    }
+    let scale = (8192.0 / f64::from(w.max(h))).min(1.0);
+    let even = |n: u32| ((n / 2) * 2).clamp(2, 8192);
+    Some((even((f64::from(w) * scale) as u32), even((f64::from(h) * scale) as u32)))
+}
+
+fn default_resolution(db: &Database, snap: &SequenceSnapshot) -> (u32, u32) {
+    for slot in &snap.slots {
+        let Some(id) = slot.asset_id.as_deref().or(slot.reference_asset_id.as_deref()) else {
+            continue;
+        };
+        let dimensions = db.get_asset(id).ok().flatten().and_then(|asset| {
+            normalize_even_dimensions(
+                u32::try_from(asset.width?).ok()?,
+                u32::try_from(asset.height?).ok()?,
+            )
+        });
+        if let Some(dimensions) = dimensions {
+            return dimensions;
+        }
+        if slot.asset_id.is_some() {
+            if let Some(dimensions) = db.resolve_asset_original(id).ok()
+                .and_then(|path| probe::probe(&path).ok())
+                .and_then(|meta| normalize_even_dimensions(meta.width, meta.height))
+            {
+                return dimensions;
+            }
+        }
+    }
+    match snap.aspect_ratio.as_str() {
+        "9:16" => (720, 1280),
+        "1:1" => (720, 720),
+        "4:3" => (960, 720),
+        "3:4" => (720, 960),
+        _ => (1280, 720),
+    }
+}
+
 pub(super) fn prepare_plan(
     db: &Database,
     project: &str,
@@ -92,19 +133,15 @@ pub(super) fn prepare_plan(
     freeze: bool,
 ) -> AppResult<MediaPlan> {
     let snap = db.sequence_get(project, sequence)?;
-    let (w, h) = match snap.aspect_ratio.as_str() {
-        "9:16" => (720, 1280),
-        "1:1" => (720, 720),
-        "4:3" => (960, 720),
-        "3:4" => (720, 960),
-        _ => (1280, 720),
-    };
-    let output = preset.unwrap_or(Preset {
-        width: w,
-        height: h,
-        fps: snap.fps_num as f64 / snap.fps_den as f64,
-        crf: 22,
-        include_placeholder_fallback: false,
+    let output = preset.unwrap_or_else(|| {
+        let (width, height) = default_resolution(db, &snap);
+        Preset {
+            width,
+            height,
+            fps: snap.fps_num as f64 / snap.fps_den as f64,
+            crf: 22,
+            include_placeholder_fallback: false,
+        }
     });
     output.validate()?;
     let mut segments = Vec::with_capacity(snap.slots.len());
@@ -736,6 +773,72 @@ mod tests {
     use super::*;
     include!("canvas_sequence_bgm_export_tests.rs");
     include!("canvas_sequence_voice_export_tests.rs");
+
+    #[test]
+    fn canvas_sequence_export_normalizes_odd_and_oversized_dimensions() {
+        assert_eq!(normalize_even_dimensions(1921, 1081), Some((1920, 1080)));
+        assert_eq!(normalize_even_dimensions(16_384, 9217), Some((8192, 4608)));
+        assert_eq!(normalize_even_dimensions(2, 16_384), Some((2, 8192)));
+        assert_eq!(normalize_even_dimensions(640, 1), None);
+    }
+
+    #[test]
+    fn canvas_sequence_export_defaults_follow_slots_and_explicit_presets_override() {
+        let db = Database::open_in_memory().unwrap();
+        db.migrate().unwrap();
+        db.create_project("p", "sequence", "blank:p", "blank:p", "blank").unwrap();
+        db.ensure_project_canvas("p").unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        for (id, width, height) in [("wide", 1920, 1080), ("tall", 720, 1280)] {
+            let path = temp.path().join(format!("{id}.mp4"));
+            fs::write(&path, include_bytes!("../../tests/fixtures/media/fragmented.mp4")).unwrap();
+            let conn = db.lock_conn().unwrap();
+            conn.execute(
+                "INSERT INTO assets(id,name,ext,store_path,duration,width,height) VALUES (?1,?1,'mp4',?2,1,?3,?4)",
+                params![id, path.to_str().unwrap(), width, height],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO canvas_nodes(id,project_id,kind,asset_id,role,payload_json,x,y,width,height,created_at,updated_at)
+                 VALUES(?1,'p','asset',?1,'reference','{\"schema_version\":1,\"snapshot\":{\"name\":\"clip\"}}',0,0,240,135,1,1)",
+                [id],
+            ).unwrap();
+        }
+        let created = db.sequence_mutate(&serde_json::from_value(json!({
+            "projectId":"p","op":{"type":"create_sequence","nodeIds":["wide","tall"],"aspectRatio":"1:1"}
+        })).unwrap()).unwrap();
+        let snap = created.snapshot.unwrap();
+        let dimensions = |preset: Preset| (preset.width, preset.height);
+        let plan = prepare_plan(&db, "p", &snap.id, None, false).unwrap();
+        assert_eq!(dimensions(plan.preset), (1920, 1080));
+        let explicit = Preset { width: 960, height: 540, fps: 30., crf: 18, include_placeholder_fallback: true };
+        let plan = prepare_plan(&db, "p", &snap.id, Some(explicit.clone()), false).unwrap();
+        assert_eq!(serde_json::to_value(plan.preset).unwrap(), serde_json::to_value(&explicit).unwrap());
+        assert!(prepare_plan(&db, "p", &snap.id, Some(Preset { width: 961, ..explicit }), false).is_err());
+
+        db.sequence_mutate(&serde_json::from_value(json!({
+            "projectId":"p","sequenceId":snap.id,"expectedRevision":snap.revision,
+            "op":{"type":"reorder_slots","orderedSlotIds":[snap.slots[1].id,snap.slots[0].id]}
+        })).unwrap()).unwrap();
+        let plan = prepare_plan(&db, "p", &snap.id, None, false).unwrap();
+        assert_eq!(dimensions(plan.preset), (720, 1280));
+
+        let mut pending = snap.clone();
+        pending.slots[0].state = "pending".into();
+        pending.slots[0].asset_id = None;
+        assert_eq!(default_resolution(&db, &pending), (720, 1280));
+        pending.slots[0].reference_asset_id = Some("wide".into());
+        assert_eq!(default_resolution(&db, &pending), (1920, 1080));
+
+        db.lock_conn().unwrap().execute("UPDATE assets SET width=NULL,height=1 WHERE id='wide'", []).unwrap();
+        let original = db.resolve_asset_original("wide").unwrap();
+        let meta = probe::probe(&original).unwrap();
+        assert_eq!(Some(default_resolution(&db, &snap)), normalize_even_dimensions(meta.width, meta.height));
+        fs::remove_file(original).unwrap();
+        assert_eq!(default_resolution(&db, &snap), (720, 1280));
+        pending.slots.pop();
+        assert_eq!(default_resolution(&db, &pending), (720, 720));
+    }
+
     #[test]
     #[ignore = "requires FFmpeg and ffprobe"]
     fn canvas_sequence_real_mixed_workflow_receipt_to_final_mp4() {

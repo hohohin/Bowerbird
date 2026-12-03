@@ -242,6 +242,37 @@ pub(super) fn apply(
             take_clip(tx, &doc.project_id, take)?;
             slot.active_take_id = Some(take.id.clone());
         }
+        EditOp::ReplaceSlotNode { slot_id, node_id } => {
+            let i = slot_index(doc, slot_id)?;
+            let slot = &doc.slots[i];
+            if slot.slot_kind != SlotKind::Clip {
+                return Err(invalid("只有视频素材镜头可直接切换来源"));
+            }
+            if let Some(active) = selected(slot).filter(|take| take.node_id == *node_id) {
+                take_clip(tx, &doc.project_id, active)?;
+                return Ok(());
+            }
+            if let Some(existing) = slot.takes.iter().find(|take| take.node_id == *node_id) {
+                take_clip(tx, &doc.project_id, existing)?;
+                doc.slots[i].active_take_id = Some(existing.id.clone());
+            } else {
+                let take = create_take(tx, doc, node_id, changes)?;
+                let slot = &mut doc.slots[i];
+                if selected(slot).is_some_and(|active| active.node_id == slot.source_node_id)
+                    || slot.takes.len() <= 1
+                {
+                    slot.source_node_id = take.node_id.clone();
+                }
+                let active = slot.takes.iter().position(|take| Some(&take.id) == slot.active_take_id.as_ref());
+                slot.active_take_id = Some(take.id.clone());
+                if let Some(active) = active {
+                    slot.takes[active] = take;
+                } else {
+                    slot.takes.push(take);
+                }
+            }
+            super::workflow::shorten_dissolves(tx, doc);
+        }
         EditOp::SplitSlot {
             slot_id,
             at_timeline_offset_ms,

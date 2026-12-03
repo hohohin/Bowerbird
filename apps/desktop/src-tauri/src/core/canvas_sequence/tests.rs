@@ -101,6 +101,83 @@ fn sequence_edits_are_independent_atomic_and_reversible() {
     assert!(db.sequence_get("other", &first_id).is_err());
 }
 #[test]
+fn replace_slot_node_preserves_voice_and_order_shrinks_dissolve_and_undoes_in_one_step() {
+    let db = fixture();
+    db.lock_conn().unwrap().execute_batch(r#"
+        INSERT INTO assets(id,name,ext,duration) VALUES ('short','short','mp4',0.5),('still','photo','jpg',2),('voice','voice','wav',1);
+        INSERT INTO project_assets(project_id,asset_id,created_at) VALUES ('p','voice',1);
+        UPDATE canvas_nodes SET asset_id='short' WHERE id='c';
+        INSERT INTO canvas_nodes(id,project_id,kind,asset_id,role,payload_json,x,y,width,height,created_at,updated_at)
+        VALUES ('image','p','asset','still','reference','{"schema_version":1,"snapshot":{"name":"photo"}}',0,0,240,135,1,1);
+    "#).unwrap();
+    let snap = create(&db, json!(["a", "b"])).snapshot.unwrap();
+    let slot_id = &snap.slots[0].id;
+    let seq = &snap.id;
+    let replace = |node_id| json!({"type":"replace_slot_node","slotId":slot_id,"nodeId":node_id});
+    let added = edit(&db, seq, snap.revision,
+        json!({"type":"attach_voice_clip","assetId":"voice","linkedSlotId":slot_id,"startMs":100})).unwrap();
+    let with_transition = edit(&db, seq, added.revision,
+        json!({"type":"set_transition","slotId":slot_id,"transition":{"type":"dissolve","durationMs":900}})).unwrap();
+    for node in ["b", "image", "missing"] {
+        assert!(edit(&db, seq, with_transition.revision, replace(node)).is_err());
+    }
+    let before = with_transition.snapshot.unwrap();
+    let changed = edit(&db, seq, before.revision, replace("c")).unwrap();
+    let after = changed.snapshot.unwrap();
+    assert_eq!(after.slots[0].id, *slot_id);
+    assert_eq!(after.slots[0].primary_node_id, "c");
+    assert_eq!(after.slots[0].source_node_id, "c");
+    assert_eq!(after.slots[0].takes.len(), 1);
+    assert_eq!(after.slots[0].transition.overlap(), 499);
+    assert_eq!(after.slots[1].id, before.slots[1].id);
+    assert_eq!(after.voice_clips[0].id, before.voice_clips[0].id);
+    assert_eq!(after.voice_clips[0].linked_slot_id.as_ref(), Some(slot_id));
+    let undo = edit(&db, seq, changed.revision, json!(changed.inverse_op)).unwrap();
+    let original = undo.snapshot.unwrap();
+    assert_eq!(original.slots[0].primary_node_id, "a");
+    assert_eq!(original.slots[0].transition.overlap(), 900);
+    let redo = edit(&db, seq, undo.revision, json!(undo.inverse_op)).unwrap();
+    let restored = redo.snapshot.unwrap();
+    assert_eq!(restored.slots[0].primary_node_id, "c");
+    assert_eq!(restored.slots[0].transition.overlap(), 499);
+    assert_eq!(restored.voice_clips[0].linked_slot_id.as_ref(), Some(slot_id));
+    let reused = edit(&db, seq, redo.revision,
+        json!({"type":"insert_slot","slotKind":"clip","index":2,"primaryNodeId":"a"})).unwrap().snapshot.unwrap();
+    assert_eq!(reused.slots[2].primary_node_id, "a");
+}
+
+#[test]
+fn replace_slot_node_probes_unknown_duration_and_reuses_existing_takes() {
+    let db = fixture();
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("replacement.mp4");
+    std::fs::write(&file, include_bytes!("../../../tests/fixtures/media/fragmented.mp4")).unwrap();
+    {
+        let conn = db.lock_conn().unwrap();
+        conn.execute("INSERT INTO assets(id,name,ext,store_path) VALUES('replacement','replacement','mp4',?1)",
+            [file.to_str().unwrap()]).unwrap();
+        conn.execute("UPDATE canvas_nodes SET asset_id='replacement' WHERE id='c'", []).unwrap();
+    }
+    let snap = create(&db, json!(["a"])).snapshot.unwrap();
+    let slot_id = &snap.slots[0].id;
+    let replace = |node_id| json!({"type":"replace_slot_node","slotId":slot_id,"nodeId":node_id});
+    let result = edit(&db, &snap.id, snap.revision, replace("c")).unwrap().snapshot.unwrap();
+    assert!(db.get_asset("replacement").unwrap().unwrap().duration.unwrap() >= 0.4);
+    assert!(result.slots[0].effective_ms >= 400);
+    let attached = edit(&db, &snap.id, result.revision,
+        json!({"type":"attach_alt_take","slotId":slot_id,"nodeId":"b"})).unwrap().snapshot.unwrap();
+    let take_id = attached.slots[0].takes[1].id.clone();
+    let switched = edit(&db, &snap.id, attached.revision, replace("b")).unwrap().snapshot.unwrap();
+    assert_eq!(switched.slots[0].active_take_id.as_ref(), Some(&take_id));
+    assert_eq!(switched.slots[0].source_node_id, "c");
+    let same = edit(&db, &snap.id, switched.revision, replace("b")).unwrap().snapshot.unwrap();
+    assert_eq!(same.slots[0].active_take_id.as_ref(), Some(&take_id));
+    assert_eq!(same.slots[0].takes.len(), 2);
+    db.lock_conn().unwrap().execute("UPDATE assets SET file_mtime=2 WHERE id='media'", []).unwrap();
+    assert!(edit(&db, &snap.id, same.revision, replace("b")).unwrap_err().to_string().contains("原件版本已变化"));
+}
+
+#[test]
 fn sequence_deletion_and_job_identity_survive_user_actions() {
     let db = fixture();
     let created = create(&db, json!(["a"]));

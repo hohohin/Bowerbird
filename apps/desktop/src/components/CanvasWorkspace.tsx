@@ -1,5 +1,5 @@
 import { CanvasPlaylineLayer } from "./CanvasPlaylineLayer";
-import type { SequenceSlotInput, SequenceVoiceSource } from "../lib/canvasVideoSequence";
+import type { SequenceSlotInput, SequenceStackInfo, SequenceVoiceSource } from "../lib/canvasVideoSequence";
 import SequenceEditorDock from "./SequenceEditorDock";
 import { SequenceDockLauncher } from "./SequenceDockLauncher";
 import { useCanvasVideoSequence } from "./canvas/useCanvasVideoSequence";
@@ -883,6 +883,19 @@ export function CanvasWorkspace({
       return asset ? [asset] : [];
     })]));
   }, [shownMaterials, conversationCards]);
+  const sequenceStackByNodeId = useMemo<ReadonlyMap<string, SequenceStackInfo>>(() => {
+    const stacks = new Map<string, SequenceStackInfo>();
+    for (const anchorId of conversationCards.cards.keys()) {
+      const images = conversationImagesById.get(anchorId) ?? [];
+      const members = images.map((item, index) => ({
+        nodeId: item.id, assetId: item.assetId, name: item.name, index, total: images.length,
+        isVideo: isVideoPath(item.storePath), thumbPath: item.thumbPath, storePath: item.storePath,
+      }));
+      if (members.filter(item => item.isVideo).length < 2) continue;
+      for (const member of members) stacks.set(member.nodeId, { anchorId, currentIndex: member.index, members });
+    }
+    return stacks;
+  }, [conversationCards, conversationImagesById]);
   function selectedConversationImage(id: string, images: CanvasAssetSnapshot[]) {
     const selection = conversationImageSelection[id];
     const newest = images[images.length - 1];
@@ -6157,6 +6170,7 @@ export function CanvasWorkspace({
           {!videoSequence.active && !exploring && videoSequence.reopenChoice && <SequenceDockLauncher
             title={videoSequence.reopenChoice.title} count={videoSequence.all.length} onOpen={videoSequence.reopen}/>}
           {videoSequence.active&&!exploring&&<SequenceEditorDock key={`sequence:${videoSequence.active.projectId}:${videoSequence.active.id}`} sequence={videoSequence.active} choices={videoSequence.all}
+            stackByNodeId={sequenceStackByNodeId}
             onChoose={videoSequence.choose} onClose={videoSequence.close} selectedSlotId={videoSequence.selectedSlotId} onSelect={videoSequence.select}
             selectionRequest={videoSequence.selectionRequest}
             onVoiceSource={clip => {

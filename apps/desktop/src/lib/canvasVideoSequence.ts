@@ -41,6 +41,40 @@ export interface SequenceSlot {
     effectiveMs: number;
     startMs: number;
 }
+
+export interface SequenceStackMember {
+    nodeId: string;
+    assetId: string | null;
+    name: string;
+    index: number;
+    total: number;
+    isVideo: boolean;
+    thumbPath: string | null;
+    storePath: string | null;
+}
+
+export interface SequenceStackInfo {
+    anchorId: string;
+    currentIndex: number;
+    members: readonly SequenceStackMember[];
+}
+
+export function sequenceStackMemberStatus(member: SequenceStackMember, slots: readonly SequenceSlot[], slotId: string) {
+    if (!member.isVideo) return "非视频";
+    if (slots.some(slot => slot.id !== slotId &&
+        (slot.primaryNodeId === member.nodeId || slot.takes.some(take => take.nodeId === member.nodeId)))) return "已用";
+    return null;
+}
+
+export function adjacentSequenceStackMember(stack: SequenceStackInfo, slots: readonly SequenceSlot[], slotId: string, delta: number) {
+    const { currentIndex, members } = stack;
+    for (let step = 1; step < members.length; step++) {
+        const member = members[(currentIndex + delta * step + members.length) % members.length];
+        if (!sequenceStackMemberStatus(member, slots, slotId)) return member;
+    }
+    return null;
+}
+
 export interface SequenceBgm {
     assetId: string;
     volume: number;
@@ -131,6 +165,10 @@ export type SequenceEditOp = {
     slotId: string;
     takeId?: string;
     targetNodeId?: string;
+} | {
+    type: "replace_slot_node";
+    slotId: string;
+    nodeId: string;
 } | {
     type: "set_transition";
     slotId: string;

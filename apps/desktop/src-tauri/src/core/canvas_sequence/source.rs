@@ -190,7 +190,9 @@ pub(super) fn prepare_durations(
                     .map(|s| s.primary_node_id.as_str()),
             );
         }
-        EditOp::AttachAltTake { node_id, .. } | EditOp::UpdateClipRange { node_id, .. } => {
+        EditOp::AttachAltTake { node_id, .. }
+        | EditOp::ReplaceSlotNode { node_id, .. }
+        | EditOp::UpdateClipRange { node_id, .. } => {
             nodes.insert(node_id);
         }
         EditOp::InsertSlot {

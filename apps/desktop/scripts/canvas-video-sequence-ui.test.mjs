@@ -9,15 +9,22 @@ import { chromium } from "../../html-renderer/node_modules/playwright/index.mjs"
 // Only the native transport is replaced. Native tests handle immutable media and SQLite.
 function install() {
     const ids = ['qaA', 'qaB', 'qaC', 'qaD'], nodes = ids.map((id, i) => ({ id, assetId: id, projectId: 'p', threadId: 't', role: 'reference', kind: 'asset', hiddenAt: null, positionLocked: false, createdAt: 1, updatedAt: 1, x: 100 + i * 315, y: 60 + (i % 2) * (sessionStorage.getItem("qa-separated-rows") ? 260 : 75), width: 150, height: 125, zIndex: 1, payloadJson: JSON.stringify({ schema_version: 1, snapshot: { name: id, width: 160, height: 90 } }) }));
-    const draft = (id, ext = 'mp4') => ({ id, name: id, ext, source: 'imported', duration: 1, width: 160, height: 90, store_path: '/f/' + id + '.' + ext, thumb_path: null });
+    const groupScene = sessionStorage.getItem("qa-group-scene");
+    const draft = (id, ext = 'mp4') => {
+      const resolution = groupScene && { qaA:[1920,1080], "workflow-video:g5":[832,480], "workflow-video:g6":[720,1280] }[id];
+      const [width, height] = resolution || [160,90];
+      return { id, name: id, ext, source: 'imported', duration: 1, width, height, store_path: '/f/' + id + '.' + ext,
+        thumb_path: groupScene && id.endsWith("g5") ? "/qa-media/monitor.jpg" : null };
+    };
     const drafts = ids.map(id => draft(id));
-    if (sessionStorage.getItem("qa-group-scene") === "1") {
-      for (const createdAt of [1, 2]) {
+    if (groupScene) {
+      for (let createdAt = 1; createdAt <= 6; createdAt++) {
         const id = 'workflow-video:g' + createdAt;
+        const ext = groupScene === "mixed" && [2,4].includes(createdAt) ? "jpg" : "mp4";
         nodes.push({ ...nodes[1], id, assetId: id, role: 'output', createdAt,
           payloadJson: JSON.stringify({ schema_version: 1, snapshot: { name: id, width: 160, height: 90 },
             workflow_generation_group: 'workflow:qa', execution: { job_id: 'job-qa', turn_key: 't1' } }) });
-        drafts.push(draft(id));
+        drafts.push(draft(id, ext));
       }
       nodes.push({ ...nodes[2], id: 'qa-image', assetId: 'qa-image', x: 730, y: 330 });
       drafts.push(draft('qa-image', 'jpg'));
@@ -31,17 +38,18 @@ function install() {
       sessionStorage.setItem("reference-drafts", JSON.stringify([...drafts,audio("narr-audio")]));
     }
     sessionStorage.setItem('reference-fixture', JSON.stringify({ canvas: { projectId: 'p', draftJson: '{}', createdAt: 1, updatedAt: 1 }, nodes, edges: [], groups: [], groupItems: [], executionLinks: [], threads: [{ id: 't', projectId: 'p', title: 'QA', archivedAt: null }], view: { projectId: 'p', panX: 24, panY: 28, zoom: .95, sourcePanelWidth: 300, viewMode: 'canvas', timelineScope: 'all' } }));
-    const model = { order: [], revision: 0, history: [], calls: [], bgm: null, ranges: {}, released: [], voiceClips: [], lastGood: {}, jobs: [], waveRequests: [], version:1 };
+    const model = { order: [], sources: {}, revision: 0, history: [], calls: [], exports: [], bgm: null, ranges: {}, released: [], voiceClips: [], lastGood: {}, jobs: [], waveRequests: [], version:1 };
     const load = HTMLMediaElement.prototype.load;
     HTMLMediaElement.prototype.load = function () {
         if (!this.getAttribute("src")) model.released.push(this.tagName);
         return load.call(this);
     };
     window.qa = model;
+    const source = id => model.sources[id] ?? id;
     const shot = (id, i) => voiceScene && id === "qaB" ? {
       id:"slot-qaB",slotKind:"generation",sourceNodeId:id,primaryNodeId:id,activeTakeId:null,takes:[],plannedDurationMs:model.planned ?? 1000,
       transition:{type:"cut"},state:"pending",prompt:"待生成镜头",referenceAssetId:null,mediaError:null,assetId:null,clip:null,startMs:i*1000-(model.dissolve?200:0),effectiveMs:model.planned ?? 1000
-    } : ({ id: 'slot-' + id, slotKind: 'clip', sourceNodeId: id, primaryNodeId: id, activeTakeId: 'take-' + id, takes: [{ id: 'take-' + id, nodeId: id, assetId: id, sourceVersion: 'v1', outputKey: null }], plannedDurationMs: 1000, transition: model.dissolve && i===0 ? {type:'dissolve',durationMs:200} : { type: 'cut' }, state: 'ready', prompt: null, referenceAssetId: null, mediaError: null, assetId: id, clip: { inMs: 200, outMs: 2200, speed: 2, ...model.ranges[id], volume: 1, muted: false, fadeInMs: 0, fadeOutMs: 0 }, startMs: 1000 * i, effectiveMs: 1000 });
+    } : ({ id: 'slot-' + id, slotKind: 'clip', sourceNodeId: source(id), primaryNodeId: source(id), activeTakeId: 'take-' + source(id), takes: [{ id: 'take-' + source(id), nodeId: source(id), assetId: source(id), sourceVersion: 'v1', outputKey: null }], plannedDurationMs: 1000, transition: model.dissolve && i===0 ? {type:'dissolve',durationMs:200} : { type: 'cut' }, state: 'ready', prompt: null, referenceAssetId: null, mediaError: null, assetId: source(id), clip: { inMs: 200, outMs: 2200, speed: 2, ...model.ranges[source(id)], volume: 1, muted: false, fadeInMs: 0, fadeOutMs: 0 }, startMs: 1000 * i, effectiveMs: 1000 });
     const voiceSnapshot = () => model.voiceClips.map(clip => {
       const doc=JSON.parse(sessionStorage.getItem("workflow-p") || '{"document":{"nodes":[]}}').document;
       const card=doc.nodes.find(n=>n.id===clip.voiceNodeId);
@@ -85,9 +93,20 @@ function install() {
                     if (cmd === "material_catalog_assets" && args.projectId === "p") return [{ id:"qaMusic", name:"试用配乐", ext:"wav", store_path:"/qa-media/tone.wav", duration:4 }];
                     if (cmd === "audio_waveform" && args.sequenceVersion === "v1") return { sourceVersion:"v1",duration:.8,
                         sampleRate:100,channels:1,framesPerPeak:10,totalFrames:80,peaks:Array.from({length:8},()=>[-.8,.8]) };
-                    if (cmd === 'canvas_sequence_preview_plan')
-                        return { projectId: 'p', sequenceId: 'qa-sequence', revision: model.revision, durationMs: 1000 * model.order.length, preset: { width: 160, height: 90 },
-                            bgm: model.bgm && {...model.bgm, path:"/qa-media/tone.wav", version:"qa", durationMs:4000}, segments: model.order.map((id, i) => ({ slotId: 'slot-' + id, nodeId: id, title: id, assetId: id, path: null, version: 'v1', posterPath: "/qa-media/monitor.jpg", inMs: 200, outMs: 2200, speed: 2, gain: 1, fadeInMs: 0, fadeOutMs: 0, startMs: 1000 * i, durationMs: 1000, overlapNextMs: 0 })) };
+                    if (cmd === 'canvas_sequence_preview_plan') {
+                        const { width, height } = drafts.find(asset => asset.id === source(model.order[0])) ?? { width: 160, height: 90 };
+                        return { projectId: 'p', sequenceId: 'qa-sequence', revision: model.revision, durationMs: 1000 * model.order.length, preset: { width, height },
+                            bgm: model.bgm && {...model.bgm, path:"/qa-media/tone.wav", version:"qa", durationMs:4000}, segments: model.order.map((id, i) => ({ slotId: 'slot-' + id, nodeId: source(id), title: source(id), assetId: source(id), path: null, version: 'v1', posterPath: "/qa-media/monitor.jpg", inMs: 200, outMs: 2200, speed: 2, gain: 1, fadeInMs: 0, fadeOutMs: 0, startMs: 1000 * i, durationMs: 1000, overlapNextMs: 0 })) };
+                    }
+                    if (cmd === "media_tools_status") return { ready: true };
+                    if (cmd === "canvas_sequence_export_start" || cmd === "canvas_sequence_export_retry") {
+                        model.exports.push({ cmd, ...args });
+                        return "qa-export-" + model.exports.length;
+                    }
+                    if (cmd === "canvas_sequence_export_status") return {
+                        jobId: args.jobId, projectId: "p", sequenceId: "qa-sequence", status: model.failExport ? "failed" : "succeeded",
+                        progress: model.failExport ? 0 : 1, assetId: null, nodeId: null, errorCode: null, errorMessage: null,
+                    };
                     if (cmd === 'canvas_sequence_mutate') {
                         const { op, expectedRevision } = args.request;
                         model.calls.push({ op, expectedRevision });
@@ -101,12 +120,18 @@ function install() {
                         }
                         if (expectedRevision !== null && expectedRevision !== model.revision)
                             throw Error('unexpected revision');
-                        const tok = String(model.history.push(structuredClone({ order:model.order, ranges:model.ranges, bgm:model.bgm, voiceClips:model.voiceClips, planned:model.planned })) - 1);
+                        const tok = String(model.history.push(structuredClone({ order:model.order, sources:model.sources, ranges:model.ranges, bgm:model.bgm, voiceClips:model.voiceClips, planned:model.planned })) - 1);
                         if (op.type === 'create_sequence')
                             model.order = op.nodeIds;
                         else if (op.type === 'insert_slot')
                             model.order.splice(op.index, 0, op.primaryNodeId);
                         else if (op.type === 'reorder_slots') model.order = op.orderedSlotIds.map(id => id.slice(5));
+                        else if (op.type === 'replace_slot_node') {
+                            const id = op.slotId.slice(5);
+                            if (!model.order.includes(id) || model.order.some(other => other !== id && source(other) === op.nodeId)
+                              || !drafts.some(asset => asset.id === op.nodeId && asset.ext === "mp4")) throw Error("不可切换来源");
+                            model.sources[id] = op.nodeId;
+                        }
                         else if (op.type === 'disconnect_slots') {
                             if (op.leftSlotId !== 'slot-qaB' || op.rightSlotId !== 'slot-qaC')
                                 throw Error('incorrect endpoints');
@@ -289,12 +314,18 @@ try {
             assert.deepEqual(await page.evaluate(()=>qa.calls.map(c=>c.expectedRevision)),[null,1]);
         }
     }
-    await page.evaluate(() => sessionStorage.setItem("qa-group-scene", "1"));
+    const mod = process.platform === "darwin" ? "Meta" : "Control";
+    await page.evaluate(() => sessionStorage.setItem("qa-group-scene", "video"));
     await page.reload();
     const stack = card('workflow-video:g1');
     await stack.waitFor();
     assert.equal(await card('workflow-video:g2').count(), 0);
-    assert.match(await stack.getAttribute('aria-label'), /workflow-video:g2/);
+    assert.match(await stack.getAttribute('aria-label'), /workflow-video:g6/);
+    const previousBoard = stack.getByRole("button", {name:"上一张生成素材"});
+    await stack.hover();
+    await previousBoard.click();
+    await previousBoard.click();
+    assert.match(await stack.getAttribute("aria-label"), /workflow-video:g4/);
     await pen.click();
     await card('qa-image').click();
     await page.getByText('播放线只连接视频卡或视频组图', { exact: true }).waitFor();
@@ -303,15 +334,132 @@ try {
     await stack.click();
     await clips.nth(1).waitFor();
     const groupOp = await page.evaluate(() => qa.calls.at(-1).op);
-    assert.equal(groupOp.type === 'create_sequence' ? groupOp.nodeIds.at(-1) : groupOp.primaryNodeId, 'workflow-video:g2');
+    assert.equal(groupOp.type === 'create_sequence' ? groupOp.nodeIds.at(-1) : groupOp.primaryNodeId, 'workflow-video:g4');
     await page.locator('[data-playline-badge="workflow-video:g1"]').waitFor({ state: 'attached' });
+    await page.keyboard.press("Escape");
+    await page.evaluate(async () => {
+      const transport = window.__TAURI_INTERNALS__;
+      await transport.invoke("canvas_sequence_mutate", {request:{projectId:"p", sequenceId:"qa-sequence", expectedRevision:qa.revision,
+        op:{type:"insert_slot", index:2, slotKind:"clip", primaryNodeId:"workflow-video:g3"}}});
+      await transport.invoke("plugin:event|emit", {event:"canvas-sequence://updated",payload:{projectId:"p"}});
+    });
+    await clips.nth(2).waitFor();
+
+    const groupClip = page.locator(".sequence-dock-clip[data-slot-id='slot-workflow-video:g4']");
+    const stackBadge = groupClip.locator(".sequence-stack-badge");
+    const picker = page.getByRole("group", {name:"切换组图素材",exact:true});
+    const tile = index => picker.getByRole("button", {name:new RegExp(`^第 ${index} 项`)});
+    const stackCount = count => page.waitForFunction(text => document.querySelector(
+      "[data-slot-id='slot-workflow-video:g4'] .sequence-stack-badge")?.textContent === text, count);
+    await stackCount("4/6");
+    await stackBadge.click();
+    await picker.getByText("组图成员 · 第 4/6 项").waitFor();
+    assert.equal(await picker.locator("video").count(), 0);
+    assert.equal(await tile(5).locator("img").count(), 1);
+    assert.equal(await tile(4).getAttribute("aria-pressed"), "true");
+    assert.equal(await tile(3).isDisabled(), true);
+    assert.match(await tile(3).getAttribute("aria-label"), /已用/);
+    await tile(5).click();
+    await picker.getByText("组图成员 · 第 5/6 项").waitFor();
+    await tile(6).click();
+    await picker.getByText("组图成员 · 第 6/6 项").waitFor();
+    assert.equal(await tile(6).getAttribute("aria-pressed"), "true");
+    assert.deepEqual(await page.evaluate(() => qa.calls.slice(-2).map(c => c.op.nodeId)), ["workflow-video:g5","workflow-video:g6"]);
+    assert.match(await stack.getAttribute("aria-label"), /workflow-video:g4/);
+    await page.keyboard.press("Escape");
+    await picker.waitFor({state:"detached"});
+    assert.equal(await stackBadge.evaluate(b => b === document.activeElement), true);
+
+    const stackInspector = page.getByRole("group", {name:"组图",exact:true});
+    assert.equal(await stackInspector.getByRole("button", {name:"组图第 3 项 · 已用"}).isDisabled(), true);
+    await stackInspector.getByRole("button", {name:"组图第 5 项",exact:true}).click();
+    await stackCount("5/6");
+    await page.keyboard.press(mod + "+z");
+    await stackCount("6/6");
+    await groupClip.focus();
+    await page.keyboard.press("ArrowUp");
+    await stackCount("5/6");
+    await page.keyboard.press("ArrowDown");
+    await stackCount("6/6");
+    await stackInspector.getByRole("button", {name:"展开组图缩略图"}).click();
+    await picker.waitFor();
+    await page.getByRole("button", {name:"添加配乐"}).click();
+    await picker.waitFor({state:"detached"});
+    await page.getByRole("searchbox", {name:"搜索项目音频"}).press("Escape");
+    await stackBadge.click();
+    await picker.waitFor();
+    const narrowDock = page.locator(".sequence-editor-dock");
+    const resolution = narrowDock.getByRole("combobox", {name:"导出分辨率"});
+    await page.setViewportSize({width:630,height:900});
+    await picker.waitFor();
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+      await page.waitForFunction(() => {
+        const rect = sel => document.querySelector(sel).getBoundingClientRect();
+        const panel = rect(".sequence-stack-picker"), view = rect(".sequence-track-scroll");
+        const shot = rect("[data-slot-id='slot-workflow-video:g4']");
+        const transport = document.querySelector(".sequence-dock-transport");
+        return panel.left >= view.left && panel.right <= view.right && panel.bottom <= shot.top &&
+          transport.scrollWidth <= transport.clientWidth + 1;
+      });
+    }
+    await narrowDock.getByRole("button", {name:"收起播放条"}).click();
+    await picker.waitFor({state:"detached"});
+    await narrowDock.getByRole("button", {name:"展开播放条"}).click();
+    assert.equal(await picker.count(), 0);
+    await page.setViewportSize({width:1600,height:1000});
+
+    const defaultSize = size => page.waitForFunction(size => document.querySelector(".sequence-export-resolution")
+      ?.querySelector('option[value="source"]').textContent === "默认 · " + size, size);
+    await defaultSize("1920×1080");
+    assert.equal(await resolution.inputValue(), "source");
+    await resolution.selectOption("1440");
+    await page.evaluate(() => { qa.failExport = true; });
+    await narrowDock.getByRole("button", {name:"导出 MP4"}).click();
+    await page.waitForFunction(() => qa.exports.length === 1);
+    assert.deepEqual(await page.evaluate(() => qa.exports[0].preset), {width:2560,height:1440,fps:25,crf:22,includePlaceholderFallback:false});
+    await resolution.selectOption("source");
+    await page.evaluate(() => { qa.failExport = false; });
+    await narrowDock.getByRole("button", {name:"重试原版本"}).click();
+    await page.waitForFunction(() => qa.exports.length === 2);
+    const retry = await page.evaluate(() => qa.exports[1]);
+    assert.equal(retry.cmd, "canvas_sequence_export_retry");
+    assert.equal(retry.jobId, "qa-export-1");
+    assert.equal(retry.preset, undefined);
+    const firstClip = await clips.first().boundingBox(), moving = await groupClip.boundingBox();
+    assert.ok(firstClip && moving);
+    await page.mouse.move(moving.x + moving.width * .3, moving.y + moving.height * .6);
+    await page.mouse.down();
+    await page.mouse.move(firstClip.x + firstClip.width * .25, firstClip.y + firstClip.height * .6, {steps:12});
+    await page.mouse.up();
+    await defaultSize("720×1280");
+    assert.equal(await resolution.inputValue(), "source");
+    assert.equal((await ids())[0], "slot-workflow-video:g4");
+
+    await page.evaluate(() => sessionStorage.setItem("qa-group-scene", "mixed"));
+    await page.reload();
+    await pen.click();
+    await card("qaA").click();
+    await stack.click();
+    await clips.nth(1).waitFor();
+    await page.keyboard.press("Escape");
+    await clips.nth(1).locator(".sequence-stack-badge").click();
+    assert.equal(await picker.locator(".sequence-stack-member").count(), 6);
+    assert.equal(await tile(4).isDisabled(), true);
+    assert.match(await tile(4).getAttribute("aria-label"), /非视频/);
+    await tile(5).click();
+    await picker.getByRole("button", {name:"上一个组图素材"}).click();
+    await picker.getByText("组图成员 · 第 3/6 项").waitFor();
+    await page.getByRole("button", {name:"关闭播放器"}).click();
+    await picker.waitFor({state:"detached"});
+    await page.locator(".sequence-dock-launcher").waitFor();
+    console.log("Stack switching, mixed members, narrow themes, export sizing and frozen retry passed.");
 
     await page.evaluate(() => {
         sessionStorage.removeItem("qa-group-scene");
         sessionStorage.setItem("qa-separated-rows", "1");
     });
     await page.reload();
-    const mod = process.platform === "darwin" ? "Meta" : "Control";
     await card("qaC").click({ modifiers:[mod] });
     await card("qaB").click({ modifiers:[mod] });
     await card("qaA").click({ modifiers:[mod] });
@@ -507,6 +655,12 @@ try {
     await page.reload();
     await pen.click(); await card("qaA").click(); await card("qaB").click();
     await clips.nth(1).waitFor(); await page.keyboard.press("Escape");
+    await resolution.selectOption("480");
+    await narrowDock.getByRole("button", {name:"导出 MP4"}).click();
+    await page.getByRole("button", {name:"按占位画面导出样片"}).click();
+    await page.waitForFunction(() => qa.exports.length === 1);
+    assert.deepEqual(await page.evaluate(() => qa.exports[0].preset),
+      {width:852,height:480,fps:25,crf:22,includePlaceholderFallback:true});
     await page.evaluate(async()=>{
       const {canvasWorkflowController}=await import("/src/lib/canvasWorkflowRuntime.ts");
       const {newWorkflowNode}=await import("/src/lib/canvasWorkflow.ts");
@@ -745,8 +899,13 @@ try {
     assert.deepEqual(problems, []);
     console.log('CanvasWorkspace playline, cinema, timeline zoom, music, voice card generation, waveform revisions, track alignment, provider gating and undo passed.');
 }
+catch (error) {
+    console.error(error);
+    process.exitCode = 1;
+}
 finally {
     await browser?.close();
+    server.httpServer?.closeAllConnections();
     await server.close();
     await rm(cacheDir, { recursive: true, force: true });
 }

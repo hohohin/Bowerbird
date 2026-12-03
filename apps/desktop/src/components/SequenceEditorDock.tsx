@@ -1,11 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Download, Maximize2, Minimize2, Pause, Play, Scissors, X } from "lucide-react";
 import { api } from "../lib/api";
 import type { Asset } from "../lib/types";
-import type { CanvasVideoSequenceSnapshot, SequenceEditOp, SequenceSlot, SequenceVoiceClip } from "../lib/canvasVideoSequence";
+import { adjacentSequenceStackMember, sequenceStackMemberStatus, type CanvasVideoSequenceSnapshot, type SequenceEditOp, type SequenceSlot, type SequenceStackInfo, type SequenceVoiceClip } from "../lib/canvasVideoSequence";
 import { SequencePlaybackEngine, type PlaybackPlan, type PlaybackState } from "../lib/sequencePlaybackEngine";
+import { buildExportResolutionOptions, resolveFirstSlotResolution } from "../lib/sequenceExportResolution";
 import { readSequencePlan, sequenceMediaUrl } from "../lib/sequenceSlotMedia";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { isEditableKeyTarget } from "../lib/isEditableKeyTarget";
@@ -22,6 +23,7 @@ type EventJob = {
 };
 interface Props {
   sequence: CanvasVideoSequenceSnapshot;
+  stackByNodeId?: ReadonlyMap<string, SequenceStackInfo>;
   choices: { id: string; title: string }[];
   onChoose: (id: string) => void;
   onClose: () => void;
@@ -105,14 +107,40 @@ export default function SequenceEditorDock(props: Props) {
   const [musicDurationMs, setMusicDuration] = useState<number | null>(null);
   const voiceMedia = JSON.stringify(sequence.voiceClips?.map(c => [c.id, c.state, c.assetId, c.sourceVersion, c.inMs, c.outMs]) ?? []);
   const [job, setJob] = useState<Export | null>(sequence.latestExport), [starting, setStarting] = useState(false);
+  const [resolutionId, setResolutionId] = useState<string>("source");
   const [confirmSample, setConfirmSample] = useState(false), [saving, setSaving] = useState(false);
   const [item, setSelection] = useState<SequenceSelection | null>(selectedSlotId ? { kind: "slot", id: selectedSlotId } : null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [stackPickerSlotId, setStackPickerSlotId] = useState<string | null>(null);
+  const [stackClones, setStackClones] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const pendingStackChange = useRef<{ slotId: string; previousNodeId: string; nodeId: string; assetId: string | null } | null>(null);
+  const pendingChange = pendingStackChange.current;
+  const pendingSlot = pendingChange && sequence.slots.find(slot => slot.id === pendingChange.slotId);
+  const pendingCloneId = pendingChange && pendingSlot && pendingSlot.primaryNodeId !== pendingChange.previousNodeId
+    && pendingSlot.assetId === pendingChange.assetId ? pendingSlot.primaryNodeId : null;
+  const pendingMemberId = pendingChange?.nodeId;
+  const stackByNodeId = useMemo(() => {
+    if (!stackClones.size && !pendingCloneId) return props.stackByNodeId;
+    const stacks = new Map(props.stackByNodeId);
+    for (const [cloneId, memberId] of stackClones) {
+      const stack = stacks.get(memberId);
+      if (stack) stacks.set(cloneId, stack);
+    }
+    const pendingStack = pendingMemberId && stacks.get(pendingMemberId);
+    if (pendingCloneId && pendingStack) stacks.set(pendingCloneId, pendingStack);
+    return stacks;
+  }, [props.stackByNodeId, stackClones, pendingCloneId, pendingMemberId]);
   const selection: SequenceSelection | null = item && (
     item.kind === "slot" ? sequence.slots.some(slot => slot.id === item.id)
       : item.kind === "voice" ? sequence.voiceClips?.some(clip => clip.id === item.id)
       : sequence.bgm?.assetId === item.id
   ) ? item : null;
+  const selectedSlot = selection?.kind === "slot" ? sequence.slots.find(slot => slot.id === selection.id) : undefined;
+  const selectedStack = selectedSlot?.slotKind === "clip" ? stackByNodeId?.get(selectedSlot.primaryNodeId) : undefined;
+  const openStackSlotId = selection?.id === stackPickerSlotId && selectedStack ? stackPickerSlotId : null;
+  useEffect(() => {
+    if (stackPickerSlotId && stackPickerSlotId !== selection?.id) setStackPickerSlotId(null);
+  }, [selection?.id, stackPickerSlotId]);
   const lastRequest = useRef(0), localSelection = useRef<string | null>(null);
   const closeTimer = useRef(0);
   const writing = useRef<Promise<unknown>>(Promise.resolve());
@@ -120,6 +148,9 @@ export default function SequenceEditorDock(props: Props) {
   const desiredHeight = useRef(savedHeight());
   const resize = useRef<{ pointer: number; y: number; height: number } | null>(null);
   const exportBusy = busy(job), unavailable = sequence.slots.some(s => s.state === "unavailable");
+  const defaultResolution = resolveFirstSlotResolution(sequence.slots, assets, plan.current?.preset);
+  const resolutionOptions = buildExportResolutionOptions(defaultResolution);
+  const selectedResolution = resolutionOptions.find(option => option.id === resolutionId) ?? resolutionOptions[0];
   const pending = sequence.slots.filter(s => s.state === "pending").length;
   const runningSlot = sequence.slots.find(s => s.id === clock.activeSlotId)
     ?? sequence.slots.find(s => s.id === selectedSlotId) ?? sequence.slots[0];
@@ -327,13 +358,41 @@ export default function SequenceEditorDock(props: Props) {
     props.onSelect(slot.id, true);
     seek(slot.startMs + offset);
   }
+  function openStackPicker(slotId: string | null) {
+    if (slotId) setPickerOpen(false);
+    setStackPickerSlotId(slotId);
+  }
+  function toggleMusicPicker() {
+    setStackPickerSlotId(null);
+    setPickerOpen(open => !open);
+  }
+  function replaceSlotNode(slotId: string, nodeId: string) {
+    void edit(current => {
+      const slot = current.slots.find(s => s.id === slotId);
+      const stack = slot?.slotKind === "clip" ? stackByNodeId?.get(slot.primaryNodeId) : undefined;
+      const member = stack?.members.find(item => item.nodeId === nodeId);
+      if (!slot || !member || member.index === stack?.currentIndex || sequenceStackMemberStatus(member, current.slots, slotId)) return null;
+      pendingStackChange.current = { slotId, previousNodeId: slot.primaryNodeId, nodeId, assetId: member.assetId };
+      return { type: "replace_slot_node", slotId, nodeId };
+    }).then(result => {
+      pendingStackChange.current = null;
+      const actual = result?.slots.find(slot => slot.id === slotId)?.primaryNodeId;
+      if (actual && actual !== nodeId) {
+        // Another playline owns the original node. Retain the member's identity for the isolated clone.
+        setStackClones(clones => new Map(clones).set(actual, nodeId));
+      }
+    });
+  }
   function alternate(delta: number) {
-    if (selection?.kind !== "slot" || saving) return;
-    const slot = sequence.slots.find(s => s.id === selection.id);
-    if (!slot || slot.takes.length < 2) return;
-    const index = slot.takes.findIndex(t => t.id === slot.activeTakeId);
-    const take = slot.takes[(index + delta + slot.takes.length) % slot.takes.length];
-    void edit({ type: "switch_active_take", slotId: slot.id, takeId: take.id });
+    if (!selectedSlot || saving) return;
+    if (selectedSlot.takes.length >= 2) {
+      const index = selectedSlot.takes.findIndex(t => t.id === selectedSlot.activeTakeId);
+      const take = selectedSlot.takes[(index + delta + selectedSlot.takes.length) % selectedSlot.takes.length];
+      void edit({ type: "switch_active_take", slotId: selectedSlot.id, takeId: take.id });
+    } else if (selectedStack) {
+      const member = adjacentSequenceStackMember(selectedStack, sequence.slots, selectedSlot.id, delta);
+      if (member) replaceSlotNode(selectedSlot.id, member.nodeId);
+    }
   }
   function canSplit(slot: SequenceSlot | undefined) {
     if (!slot?.clip || saving || !ready || !expanded) return false;
@@ -373,13 +432,13 @@ export default function SequenceEditorDock(props: Props) {
     setConfirmSample(false);
     setStarting(true);
     try {
-      const preset = plan.current?.preset;
-      if (!retry && !preset) return;
+      if (retry ? !job : !ready || plan.current?.revision !== sequence.revision) return;
       if (!await mediaToolsReadyForAction("成片导出") || !live.current) return;
       const requestId = crypto.randomUUID();
       const id = retry && job ? await invoke<string>("canvas_sequence_export_retry", { projectId: sequence.projectId, jobId: job.id, requestId })
         : await invoke<string>("canvas_sequence_export_start", { projectId: sequence.projectId, sequenceId: sequence.id, requestId,
-          preset: { width: preset!.width, height: preset!.height, fps: sequence.fpsNum / sequence.fpsDen, crf: 22, includePlaceholderFallback: sample } });
+          preset: { width: selectedResolution.width, height: selectedResolution.height,
+            fps: sequence.fpsNum / sequence.fpsDen, crf: 22, includePlaceholderFallback: sample } });
       if (!live.current) return;
       const state = await invoke<EventJob>("canvas_sequence_export_status", { projectId: sequence.projectId, jobId: id });
       if (live.current) setJob(jobView(state));
@@ -407,6 +466,7 @@ export default function SequenceEditorDock(props: Props) {
       engine.current?.pause();
       setRate(1);
       setPickerOpen(false);
+      setStackPickerSlotId(null);
     }
     setExpanded(!expanded);
   }
@@ -417,6 +477,7 @@ export default function SequenceEditorDock(props: Props) {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { props.onClose(); return; }
     setClosing(true);
     setPickerOpen(false);
+    setStackPickerSlotId(null);
     closeTimer.current = window.setTimeout(finishClose, motionMs + 40);
   }
   function finishClose() {
@@ -497,24 +558,35 @@ export default function SequenceEditorDock(props: Props) {
           <button type="button" ref={splitButton} disabled={!canSplit(runningSlot)} title="在播放头处分割 (S)" onClick={split}><Scissors size={12}/>分割</button>
           <span className="sequence-dock-spacer"/>
           <button type="button" aria-pressed={props.follow} onClick={() => props.onFollow(!props.follow)}>镜头跟随</button>
-          <button type="button" disabled={starting || exportBusy || !ready || unavailable}
-            onClick={() => pending ? setConfirmSample(true) : void startExport(false)}><Download size={13}/>导出 MP4</button>
-          <button type="button" aria-expanded={expanded} aria-label={expanded ? "收起播放条" : "展开播放条"} onClick={toggleExpanded}>
-            {expanded ? "收起" : "展开"}
-          </button>
-          <button type="button" aria-label="关闭播放器" onClick={close}><X size={14}/></button>
+          <div className="sequence-export-controls">
+            <select className="sequence-export-resolution" aria-label="导出分辨率" value={selectedResolution.id}
+              disabled={starting || exportBusy || !ready} onChange={e => setResolutionId(e.target.value)}>
+              {resolutionOptions.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+            </select>
+            <button type="button" disabled={starting || exportBusy || !ready || unavailable}
+              onClick={() => pending ? setConfirmSample(true) : void startExport(false)}><Download size={13}/>导出 MP4</button>
+          </div>
+          <div className="sequence-dock-window-controls">
+            <button type="button" aria-expanded={expanded} aria-label={expanded ? "收起播放条" : "展开播放条"} onClick={toggleExpanded}>
+              {expanded ? "收起" : "展开"}
+            </button>
+            <button type="button" aria-label="关闭播放器" onClick={close}><X size={14}/></button>
+          </div>
         </div>
         {expanded ? <>
           <SequenceTimeline controls={timeline} zoomMemory={zoomMemory} sequence={sequence} assets={assets} position={position}
             selection={selection} playingSlotId={clock.isPlaying ? clock.activeSlotId : null} disabled={saving} ready={ready}
             musicDurationMs={plan.current?.bgm?.assetId === sequence.bgm?.assetId ? musicDurationMs : null}
-            pickerOpen={pickerOpen} onTogglePicker={() => setPickerOpen(!pickerOpen)} onClosePicker={() => setPickerOpen(false)}
+            pickerOpen={pickerOpen} onTogglePicker={toggleMusicPicker} onClosePicker={() => setPickerOpen(false)}
+            stackByNodeId={stackByNodeId} stackPickerSlotId={openStackSlotId} onOpenStackPicker={openStackPicker} onReplaceSlotNode={replaceSlotNode}
             onSelectSlot={select} onSelectVoice={id => setSelection({ kind: "voice", id })}
             onSelectMusic={id => setSelection({ kind: "music", id })} onVoiceSource={props.onVoiceSource}
             onSeek={seek} onPause={() => engine.current?.pause()} onTrimPreview={(id, ms) => engine.current?.scrub(id, ms)}
             onEdit={edit} onError={props.onError}/>
           {selection && <SequenceInspector key={selection.kind + ":" + selection.id} sequence={sequence} selection={selection} assets={assets} disabled={saving}
-            pickerOpen={pickerOpen} onTogglePicker={() => setPickerOpen(!pickerOpen)} onEdit={edit} onGenerate={props.onGenerate} onSource={props.onVoiceSource}/>}
+            pickerOpen={pickerOpen} onTogglePicker={toggleMusicPicker} stack={selectedStack} stackPickerOpen={openStackSlotId === selection.id}
+            onToggleStackPicker={() => openStackPicker(openStackSlotId ? null : selection.id)} onReplaceSlotNode={replaceSlotNode}
+            onEdit={edit} onGenerate={props.onGenerate} onSource={props.onVoiceSource}/>}
           {(clock.buffering || clock.error) && <div className="sequence-dock-job" role="status">{clock.buffering ? "缓冲中" : dockMessage(clock.error)}</div>}
           {job && <div className="sequence-dock-job" role="status">{exportBusy ? <>
             <span>正在导出 {Math.round(job.progress * 100)}%</span><progress value={job.progress} max={1}/><button onClick={cancelExport}>取消导出</button>

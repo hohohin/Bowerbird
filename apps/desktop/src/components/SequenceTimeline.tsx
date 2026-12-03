@@ -1,10 +1,11 @@
 import { useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type Ref } from "react";
-import type { CanvasVideoSequenceSnapshot, SequenceEditOp, SequenceSlot, SequenceVoiceClip } from "../lib/canvasVideoSequence";
+import type { CanvasVideoSequenceSnapshot, SequenceEditOp, SequenceSlot, SequenceStackInfo, SequenceVoiceClip } from "../lib/canvasVideoSequence";
 import type { Asset } from "../lib/types";
 import { sequenceMediaUrl } from "../lib/sequenceSlotMedia";
 import { SequenceClipWaveform } from "./SequenceClipWaveform";
 import { SequenceVoiceOverflow, SequenceVoiceTrack } from "./SequenceVoiceTrack";
 import { SequenceBgmControls } from "./SequenceBgmControls";
+import { SequenceStackPicker } from "./SequenceStackPicker";
 import { sequenceSlotName, type SequenceSelection } from "./SequenceInspector";
 
 const maxZoom = .4;
@@ -31,6 +32,10 @@ interface Props {
   ready: boolean;
   musicDurationMs: number | null;
   pickerOpen: boolean;
+  stackByNodeId?: ReadonlyMap<string, SequenceStackInfo>;
+  stackPickerSlotId: string | null;
+  onOpenStackPicker: (slotId: string | null) => void;
+  onReplaceSlotNode: (slotId: string, nodeId: string) => void;
   onTogglePicker: () => void;
   onClosePicker: () => void;
   onSelectSlot: (slot: SequenceSlot, offset: number) => void;
@@ -263,6 +268,8 @@ export function SequenceTimeline(props: Props) {
   const musicEnd = music && cycle > 0 ? music.loop ? duration : Math.min(duration, cycle) : 0;
   const voiceId = selection?.kind === "voice" ? selection.id : undefined;
   const zoomRange = Math.log(maxZoom / minimum);
+  const pickerSlot = sequence.slots.find(slot => slot.id === props.stackPickerSlotId && slot.slotKind === "clip");
+  const pickerStack = pickerSlot && props.stackByNodeId?.get(pickerSlot.primaryNodeId);
   return <div className="sequence-timeline">
     <div className="sequence-timeline-toolbar">
       <small>滚轮横向浏览 · Ctrl/⌘ + 滚轮锚定缩放 · 拖动旁白自动吸附</small>
@@ -317,6 +324,9 @@ export function SequenceTimeline(props: Props) {
             const width = duration * pxPerMs;
             const selected = selection?.kind === "slot" && selection.id === slot.id;
             const thumb = asset?.thumb_path ? sequenceMediaUrl(asset.thumb_path, String(asset.file_mtime ?? "")) : null;
+            const stack = slot.slotKind === "clip" ? props.stackByNodeId?.get(slot.primaryNodeId) : undefined;
+            const stackCount = stack && `${stack.currentIndex + 1}/${stack.members.length}`;
+            const pickerActive = props.stackPickerSlotId === slot.id;
             return <div key={slot.id} data-slot-id={slot.id} data-state={slot.state} data-playing={props.playingSlotId === slot.id}
               className={"sequence-dock-clip" + (selected ? " selected" : "") + (width < 44 ? " is-narrow" : "")}
               style={{ left: start * pxPerMs, width, backgroundImage: thumb ? 'url("' + thumb + '")' : undefined }}
@@ -335,7 +345,16 @@ export function SequenceTimeline(props: Props) {
               onPointerCancel={e => moveEnd(e, slot, true)}
               onLostPointerCapture={e => moveEnd(e, slot, true)}>
               <span className="sequence-clip-label">#{String(i + 1).padStart(2, "0")} · {label}</span>
-              {slot.takes.length >= 2 && <small className="sequence-takes" title={slot.takes.length + " 个版本"}>⧉{slot.takes.length}</small>}
+              {(stack || slot.takes.length >= 2) && <div className="sequence-clip-badges">
+                {slot.takes.length >= 2 && <small className="sequence-takes" title={slot.takes.length + " 个版本"}>⧉{slot.takes.length}</small>}
+                {stack && <button type="button" className="sequence-stack-badge" data-sequence-stack-trigger=""
+                  aria-label={`切换组图素材（第 ${stackCount} 项）`} aria-expanded={pickerActive} disabled={disabled}
+                  onPointerDown={e => e.stopPropagation()} onClick={e => {
+                    e.stopPropagation();
+                    props.onSelectSlot(slot, 0);
+                    props.onOpenStackPicker(pickerActive ? null : slot.id);
+                  }}>{stackCount}</button>}
+              </div>}
               {slot.clip && slot.assetId && take && <SequenceClipWaveform assetId={slot.assetId} version={take.sourceVersion}
                 inMs={live?.inMs ?? slot.clip.inMs} outMs={live?.outMs ?? slot.clip.outMs} viewport={viewport} leftPx={start * pxPerMs}/>}
               {slot.state === "ready" && slot.clip && (["in", "out"] as const).map(side => <button key={side} type="button"
@@ -391,6 +410,10 @@ export function SequenceTimeline(props: Props) {
       <SequenceVoiceOverflow clips={sequence.voiceClips ?? []} durationMs={duration} selectedId={voiceId}
         onSelect={props.onSelectVoice} onSource={props.onVoiceSource}/>
     </div>
+    {pickerSlot && pickerStack && <SequenceStackPicker key={pickerSlot.id} viewport={viewport}
+      anchorLeft={pickerSlot.startMs * pxPerMs} stack={pickerStack} slots={sequence.slots} slotId={pickerSlot.id}
+      disabled={disabled} onClose={() => props.onOpenStackPicker(null)}
+      onChoose={nodeId => props.onReplaceSlotNode(pickerSlot.id, nodeId)}/>}
     {props.pickerOpen && <SequenceBgmControls projectId={sequence.projectId} bgm={music} viewport={viewport} anchor={musicLane} disabled={disabled}
       onClose={props.onClosePicker} onPicked={id => { props.onSelectMusic(id); props.onClosePicker(); }}
       onEdit={props.onEdit} onError={props.onError}/>}

@@ -284,6 +284,10 @@ pub enum EditOp {
         target_node_id: Option<String>,
         take_id: Option<String>,
     },
+    ReplaceSlotNode {
+        slot_id: String,
+        node_id: String,
+    },
     AttachVoiceClip {
         voice_node_id: Option<String>,
         asset_id: Option<String>,
