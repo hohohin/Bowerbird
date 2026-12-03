@@ -73,6 +73,14 @@ macOS 的双架构回执单独维护。[macOS 全量发布验收](../macOS/RELEA
 
 发布模式本地候选在断网的干净 Windows 11 Sandbox 通过安装及首次启动验证。沙盒先就绪微软独立版 WebView2，Bowerbird 安装器随后自行安装 VC++ x64 14.44.35211，并成功启动加载系统运行库的桌面窗口。[验收回执](../project_logs/2026-11-30-windows-nsis-vcredist.md) · [打包说明](../Windows/README.md#构建安装包)
 
+## Windows 26.12.303 已公开发布（2026-12-03）
+
+冻结源码 `e998473d8`，标签 `v26.12.303`，SQLite 0068。批量视频可分别选择画面分析和口播转录，画面默认快速分析，并显示当前素材进度。静音音轨在计费前跳过，视频组件自检超时后自动重试。Windows FFmpeg／FFprobe 自检时每次等待上限为 60 秒，首次超时会重试一次。
+
+TypeScript、Vite 生产构建、三组桌面专项回归与安装器静态检查通过。Rust 原生累计 1736 项通过，79 项按配置忽略。即梦 CLI 用例在宿主环境未能取得独立凭据，同一测试程序在断网沙盒复测通过。另行执行的两个用例验证了真实 FFmpeg 首装，以及静音 AAC 跳过、有声 AAC 继续处理。
+
+官网和 Windows 自动更新已切换，CDN 完整回读及 Tauri 验签通过，安装包 SHA-256 为 `4501e2799f95843942b7800adcd21a71b20137e2adbfeb70fea5f8b6ee030364`。按授权跳过应用安装器 Authenticode。回滚目标为 26.12.302 的官网目录 `/opt/bowerbird/website-releases/20261203-windows-26.12.302`，隐私政策和服务条款两页按线上原文哈希验收。断网 Windows Sandbox 从 26.12.302 通过 NSIS /UPDATE 升级，26.12.303 窗口正常打开，合成 CLI 配置保留。真实账号在旧客户端点击更新仍待实机验证。回执目录 `.tmp/release-windows-26.12.303/`。[Windows 安装包](https://cdn.bowerbird.cn/windows_package/Bowerbird_26.12.303_x64-setup.exe)
+
 ## Windows 26.12.302 已公开发布（2026-12-03）
 
 冻结源码 `a0ea9a6e9`，标签 `v26.12.302`，SQLite 0068。统一视频分析入口，可选完整分析或仅转录口播；逐镜结果支持时间戳跳转、素材搜索和打标签，视频处理组件支持按需安装。Windows 使用锁定的 LGPL 共享组件包。发版前已补齐首选 CDN 路径，完整回读 81,589,449 字节，SHA-256 为 `ee25bbe9f737686b2184ff119cada3f3db3371e73d9a5839c63feaee84537d4e`。首次下载、校验、解包和 FFmpeg／FFprobe 自检均通过。
