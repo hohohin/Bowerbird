@@ -45,7 +45,14 @@ async function prepare(reason: string): Promise<boolean> {
   };
 
   try {
-    const status = await invoke<{ ready?: boolean } | null>("media_tools_status");
+    const status = await invoke<{ ready?: boolean } | null>("media_tools_status").catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : error;
+      // Older browser fixtures may reject commands they don't mock.
+      if (typeof message === "string" && /^Unexpected IPC(?::|\s)+media_tools_status\b/i.test(message)) {
+        return undefined;
+      }
+      throw error;
+    });
     if (cancelled) return false;
     // Browser fixtures that predate this IPC command leave the response undefined.
     if (!status || typeof status !== "object" || typeof status.ready !== "boolean" || status.ready) {

@@ -22,6 +22,7 @@ const fixture = `
   const progressEvent = "media-tools://progress";
   const state = window.fixture = {
     ready: false, calls: [], results: [], nextCallback: 0, progressListeners: () => listeners.size,
+    statusError: undefined,
     directEnsure: () => ensureMediaTools(),
     progress(phase, bytes, message) {
       for (const [handler, event] of listeners) {
@@ -44,7 +45,10 @@ const fixture = `
     },
     async invoke(command, args) {
       state.calls.push(command);
-      if (command === "media_tools_status") return state.ready === undefined ? undefined : { ready: state.ready };
+      if (command === "media_tools_status") {
+        if (state.statusError !== undefined) throw state.statusError;
+        return state.ready === undefined ? undefined : { ready: state.ready };
+      }
       if (command === "media_tools_ensure") return new Promise((resolve, reject) => {
         state.resolveSetup = resolve;
         state.rejectSetup = reject;
@@ -172,12 +176,23 @@ test("media component setup", async t => {
 
   await t.test("ready or legacy IPC responses bypass the dialog", async subtest => {
     const { page, dialog } = await open(subtest);
-    for (const ready of [true, undefined]) {
-      await page.evaluate(value => { window.fixture.ready = value; }, ready);
+    for (const [index, response] of ["ready", "undefined", "error", "string"].entries()) {
+      await page.evaluate(value => {
+        const fixture = window.fixture;
+        const message = "Unexpected IPC: media_tools_status";
+        fixture.ready = value === "ready" ? true : undefined;
+        if (value === "error") fixture.statusError = new Error(message);
+        if (value === "string") fixture.statusError = message;
+      }, response);
       await page.getByRole("button", { name: "视频分析" }).click();
+      await waitForResults(page, index + 1);
+      assert.equal(await dialog.count(), 0);
     }
-    await waitForResults(page, 2);
-    assert.deepEqual(await calls(page), ["media_tools_status", "video_analysis_quote", "media_tools_status", "video_analysis_quote"]);
-    assert.equal(await dialog.count(), 0);
+    assert.deepEqual(await calls(page), [
+      "media_tools_status", "video_analysis_quote",
+      "media_tools_status", "video_analysis_quote",
+      "media_tools_status", "video_analysis_quote",
+      "media_tools_status", "video_analysis_quote",
+    ]);
   });
 });
