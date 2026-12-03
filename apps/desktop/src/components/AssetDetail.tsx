@@ -1040,7 +1040,7 @@ export function AssetDetail({ onExploreSource = (url) => { void open(url); }, se
             {videoVisualQuote !== undefined && <p className="text-xs text-muted">画面分析 · <BcoinAmount amount={videoVisualQuote}/></p>}
             <div className="flex flex-wrap gap-2">
               <button type="button" className="app-button-primary" onClick={() => onOpenVideoAnalysis("analysis")}>分析</button>
-              <button type="button" className="app-button-secondary" onClick={() => onOpenVideoAnalysis("transcript")}>转录文稿</button>
+              {audioAsset && <button type="button" className="app-button-secondary" onClick={() => onOpenVideoAnalysis("transcript")}>转录文稿</button>}
             </div>
           </section>}
           {/* 反推：点击后选引擎（Bowerbird Cloud / 本机 codex）；全部引擎不可用时置灰。 */}

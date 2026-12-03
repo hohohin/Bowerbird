@@ -35,7 +35,7 @@ import { ThumbnailSizeSlider } from "./ThumbnailSizeSlider";
 import { ContextMenu } from "./ContextMenu";
 import { ModalShell } from "./ModalShell";
 import { LibraryVideoPreview } from "./LibraryVideoPreview";
-import { VideoBatchButtons, useVideoBatchDialogs } from "./VideoAnalysisBatch";
+import { VideoAnalysisBatchButton, useVideoBatchDialogs } from "./VideoAnalysisBatch";
 import { videoSourceKey } from "../lib/videoSourceKey";
 import { isVideoAsset } from "../lib/videoGeneration";
 import { isAudioAsset } from "../lib/audioMedia";
@@ -477,11 +477,11 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
           const entries = await resolve([...selected]);
           if (canShowOverlay() && filterRef.current === key) setTagSelection({ ids: assetsOf(entries).map(asset => asset.id), trigger });
         })}
-        onVideoBatch={showVideoBatch ? kind => void run(async () => {
+        onVideoBatch={showVideoBatch ? () => void run(async () => {
           const version = selectionVersion.current;
           const isCurrent = () => canShowOverlay() && filterRef.current === filterKey && selectionVersion.current === version;
           const entries = await folderConnections.resolveIndexed([...selected], isCurrent);
-          if (isCurrent()) openSelectedVideoBatch(kind, assetsOf(entries), projectId);
+          if (isCurrent()) openSelectedVideoBatch(assetsOf(entries), projectId);
         }) : undefined}
         onAdd={media !== "audios" ? () => void run(async () => { const key = filterRef.current; const entries = await resolve([...selected]); if (!canShowOverlay() || filterRef.current !== key) return; await addMaterialAssets(assetsOf(entries), projectId, onNavigate ?? onClose, onCreateProject); finishSelection(); notifySuccess(projectId ? "已添加到画板" : "已添加到新项目素材库"); }) : undefined}/>
       : catalogPreview ? catalogPreview.heading(selectedFolder?.name ?? "全部文件夹素材", sections.reduce((count, section) => count + section.count, 0))
@@ -489,7 +489,7 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
       if (galleryReady) searchReturn.current = scroll.current?.scrollTop;
     }} onStartSelection={() => { setMultiple(true); requestAnimationFrame(() => root.current?.querySelector<HTMLButtonElement>(".catalog-selection button")?.focus()); }}>
       <button className="library-filter-trigger" aria-label="刷新文件夹" title="刷新同步" onClick={refresh}><RefreshCw size={14} className={folders.some(folder => folder.scanning) ? "connected-refreshing" : undefined}/></button>{toolbarActions}
-      {showVideoBatch && batchFolder && <VideoBatchButtons onSelect={kind => openVideoBatch(kind, {
+      {showVideoBatch && batchFolder && <VideoAnalysisBatchButton onClick={() => openVideoBatch({
         projectId: scope, folderId: batchFolder.id, label: `文件夹内视频 · ${batchFolder.name}`,
       })}/>}
     </LibraryCatalogControls></div>}</div>

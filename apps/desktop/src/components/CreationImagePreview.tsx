@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { ArrowLeft, ChevronLeft, ChevronRight, FileText, Focus, PanelLeft, PanelLeftClose, PanelRight, PanelRightClose, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, FileText, Focus, PanelLeft, PanelLeftClose, PanelRight, PanelRightClose, ScanLine, X, ZoomIn, ZoomOut } from "lucide-react";
 import { api } from "../lib/api";
 import type { Asset, GenJob } from "../lib/types";
 import { useCompatibleImagePath } from "../lib/useCompatibleImagePath";
@@ -80,6 +80,8 @@ export function CreationImagePreview({ asset: originalAsset, projectId, job: pro
   const layoutRef = useRef<HTMLDivElement>(null);
   const hudRef = useRef<HTMLDivElement>(null);
   const analysisHeading = useRef<HTMLHeadingElement>(null);
+  const transcriptHeading = useRef<HTMLHeadingElement>(null);
+  const focusTranscript = useRef(false);
   const analysisOpener = useRef<HTMLElement | null>(null);
   const pressedPanelRef = useRef<HTMLElement | null>(null);
   const blankPress = useRef<{ x: number; y: number; moved: boolean } | null>(null);
@@ -239,7 +241,8 @@ export function CreationImagePreview({ asset: originalAsset, projectId, job: pro
   const videoKey = `${requestKey}:${media?.path}:${media?.sourceKey ?? ""}`;
   const replacement = mediaReplacement?.key === videoKey ? mediaReplacement : undefined;
   const transcriptKey = `${videoKey}:${replacement?.revision ?? 0}`;
-  const selectedVideoView = videoAnalysis?.key === videoKey ? videoAnalysis.view : openReplication && video ? "replication" : openTranscript ? "transcript" : null;
+  const initialVideoView = openReplication && video ? "replication" : openTranscript ? audio ? "transcript" : "analysis" : null;
+  const selectedVideoView = videoAnalysis?.key === videoKey ? videoAnalysis.view : initialVideoView;
   const workspaceView = media ? selectedVideoView : null;
   const workspaceOpen = !!workspaceView;
   const cloudAuth = useStore(state => state.cloudAuth);
@@ -263,6 +266,13 @@ export function CreationImagePreview({ asset: originalAsset, projectId, job: pro
     }
   }, [workspaceOpen, videoKey]);
 
+  useLayoutEffect(() => {
+    if (workspaceView !== "analysis" || !focusTranscript.current || !transcriptHeading.current) return;
+    focusTranscript.current = false;
+    transcriptHeading.current.scrollIntoView({ block: "start" });
+    transcriptHeading.current.focus({ preventScroll: true });
+  }, [workspaceView, contentMounted]);
+
   const audioPlayerMounted = !!audio && contentMounted;
   useLayoutEffect(() => {
     if (!audioPlayerMounted || workspaceOpen || closing) return;
@@ -278,7 +288,16 @@ export function CreationImagePreview({ asset: originalAsset, projectId, job: pro
       analysisOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       if (!openTranscript && transcriptPrice.unavailable) transcriptPrice.refresh();
     }
-    setVideoAnalysis({ key: videoKey, view });
+    setVideoAnalysis({ key: videoKey, view: !audio && view === "transcript" ? "analysis" : view });
+  }
+
+  function returnToVideoAnalysis() {
+    focusTranscript.current = true;
+    selectAnalysisView("analysis");
+  }
+
+  function seekFromAnalysis(time: number) {
+    setVideoSeek(previous => ({ key: transcriptKey, time, revision: (previous?.revision ?? 0) + 1 }));
   }
 
   function dismiss() {
@@ -420,10 +439,10 @@ export function CreationImagePreview({ asset: originalAsset, projectId, job: pro
           <h2 ref={analysisHeading} tabIndex={-1}>{mediaLabel}分析</h2>
           <p title={asset.name}>{asset.name}</p>
         </div>
-        <div className="video-analysis-tabs" role="group" aria-label={`${mediaLabel}分析视图`}>
+        {audio && <div className="video-analysis-tabs" role="group" aria-label="音频分析视图">
           <button type="button" aria-pressed={workspaceView === "analysis" || workspaceView === "replication"} onClick={() => selectAnalysisView("analysis")}>分析</button>
           <button type="button" aria-pressed={workspaceView === "transcript"} onClick={() => selectAnalysisView("transcript")}>转录文稿</button>
-        </div>
+        </div>}
         <button type="button" className="video-analysis-icon-button" onClick={close}
           aria-label={`关闭${mediaLabel}分析`} title={`关闭${mediaLabel}分析`}><X size={19} aria-hidden="true"/></button>
       </header>}
@@ -500,24 +519,31 @@ export function CreationImagePreview({ asset: originalAsset, projectId, job: pro
         </figure>
       </section>
       {workspaceView && <section className="video-analysis-content" aria-label={workspaceView === "transcript" ? "转录文稿" : audio ? "转录操作" : "分析操作"}>
-        {contentMounted && (audio || workspaceView === "transcript" ? <VideoTranscriptPanel key={transcriptKey} assetId={asset.id} sourceKey={transcriptKey}
-          active={!closing} price={transcriptPrice} durationSeconds={duration} mediaKind={audio ? "audio" : "video"}
-          onRead={audio && workspaceView === "analysis" ? () => {
+        {contentMounted && (audio ? <VideoTranscriptPanel key={transcriptKey} assetId={asset.id} sourceKey={transcriptKey}
+          active={!closing} price={transcriptPrice} durationSeconds={duration} mediaKind="audio"
+          onRead={workspaceView === "analysis" ? () => {
             analysisHeading.current?.focus({ preventScroll: true });
             selectAnalysisView("transcript");
           } : undefined}
-          onSeek={time => setVideoSeek(previous => ({ key: transcriptKey, time, revision: (previous?.revision ?? 0) + 1 }))}/>
-          : <div className={workspaceView === "replication" ? "video-transcript-panel is-shot-workspace" : "video-transcript-panel video-analysis-panel"} key={`${transcriptKey}:${workspaceView}`}>
-            {workspaceView === "replication" ? <LibraryVideoReplication key={transcriptKey} assetId={asset.id} currentProjectId={projectId} video={videoElement}
-              onBack={() => selectAnalysisView("analysis")} onTranscript={() => selectAnalysisView("transcript")} onOpenBoard={close}
-              onSeek={time => setVideoSeek(previous => ({ key: transcriptKey, time, revision: (previous?.revision ?? 0) + 1 }))}/> : <>
-              <section className="video-analysis-replication" aria-labelledby="video-analysis-replication-title">
-                <h3 id="video-analysis-replication-title">逐镜复刻</h3>
+          onSeek={seekFromAnalysis}/>
+          : workspaceView === "replication" ? <div className="video-transcript-panel is-shot-workspace">
+            <LibraryVideoReplication key={transcriptKey} assetId={asset.id} currentProjectId={projectId} video={videoElement}
+              onBack={returnToVideoAnalysis} onTranscript={returnToVideoAnalysis} onOpenBoard={close} onSeek={seekFromAnalysis}/>
+          </div> : <div className="video-analysis-panel" key={transcriptKey}>
+            <section className="video-analysis-section" aria-label="转录区">
+              <h3 ref={transcriptHeading} tabIndex={-1}>口播转录</h3>
+              <VideoTranscriptPanel assetId={asset.id} sourceKey={transcriptKey} active={!closing}
+                price={transcriptPrice} durationSeconds={duration} onSeek={seekFromAnalysis}/>
+            </section>
+            <section className="video-analysis-section" aria-label="分析区">
+              <h3>画面分析</h3>
+              <VideoVisualAnalysis key={visualAnalysis.owner} assetId={asset.id} state={visualAnalysis}/>
+              <section className="video-analysis-replication" aria-label="逐镜复刻">
+                <h4>逐镜复刻</h4>
                 <p>调整切点，按镜头分析画面和运镜，生成可编辑的画板分镜。</p>
                 <button type="button" className="app-button-primary" onClick={() => selectAnalysisView("replication")}>打开逐镜复刻</button>
               </section>
-              <VideoVisualAnalysis key={visualAnalysis.owner} assetId={asset.id} state={visualAnalysis}/>
-            </>}
+            </section>
           </div>)}
       </section>}
       {!openTranscript && <section className={`creation-image-preview-conversation creation-image-preview-inspector ${!inspectorOpen ? "is-collapsed" : inspectorVisible ? "is-ready" : "is-loading"}${inspectorClosing ? " is-leaving" : ""}`}
@@ -561,7 +587,10 @@ export function CreationImagePreview({ asset: originalAsset, projectId, job: pro
           <button type="button" onClick={() => zoom.zoomBy(1.25)} disabled={zoom.scale >= 16} title="放大" aria-label="放大图片"><ZoomIn size={16}/></button>
           <button type="button" onClick={zoom.reset} title="适应画面" aria-label="适应画面"><Focus size={16}/></button>
           </>}
-          {media && <button type="button" aria-label="打开转录文稿" title="转录文稿" onClick={() => selectAnalysisView("transcript")}><FileText size={16}/></button>}
+          {media && <button type="button" aria-label={audio ? "打开转录文稿" : "打开视频分析"} title={audio ? "转录文稿" : "视频分析"}
+            onClick={() => selectAnalysisView(audio ? "transcript" : "analysis")}>
+            {audio ? <FileText size={16} aria-hidden="true"/> : <ScanLine size={16} aria-hidden="true"/>}
+          </button>}
           {hasConversation && conversationVisible && <button ref={detailsToggleRef} type="button" onClick={toggleDetails} aria-pressed={detailsOpen && !detailsClosing}
             title={detailsOpen && !detailsClosing ? "收起生成记录" : "显示生成记录"} aria-label={detailsOpen && !detailsClosing ? "收起生成记录" : "显示生成记录"}>
             <PanelLeft size={16}/>

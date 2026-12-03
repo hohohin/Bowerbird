@@ -99,7 +99,7 @@ try {
   await bell.click();
   await history.getByRole('button', { name: `反推 · ${videoAsset.name} · 失败，查看素材` }).click();
   const videoPreview = page.getByRole('dialog', { name: '视频与生成记录预览', exact: true });
-  await videoPreview.getByRole('button', { name: '打开转录文稿', exact: true }).waitFor();
+  await videoPreview.getByRole('button', { name: '打开视频分析', exact: true }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.videoNotificationLookup), [videoAsset.id]);
   assert.equal(await page.evaluate(() => window.videoNotificationPath), videoAsset.store_path);
   assert.equal(await page.evaluate(() => window.store.getState().detailAssetId), null);

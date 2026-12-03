@@ -52,7 +52,8 @@ test("single media matrix keeps labels and capabilities for every host", () => {
       const context = `${source}/${ext}`;
       assert.deepEqual(result.columns.map(col => col[0].heading), ["常用", "文件"], context);
       assert.equal(find(result, "open-detail")?.label, detail, context);
-      assert.equal(find(result, "open-transcript")?.label, ["mp4", "mp3"].includes(ext) ? "转录文稿" : undefined, context);
+      assert.equal(find(result, "open-analysis")?.label, ext === "mp4" ? "视频分析" : undefined, context);
+      assert.equal(find(result, "open-transcript")?.label, ext === "mp3" ? "转录文稿" : undefined, context);
       for (const id of ["edit", "edit-draft", "copy-image", "layers"]) assert.equal(!!find(result, id), editable, `${context} ${id}`);
       assert.equal(!!find(result, "describe"), describable, context);
       assert.equal(!!find(result, "dimensions"), describable, context);
@@ -62,10 +63,13 @@ test("single media matrix keeps labels and capabilities for every host", () => {
   }
 });
 
-test("transcript menu respects a disconnected video entry", () => {
+test("video analysis menu respects a disconnected video entry and offers one batch action for multiple videos", () => {
   const video = asset("mp4");
-  assert.equal(find(model({ asset: video, file: { local: false, entries: { available: false } } }), "open-transcript")?.disabled, true);
-  assert.equal(find(model({ mode: "multi", selectedCount: 2, asset: video, targets: [video, asset("mov")] }), "open-transcript"), undefined);
+  assert.equal(find(model({ asset: video, file: { local: false, entries: { available: false } } }), "open-analysis")?.disabled, true);
+  const multi = model({ mode: "multi", selectedCount: 2, asset: video, targets: [video, asset("mov")] });
+  assert.equal(find(multi, "open-analysis"), undefined);
+  assert.deepEqual(multi.columns.flat(2).flatMap(section => section.items)
+    .filter(item => item.id.startsWith("batch-video-")).map(item => item.label), ["批量分析"]);
 });
 
 test("library browsing, managing and embedded detail have distinct selection actions", () => {

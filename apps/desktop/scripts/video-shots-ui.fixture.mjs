@@ -170,11 +170,19 @@ export async function verifyShotPanel(page, workspace) {
   await page.evaluate(t=>{if(t)document.documentElement.dataset.theme=t;else delete document.documentElement.dataset.theme;},theme);
   await page.setViewportSize({width:1400,height:900});
   await textbox.fill("退出时保存");
-  await button(workspace,"分析").click();
+  await button(region,"返回分析").click();
   await page.waitForFunction(() => window.calls.some(c => c.command === "video_shots_update" && c.args.change.texts?.[1] === "退出时保存"));
   await button(workspace,"打开逐镜复刻").click();
   await page.waitForFunction(() => document.querySelector("#video-shot-1")?.value === "退出时保存");
   await button(region,"返回分析").click();
+  const transcript = workspace.getByRole("region",{name:"转录区",exact:true});
+  const heading = transcript.getByRole("heading");
+  await heading.waitFor();
+  assert.equal(await heading.evaluate(element => element === document.activeElement),true);
+  await button(workspace,"打开逐镜复刻").click();
+  await button(region,"转录文稿").click();
+  await heading.waitFor();
+  assert.equal(await heading.evaluate(element => element === document.activeElement),true);
 }
 
 export async function verifyShotBoardDelivery(page, url) {

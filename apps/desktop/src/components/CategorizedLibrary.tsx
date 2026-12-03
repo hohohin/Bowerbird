@@ -33,7 +33,7 @@ import { LibraryTacticalBackdrop } from "./LibraryTacticalBackdrop";
 import { OverlayScrollArea } from "./CollectionScrollArea";
 import { ThumbnailSizeSlider } from "./ThumbnailSizeSlider";
 import { LibraryVideoPreview } from "./LibraryVideoPreview";
-import { VideoBatchButtons, useVideoBatchDialogs } from "./VideoAnalysisBatch";
+import { VideoAnalysisBatchButton, useVideoBatchDialogs } from "./VideoAnalysisBatch";
 import { videoSourceKey } from "../lib/videoSourceKey";
 import { isVideoAsset } from "../lib/videoGeneration";
 import { isAudioAsset } from "../lib/audioMedia";
@@ -452,11 +452,11 @@ export function CategorizedLibrary({ kind, media = "images", projectId = null, b
       }))} count={selected.size} busy={working} projectId={projectId} onFinish={finishSelection}
         onSelectAll={() => void selectAll()} onAssign={() => setAssign([...selected])} onMove={() => setMoveIds([...selected])}
         onTags={() => setTagSelection([...selected])}
-        onVideoBatch={showVideoBatch ? kind => void run(async () => {
+        onVideoBatch={showVideoBatch ? () => void run(async () => {
           const version = selectionVersion.current;
           const isCurrent = () => canShowOverlay() && galleryKeyRef.current === galleryKey && selectionVersion.current === version;
           const assets = await resolveSelection([...selected], true, isCurrent);
-          if (isCurrent()) openSelectedVideoBatch(kind, assets, batchProjectId);
+          if (isCurrent()) openSelectedVideoBatch(assets, batchProjectId);
         }) : undefined}
         onAdd={media !== "audios" ? () => void run(async () => { const key = galleryKey; const assets = await resolveSelection(); if (!alive.current || galleryKeyRef.current !== key) return; await addMaterialAssets(assets, projectId, onNavigate ?? onClose, onCreateProject); finishSelection(); notifySuccess(projectId ? "已添加到画板" : "已添加到新项目素材库"); }) : undefined}/>
       : catalogPreview ? catalogPreview.heading(previewName, galleryTotal, catalogProjectId ?? undefined) :
@@ -464,7 +464,7 @@ export function CategorizedLibrary({ kind, media = "images", projectId = null, b
       <LibraryCatalogControls fixedMedia={!!onPickImages} filter={filter} onColorChange={setColor} onColorsPrepared={colorsPrepared} onSearchStart={() => {
         if (galleryReady) searchReturn.current = { ...position.current, top: scroll.current?.scrollTop ?? 0 };
       }} onStartSelection={() => { setMultiple(true); requestAnimationFrame(() => root.current?.querySelector<HTMLButtonElement>(".catalog-selection button")?.focus()); }}>{toolbarActions}
-        {flow && showVideoBatch && (!projectScope || browseProjectId) && <VideoBatchButtons onSelect={kind => openVideoBatch(kind, {
+        {flow && showVideoBatch && (!projectScope || browseProjectId) && <VideoAnalysisBatchButton onClick={() => openVideoBatch({
           projectId: batchProjectId, label: projectScope ? `项目内视频${scopedProjectName ? ` · ${scopedProjectName}` : ""}` : "全部视频",
         })}/>}
         {semantic.scope && <LibrarySemanticSearch key={semantic.scope} owner={root} search={semantic}

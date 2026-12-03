@@ -10,8 +10,8 @@ const CANVAS_IMAGE_EXTS = [...ANNOTATABLE_EXTS, "avif", "svg", "ico", "tif", "ti
 
 export type AssetDescribeEngine = "bowerbird-cloud" | "codex";
 export type AssetMenuAction =
-  | "move-incomplete" | "add-to-chat" | "open-detail" | "open-transcript" | "edit" | "pinterest" | "select" | "rename"
-  | "batch-video-transcript" | "batch-video-analysis"
+  | "move-incomplete" | "add-to-chat" | "open-detail" | "open-analysis" | "open-transcript" | "edit" | "pinterest" | "select" | "rename"
+  | "batch-video-analysis"
   | "describe-cloud" | "describe-codex" | "dimensions" | "artboard" | "reuse" | "edit-draft" | "layers" | "history"
   | "assign" | "edit-tags" | "project-picker" | "reveal" | "open-system" | "copy-image" | "copy-path" | "references"
   | "show-in-library" | "hide-in-library" | "remove-references" | "remove-from-canvas" | "ungroup"
@@ -153,10 +153,7 @@ export function buildAssetContextMenu(s: AssetMenuSnapshot): {
     if ((allImages || s.canvasImagesPending) && s.targets.length > 1) items.push({ kind: "slot", id: "merge-generation-group" });
     if (s.canSearchPinterest) items.push(pinterest);
     if (s.targets.length) items.push(editTags, assign);
-    if (s.targets.some(isVideoAsset)) items.push(
-      action("batch-video-transcript", "批量转录视频", { icon: "file-text" }),
-      action("batch-video-analysis", "批量画面分析", { icon: "scan" }),
-    );
+    if (s.targets.some(isVideoAsset)) items.push(action("batch-video-analysis", "批量分析", { icon: "scan" }));
     if (!file?.local) items.push(transfers);
     if (!s.hasProject && s.canAddToProject) items.push(action("project-picker", "加入项目", { icon: "folder-tree" }));
     if (allImages || s.canvasImagesPending) items.push({ kind: "divider", id: "describe-divider" }, describeMenu);
@@ -172,7 +169,8 @@ export function buildAssetContextMenu(s: AssetMenuSnapshot): {
   if (s.hasGenerationGroup) common.push({ kind: "slot", id: "generation-group" });
   if (!canvas && !audio && !text && !s.manage && s.hasDetail) common.push(action("add-to-chat", "添加到对话框"));
   const unavailable = busy || !storePath || file?.entries?.available === false;
-  if (video || audio) common.push(action("open-transcript", "转录文稿", { icon: "file-text", disabled: unavailable }));
+  if (video) common.push(action("open-analysis", "视频分析", { icon: "scan", disabled: unavailable }));
+  if (audio) common.push(action("open-transcript", "转录文稿", { icon: "file-text", disabled: unavailable }));
   if (asset && !video) common.push(action("open-detail", text ? "打开文本编辑器" : audio ? "打开音频详情" : "打开图片详情",
     audio ? { disabled: unavailable } : undefined));
   if (annotatable) common.push(action("edit", "编辑", { icon: "edit" }));

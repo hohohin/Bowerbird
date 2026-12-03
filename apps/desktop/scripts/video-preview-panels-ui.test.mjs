@@ -176,12 +176,16 @@ try {
     await assertSingleDetailCards(`${assetId} after tag refresh`);
   };
   const history = modal.getByRole('region', { name: '生成记录', exact: true });
-  const transcript = workspace.getByRole('region', { name: '转录文稿', exact: true });
+  const transcript = workspace.getByRole('region', { name: '转录区', exact: true });
+  const analysis = workspace.getByRole('region', { name: '分析区', exact: true });
   const player = modal.getByRole('region', { name: '视频播放器' });
   const media = modal.getByRole('region', { name: '播放视频', exact: true });
-  const enterTranscript = async () => {
-    await modal.getByRole('button', { name: '打开转录文稿', exact: true }).click();
+  const enterAnalysis = async () => {
+    await modal.locator('.creation-image-preview-hud').getByRole('button', { name: '打开视频分析', exact: true }).click();
     await workspace.waitFor();
+    await transcript.getByRole('heading', { name: '口播转录', exact: true }).waitFor();
+    await analysis.getByRole('heading', { name: '画面分析', exact: true }).waitFor();
+    assert.equal(await workspace.getByRole('group', { name: '视频分析视图', exact: true }).count(), 0);
   };
   const capabilityCount = () => page.evaluate(() => window.calls.filter(call => call.command === 'video_transcript_capabilities').length);
   const open = async (id, enter = true) => {
@@ -190,7 +194,7 @@ try {
     await detail.waitFor();
     assert.equal(await detail.locator('video').count(), 0);
     assert.equal(await player.count(), 1);
-    if (enter) await enterTranscript();
+    if (enter) await enterAnalysis();
   };
   const close = async () => {
     if (await workspace.isVisible()) {
@@ -255,13 +259,11 @@ try {
     && call.args.videoFrame?.sourcePath.endsWith('/plain.mp4')));
   await page.waitForFunction(() => !document.fullscreenElement && !document.querySelector('.video-export-popup'));
   await detail.getByRole('region', { name: '视频分析', exact: true }).getByRole('button', { name: '分析', exact: true }).click();
-  assert.equal(await workspace.getByRole('button', { name: /转录 ·/ }).count(), 0);
+  await transcript.getByRole('button', { name: '转录 · 7 Bcoin', exact: true }).waitFor();
   await verifyShotPanel(page,workspace);
-  const visualDescription = workspace.getByRole('region', { name: '画面描述', exact: true });
+  const visualDescription = analysis.getByRole('region', { name: '画面描述', exact: true });
   await visualDescription.getByText('窗边近景，暖色光线。', { exact: true }).waitFor();
   assert.ok(await page.evaluate(() => window.calls.some(call => call.command === 'video_analysis_get' && call.args.assetId === 'plain')));
-  await workspace.getByRole('button', { name: '转录文稿', exact: true }).click();
-  await visualDescription.waitFor({ state: 'hidden' });
   const quote = transcript.getByRole('button', { name: '转录 · 7 Bcoin', exact: true });
   await quote.waitFor();
   assert.equal(await transcript.getByText('发送至 Bowerbird Cloud', { exact: false }).count(), 0);
@@ -323,7 +325,6 @@ try {
   await confirmVisual.getByRole('button', { name: '确认', exact: true }).click();
   assert.deepEqual(await page.evaluate(() => window.calls.find(call => call.command === 'video_analysis_start')?.args),
     { assetId: 'repeat', expectedUserId: 'test-owner', expectedCredits: 5, expectedSourceHash: 'version-repeat', expectedPricingVersion: 4 });
-  await workspace.getByRole('button', { name: '转录文稿', exact: true }).click();
   const repeatQuote = transcript.getByRole('button', { name: '转录 · 7 Bcoin', exact: true });
   await repeatQuote.waitFor();
   assert.equal(await page.evaluate(start => window.calls.slice(start).some(call =>
@@ -378,7 +379,6 @@ try {
   await confirmVisual.getByText('按实际 Token 消耗结算 · 1 Bcoin').waitFor();
   await confirmVisual.getByRole('button', { name: '确认', exact: true }).click();
   await workspace.getByText('实际扣除 0.037 Bcoin', { exact: true }).waitFor();
-  await workspace.getByRole('button', { name: '转录文稿', exact: true }).click();
   await transcript.getByText('按实际音轨时长结算 · 预计 0.015 Bcoin').waitFor();
   await transcript.getByRole('button', { name: '转录 · 1 Bcoin' }).click();
   await transcript.getByText('实际扣除 0.014 Bcoin', { exact: true }).waitFor();
@@ -409,15 +409,14 @@ try {
     await page.screenshot({ path: `${directory}/preview-${theme}.png` });
   }
   await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
-  await enterTranscript();
+  await enterAnalysis();
   await transcript.getByText('此视频没有音轨。', { exact: true }).waitFor();
   await history.waitFor({ state: 'hidden' });
-  await workspace.getByRole('button', { name: '分析', exact: true }).click();
   const replicationEntry = workspace.getByRole('region', { name: '逐镜复刻', exact: true });
   await replicationEntry.getByRole('button', { name: '打开逐镜复刻' }).waitFor();
   const unavailableDescription = workspace.locator('.video-description-status');
   await unavailableDescription.getByText('服务暂未开放', { exact: true }).waitFor();
-  assert.ok((await unavailableDescription.boundingBox()).y > (await replicationEntry.boundingBox()).y);
+  assert.ok((await unavailableDescription.boundingBox()).y < (await replicationEntry.boundingBox()).y);
   assert.equal(await workspace.getByRole('region', { name: '画面描述操作' }).count(), 0);
   assert.equal(await page.evaluate(() => window.calls.some(call =>
     ['video_analysis_quote', 'video_analysis_start'].includes(call.command) && call.args.assetId === 'generated')), false);
@@ -435,7 +434,7 @@ try {
   await history.getByText('本地 H3 原提交提示词').waitFor();
   assert.equal(await page.evaluate(() => window.calls.some(call => call.command === 'generation_history'
     && call.args.assetId === 'h3' && call.args.includeLocalVideo === true)), true);
-  await enterTranscript();
+  await enterAnalysis();
   await transcript.getByRole('button', { name: '恢复原任务', exact: true }).click();
   await transcript.getByText('未识别到语音。', { exact: true }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.calls.find(call => call.command === 'video_transcript_start'
@@ -451,7 +450,7 @@ try {
   const availablePrice = '转录 · 1 Bcoin';
   await workspace.getByRole('button', { name: '返回视频预览', exact: true }).click();
   await previewAnalysis.getByText(availablePrice, { exact: true }).waitFor();
-  await enterTranscript();
+  await enterAnalysis();
   await transcript.getByRole('button', { name: availablePrice, exact: true }).waitFor();
   assert.equal(await capabilityCount(), unavailableCount + 1);
   assert.equal(await page.evaluate(() => window.calls.some(call => ['video_transcript_quote', 'video_transcript_start'].includes(call.command)
@@ -576,15 +575,14 @@ try {
   });
   await open('plain', false);
   const analysisEntry = detail.getByRole('region', { name: '视频分析', exact: true });
-  await analysisEntry.getByRole('button', { name: '转录文稿', exact: true }).waitFor();
+  assert.equal(await analysisEntry.getByRole('button').count(), 1);
   await analysisEntry.getByText('试转录名额已使用', { exact: true }).waitFor();
   assert.equal(await detail.getByText('反推', { exact: true }).count(), 0);
   assert.equal(await detail.getByRole('searchbox', { name: '搜索文稿', exact: true }).count(), 0);
   assert.deepEqual(await page.evaluate(() => window.timingCalls.map(call => call.command)), ['video_transcript_capabilities']);
   await analysisEntry.getByRole('button', { name: '分析', exact: true }).click();
   await workspace.getByRole('button', { name: '打开逐镜复刻', exact: true }).waitFor();
-  assert.equal(await workspace.getByRole('searchbox', { name: '搜索文稿', exact: true }).count(), 0);
-  await workspace.getByRole('button', { name: '转录文稿', exact: true }).click();
+  await transcript.getByRole('searchbox', { name: '搜索文稿', exact: true }).waitFor();
   await transcript.getByText('这份文稿只有句级时间，点击句首时间跳转。', { exact: true }).waitFor();
   await transcript.getByText('刚刚。', { exact: true }).waitFor();
   const box = await transcript.boundingBox();
@@ -655,7 +653,7 @@ try {
   console.log('PASS: quote errors, account-scoped background transcription, live progress on reopen and video billing copy');
   await verifyShotBoardDelivery(page,server.resolvedUrls.local[0] + entry + '?source-library');
   assert.deepEqual(errors, []);
-  console.log('PASS: distinct workspace entry modes, two videos at the same account quote, account guards, repair, exact seek and responsive layout');
+  console.log('PASS: unified analysis workspace, two videos at the same account quote, account guards, repair, exact seek and responsive layout');
 } catch (error) {
   if (errors.length) console.error('Browser errors:', errors);
   throw error;

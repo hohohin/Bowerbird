@@ -123,7 +123,7 @@ try {
   const recordedVideo = history().getByRole('listitem').filter({ hasText: '海边短片.mp4' });
   await recordedVideo.getByRole('button', { name: '查看素材', exact: true }).click();
   const videoPreview = page.getByRole('dialog', { name: '视频与生成记录预览', exact: true });
-  await videoPreview.getByRole('button', { name: '打开转录文稿', exact: true }).waitFor();
+  await videoPreview.getByRole('button', { name: '打开视频分析', exact: true }).waitFor();
   assert.equal(await history().count(), 0);
   assert.equal(await page.evaluate(() => window.store.getState().detailAssetId), null);
   assert.deepEqual((await calls('get_assets_by_ids')).at(-1).args.assetIds, [`asset-${first}`]);

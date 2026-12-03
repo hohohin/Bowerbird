@@ -113,10 +113,7 @@ export function VideoTextTags({ assetId, placement = "detail", onTagsChanged, on
     {status && (sources.length === 0
       ? <>
         <p className="text-xs text-muted">先转录文稿或生成画面描述。</p>
-        {onOpenAnalysis && <div className="flex flex-wrap gap-2">
-          <button type="button" className="app-button-secondary" onClick={() => onOpenAnalysis("transcript")}>转录文稿</button>
-          <button type="button" className="app-button-secondary" onClick={() => onOpenAnalysis("analysis")}>画面分析</button>
-        </div>}
+        {onOpenAnalysis && <button type="button" className="app-button-secondary" onClick={() => onOpenAnalysis("analysis")}>前往视频分析</button>}
       </>
       : price !== null
         ? <button type="button" className="app-button-primary" disabled={busy} onClick={() => setConfirmation(price)}>

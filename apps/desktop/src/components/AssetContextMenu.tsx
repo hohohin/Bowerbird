@@ -239,11 +239,11 @@ export function AssetContextMenu({ selection }: { selection?: AssetMenuHostSelec
         case "move-incomplete": menu.moveIncompleteSelection?.(); close(); break;
         case "add-to-chat": host.navigate(); store.addAssetToBoardFromDetail(assetId); close(); break;
         case "open-detail": if (asset && isAudioAsset(asset)) void openMedia(false); else host.openDetail(menu); break;
+        case "open-analysis":
         case "open-transcript": void openMedia(true); break;
-        case "batch-video-transcript":
         case "batch-video-analysis":
           close();
-          openSelectedVideoBatch(action === "batch-video-transcript" ? "transcript" : "analysis", targets, membershipProjectId);
+          openSelectedVideoBatch(targets, membershipProjectId);
           break;
         case "edit": host.navigate(); store.openAnnotator(assetId); close(); break;
         case "pinterest": host.searchPinterest(assetId); break;

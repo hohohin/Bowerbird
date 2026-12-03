@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ScanLine } from "lucide-react";
 import { create } from "zustand";
 import { selectedVideoBatchScope, videoBatchScopeIds, type VideoBatchScope } from "../lib/videoBatchScope";
@@ -7,6 +7,7 @@ import {
   startVideoShots, updateVideoShots, type ShotBatchQuote,
 } from "../lib/videoShotBatch";
 import { segments } from "../lib/videoShots";
+import { useVideoTranscriptPrice } from "../lib/videoTranscript";
 import { isPendingOriginal } from "../lib/pendingOriginalDeletion";
 import { notify, notifySuccess } from "../lib/notify";
 import type { Asset } from "../lib/types";
@@ -14,122 +15,148 @@ import { userErrorMessage } from "../lib/userError";
 import { useStore } from "../store";
 import { BcoinAmount } from "./BcoinAmount";
 import { ModalShell } from "./ModalShell";
-import { VideoTranscriptBatchButton, VideoTranscriptBatchDialog } from "./VideoTranscriptBatch";
+import { prepareBatchTranscript, runBatchTranscript, type BatchTranscriptQuote } from "./VideoTranscriptBatch";
 import "./LibrarySidebar.css";
+import "./VideoAnalysisBatch.css";
 
+type Mode = "full" | "transcript";
+const modes = [
+  {
+    id: "full", title: "完整分析", label: "画面 + 口播转录",
+    description: "识别每个镜头的画面内容与结构化要素，并同步提取带时间轴的口播文稿；已有结果或无音轨项会自动跳过。",
+  },
+  {
+    id: "transcript", title: "仅转录口播", label: "仅音频轨",
+    description: "仅提取音轨生成带时间轴的口播文稿，费用更低、耗时更短。",
+  },
+] as const;
+
+type VisualQuote = { allShotIds: string[]; quote: ShotBatchQuote };
+type VideoQuote = { assetId: string; visual?: VisualQuote; transcript?: BatchTranscriptQuote };
 type Plan = {
-  owner: string;
-  videos: { assetId: string; allShotIds: string[]; quote: ShotBatchQuote }[];
-  exclusions: Map<string, number>;
-};
-type Task = {
-  owner: string; label: string; total: number; done: number;
-  stopping: boolean; running: boolean; message?: string;
-  currentShots?: { completed: number; total: number };
+  videos: VideoQuote[];
+  visualExclusions: Map<string, number>;
+  transcriptExclusions: Map<string, number>;
 };
 type Preparation = {
-  token: number; owner: string; scopeKey: string; label: string; descendants: boolean;
+  owner: string; scopeKey: string; label: string; mode: Mode; descendants: boolean;
   total: number; checked: number; running: boolean; plan?: Plan; error?: string;
 };
+type Task = {
+  owner: string; label: string; total: number; done: number; mode: Mode;
+  completed: number; skipped: number; failed: number; noSpeech: number;
+  stopping: boolean; running: boolean; message: string; fraction: number;
+  stage?: "visual" | "transcript";
+  currentShots?: { completed: number; total: number };
+};
+
 const useBatch = create<{ task?: Task; preparation?: Preparation }>(() => ({}));
-let nextPreparationToken = 0;
 let preparationQueue = Promise.resolve();
 const CUT_THRESHOLD = 0.35;
 const REQUOTE_MESSAGE = "镜头或报价已变化，请重新核对。";
 const ACCOUNT_CHANGED_MESSAGE = "账号已切换，剩余视频未提交。";
 
-function ipcErrorText(reason: unknown) {
-  return reason instanceof Error ? reason.message : String(reason);
+function signedInOwner({ cloudAuth }: ReturnType<typeof useStore.getState>) {
+  return cloudAuth?.logged_in ? cloudAuth.user_id : null;
 }
 
-function batchOwner({ cloudAuth }: ReturnType<typeof useStore.getState>) {
-  return cloudAuth?.logged_in && cloudAuth.cloud_available ? cloudAuth.user_id : null;
+function batchOwner(state: ReturnType<typeof useStore.getState>) {
+  return state.cloudAuth?.cloud_available ? signedInOwner(state) : null;
 }
 
-function batchScopeKey(owner: string, scope: VideoBatchScope, descendants: boolean) {
-  return JSON.stringify([owner, scope.label, scope.folderId ?? null, descendants, scope.assetIds ?? null, scope.projectId]);
+function batchScopeKey(owner: string, scope: VideoBatchScope) {
+  return JSON.stringify([owner, scope.projectId, scope.folderId, scope.assetIds, scope.label]);
 }
 
-function updatePreparation(token: number, patch: Partial<Preparation>) {
-  const preparation = useBatch.getState().preparation;
-  if (preparation?.token === token) useBatch.setState({ preparation: { ...preparation, ...patch } });
+function addExclusion(exclusions: Map<string, number>, reason: string) {
+  exclusions.set(reason, (exclusions.get(reason) ?? 0) + 1);
 }
 
-function prepareBatch(owner: string, scope: VideoBatchScope, choice?: boolean) {
-  const token = ++nextPreparationToken;
-  const descendants = choice ?? false;
-  useBatch.setState({ preparation: {
-    token, owner, scopeKey: batchScopeKey(owner, scope, descendants), label: scope.label,
-    descendants, total: 0, checked: 0, running: true,
-  } });
-  const isCurrent = () => useBatch.getState().preparation?.token === token && batchOwner(useStore.getState()) === owner;
+async function prepareVisual(assetId: string, isCurrent: () => boolean): Promise<VisualQuote | string | undefined> {
+  try {
+    if (isPendingOriginal(assetId)) return "原件暂不可用。";
+    let shotPlan = await getVideoShotsPlan(assetId);
+    if (!isCurrent()) return;
+    const { status } = await getVideoShotsProgress(assetId, shotPlan.sourceHash);
+    if (!isCurrent()) return;
+    if (status === "running" || status === "interrupted") return "已有未完成任务";
+    if (!shotPlan.hardCutsDetected && Object.keys(shotPlan.results).length === 0) {
+      const { sourceHash, revision } = shotPlan;
+      const cuts = await detectVideoShots(assetId, sourceHash, revision, CUT_THRESHOLD, true);
+      if (!isCurrent()) return;
+      shotPlan = await updateVideoShots(assetId, sourceHash, revision, {
+        type: "cuts", cuts, threshold: CUT_THRESHOLD, confirmed: [],
+      });
+      if (!isCurrent()) return;
+    }
+    const shots = segments(shotPlan.cuts, shotPlan.durationMs);
+    if (!shots.length || shotPlan.durationMs <= 0) return "没有可分析的镜头";
+    if (shots.length > 2000) return "镜头数超过 2000 个";
+    if (shots.some(shot => shot.end - shot.start > 60_000)) return "单镜超过 60 秒";
+    const allShotIds = shots.map(shot => shot.id);
+    const quote = await quoteVideoShots(assetId, shotPlan.sourceHash, allShotIds, false);
+    return { allShotIds, quote };
+  } catch (reason) {
+    const error = reason instanceof Error ? reason.message : String(reason);
+    if (error.includes("尚未开放")) return "逐镜分析尚未开放。";
+    if (error.includes("所选镜头均已分析")) return "已有镜头分析";
+    if (error.includes("单镜超过 60 秒")) return "单镜超过 60 秒";
+    if (/正在运行|待恢复/.test(error)) return "已有未完成任务";
+    return userErrorMessage(reason, "原件或报价暂不可用。");
+  }
+}
 
-  // Let the previous read settle before touching the next range on a connected disk or NAS.
+function prepareBatch(owner: string, scope: VideoBatchScope, mode: Mode, descendants: boolean,
+  price: ReturnType<typeof useVideoTranscriptPrice>) {
+  let current: Preparation = {
+    owner, scopeKey: batchScopeKey(owner, scope), label: scope.label, mode, descendants, total: 0, checked: 0, running: true,
+  };
+  useBatch.setState({ preparation: current });
+  const isCurrent = () => useBatch.getState().preparation === current && batchOwner(useStore.getState()) === owner;
+  const update = (patch: Partial<Preparation>) => {
+    if (!isCurrent()) return;
+    current = { ...current, ...patch };
+    useBatch.setState({ preparation: current });
+  };
+
+  // Let the current read settle before reading another range on a connected disk or NAS.
   preparationQueue = preparationQueue.then(async () => {
     try {
       if (!isCurrent()) return;
-      let ids = await videoBatchScopeIds(scope, descendants, isCurrent);
+      const ids = await videoBatchScopeIds(scope, descendants, isCurrent);
       if (!isCurrent()) return;
-      if (!ids.length && scope.folderId && scope.assetIds === undefined) {
-        if (!descendants) ids = await videoBatchScopeIds(scope, true, isCurrent);
-        if (!isCurrent()) return;
-        if (!ids.length) throw new Error("当前文件夹及子文件夹中没有视频。");
-        if (choice === false) throw new Error("当前文件夹没有直属视频，可勾选「包含子文件夹」读取下级目录中的视频。");
-        updatePreparation(token, { descendants: true, scopeKey: batchScopeKey(owner, scope, true) });
+      if (!ids.length) {
+        const folder = scope.folderId && scope.assetIds === undefined;
+        update({ error: folder ? descendants ? "当前文件夹及子文件夹中没有视频。"
+          : "当前文件夹没有直属视频，可勾选「包含子文件夹」读取下级目录中的视频。" : "当前范围没有视频。" });
+        return;
       }
-      updatePreparation(token, { total: ids.length });
-      const plan: Plan = { owner, videos: [], exclusions: new Map() };
-      const exclude = (reason: string) => plan.exclusions.set(reason, (plan.exclusions.get(reason) ?? 0) + 1);
+      update({ total: ids.length });
+      const plan: Plan = { videos: [], visualExclusions: new Map(), transcriptExclusions: new Map() };
       for (const [index, assetId] of ids.entries()) {
         if (!isCurrent()) return;
-        try {
-          let shotPlan = await getVideoShotsPlan(assetId);
+        const video: VideoQuote = { assetId };
+        if (mode === "full") {
+          const visual = await prepareVisual(assetId, isCurrent);
           if (!isCurrent()) return;
-          // A native quote can be available while this video has a task to finish or resume.
-          const { status } = await getVideoShotsProgress(assetId, shotPlan.sourceHash);
-          if (!isCurrent()) return;
-          if (status === "running" || status === "interrupted") {
-            exclude("已有未完成任务");
-          } else {
-            if (!shotPlan.hardCutsDetected && Object.keys(shotPlan.results).length === 0) {
-              const { sourceHash, revision } = shotPlan;
-              const cuts = await detectVideoShots(assetId, sourceHash, revision, CUT_THRESHOLD, true);
-              if (!isCurrent()) return;
-              shotPlan = await updateVideoShots(assetId, sourceHash, revision, {
-                type: "cuts", cuts, threshold: CUT_THRESHOLD, confirmed: [],
-              });
-              if (!isCurrent()) return;
-            }
-            const shots = segments(shotPlan.cuts, shotPlan.durationMs);
-            if (!shots.length || shotPlan.durationMs <= 0) exclude("没有可分析的镜头");
-            else if (shots.length > 2000) exclude("镜头数超过 2000 个");
-            else if (shots.some(shot => shot.end - shot.start > 60_000)) exclude("单镜超过 60 秒");
-            else {
-              const allShotIds = shots.map(shot => shot.id);
-              const quote = await quoteVideoShots(assetId, shotPlan.sourceHash, allShotIds, false);
-              plan.videos.push({ assetId, allShotIds, quote });
-            }
-          }
-        } catch (reason) {
-          if (!isCurrent()) return;
-          const error = ipcErrorText(reason);
-          if (error.includes("尚未开放")) {
-            updatePreparation(token, { error: "逐镜分析尚未开放。", running: false });
-            return;
-          }
-          if (error.includes("所选镜头均已分析")) exclude("已有镜头分析");
-          else if (error.includes("单镜超过 60 秒")) exclude("单镜超过 60 秒");
-          else if (/正在运行|待恢复/.test(error)) exclude("已有未完成任务");
-          else exclude(userErrorMessage(reason, "原件或报价暂不可用。"));
+          if (typeof visual === "string") addExclusion(plan.visualExclusions, visual);
+          else video.visual = visual;
         }
+        const transcript = await prepareBatchTranscript(assetId, price, isCurrent);
         if (!isCurrent()) return;
-        updatePreparation(token, { checked: index + 1 });
+        if (typeof transcript === "string") addExclusion(plan.transcriptExclusions, transcript);
+        else video.transcript = transcript;
+        if (video.visual || video.transcript) plan.videos.push(video);
+        update({ checked: index + 1 });
       }
-      updatePreparation(token, { plan, running: false });
+      update({ plan });
     } catch (reason) {
-      if (isCurrent()) updatePreparation(token, { error: userErrorMessage(reason, "无法读取当前范围的视频。") });
+      update({ error: userErrorMessage(reason, "无法读取当前范围的视频。") });
     } finally {
-      if (useBatch.getState().preparation?.running) updatePreparation(token, { running: false });
+      if (useBatch.getState().preparation === current) {
+        useBatch.setState({ preparation: { ...current, running: false,
+          error: isCurrent() ? current.error : "账号已切换，请重新核对。" } });
+      }
     }
   });
 }
@@ -139,103 +166,123 @@ function updateTask(patch: Partial<Task>) {
   if (task) useBatch.setState({ task: { ...task, ...patch } });
 }
 
-async function runBatch(plan: Plan) {
-  const { task, preparation } = useBatch.getState();
-  if (task?.running || preparation?.plan !== plan || batchOwner(useStore.getState()) !== plan.owner) return;
-  const total = plan.videos.length;
-  useBatch.setState({ preparation: undefined, task: { owner: plan.owner, label: preparation.label, total, done: 0, stopping: false, running: true } });
-  let done = 0;
-  let message: string | undefined;
+async function runVisual(assetId: string, owner: string, { allShotIds, quote }: VisualQuote, canSubmit: () => boolean,
+  sameAccount: () => boolean, onSubmitted: () => void, onProgress: (completed: number, total: number) => void) {
+  let fresh: ShotBatchQuote;
+  try {
+    fresh = await quoteVideoShots(assetId, quote.sourceHash, allShotIds, false);
+  } catch {
+    if (!canSubmit()) return false;
+    throw new Error(REQUOTE_MESSAGE);
+  }
+  if (!canSubmit()) return false;
+  if (fresh.sourceHash !== quote.sourceHash || fresh.planRevision !== quote.planRevision ||
+      fresh.totalMilli !== quote.totalMilli || quote.owner !== owner || fresh.owner !== owner || fresh.pricingVersion !== quote.pricingVersion ||
+      fresh.shotIds.length !== quote.shotIds.length || fresh.shotIds.some((id, index) => id !== quote.shotIds[index])) {
+    throw new Error(REQUOTE_MESSAGE);
+  }
+  onSubmitted();
+  let result = await startVideoShots(assetId, fresh);
+  while (result.status === "running") {
+    const total = fresh.shotIds.length;
+    onProgress(total - result.remaining.length, total);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    if (!sameAccount()) return false;
+    result = await getVideoShotsProgress(assetId, fresh.sourceHash);
+  }
+  if (result.status === "completed") return true;
+  if (result.status === "interrupted") {
+    throw new Error("当前视频分析已中断，剩余视频未提交。请打开视频的「逐镜复刻」恢复原任务。");
+  }
+  const fallback = result.status === "stopped" ? "当前视频的镜头分析已停止。"
+    : result.status === "failed" ? "当前视频的镜头分析失败。" : "当前视频尚未完成，请在视频预览查看进度。";
+  throw new Error(`${userErrorMessage(result.error, fallback)} 剩余视频未提交。`);
+}
+
+async function runBatch(preparation: Preparation) {
+  const { owner, mode, total, label, plan } = preparation;
+  if (!plan?.videos.length || useBatch.getState().task?.running ||
+      useBatch.getState().preparation !== preparation || batchOwner(useStore.getState()) !== owner) return;
+  let skipped = total - plan.videos.length;
+  let completed = 0;
+  let failed = 0;
+  let noSpeech = 0;
+  let message = "";
+  let halted = false;
+  useBatch.setState({ preparation: undefined, task: {
+    owner, mode, label, total, done: skipped, skipped, completed, failed, noSpeech,
+    running: true, stopping: false, fraction: 0, message,
+  } });
   function sameAccount() {
     const { cloudAuth } = useStore.getState();
-    return cloudAuth?.logged_in && cloudAuth.user_id === plan.owner;
+    if (cloudAuth?.logged_in && cloudAuth.user_id === owner) return true;
+    message = ACCOUNT_CHANGED_MESSAGE;
+    halted = true;
+    return false;
   }
-  function canSubmit(assetId: string) {
-    if (useBatch.getState().task?.stopping) return false;
-    if (!sameAccount()) message = ACCOUNT_CHANGED_MESSAGE;
-    else if (isPendingOriginal(assetId)) message = "视频原件已变更，请重新核对批量报价。";
-    return !message;
-  }
-  try {
-    for (const { assetId, allShotIds, quote } of plan.videos) {
-      if (!canSubmit(assetId)) break;
-      let fresh: ShotBatchQuote;
-      try {
-        fresh = await quoteVideoShots(assetId, quote.sourceHash, allShotIds, false);
-      } catch {
-        if (canSubmit(assetId)) message = REQUOTE_MESSAGE;
-        break;
-      }
-      if (!canSubmit(assetId)) break;
-      if (fresh.sourceHash !== quote.sourceHash || fresh.planRevision !== quote.planRevision ||
-          fresh.totalMilli !== quote.totalMilli || fresh.owner !== plan.owner ||
-          fresh.shotIds.length !== quote.shotIds.length ||
-          fresh.shotIds.some((id, index) => id !== quote.shotIds[index])) {
-        message = REQUOTE_MESSAGE;
-        break;
-      }
-      let result = await startVideoShots(assetId, fresh);
-      while (result.status === "running" && sameAccount()) {
-        const total = fresh.shotIds.length;
-        updateTask({ currentShots: { completed: total - result.remaining.length, total } });
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        if (!sameAccount()) break;
-        result = await getVideoShotsProgress(assetId, fresh.sourceHash);
-      }
-      if (result.status === "completed") {
-        updateTask({ done: ++done, currentShots: undefined });
-        continue;
-      }
-      if (!sameAccount()) message = ACCOUNT_CHANGED_MESSAGE;
-      else if (result.status === "interrupted") {
-        message = "当前视频分析已中断，剩余视频未提交。请前往视频预览的「分析 → 复刻」，按原任务恢复。";
-      } else {
-        const fallback = result.status === "stopped" ? "当前视频的镜头分析已停止。"
-          : result.status === "failed" ? "当前视频的镜头分析失败。"
-          : "当前视频尚未完成，请在视频预览查看进度。";
-        message = `${userErrorMessage(result.error, fallback)} 剩余视频未提交。`;
-      }
+  for (const { assetId, visual, transcript } of plan.videos) {
+    let visualSubmitted = false;
+    const canSubmit = () => sameAccount() && (visualSubmitted || !useBatch.getState().task?.stopping);
+    if (!canSubmit()) break;
+    if (visual && isPendingOriginal(assetId)) {
+      message = "视频原件已变更，请重新核对批量报价。";
+      halted = true;
       break;
     }
-  } catch (reason) {
-    if (!sameAccount()) message = ACCOUNT_CHANGED_MESSAGE;
-    else if (/尚未开放|报价|所选镜头均已分析|镜头已变|原件(?:版本)?已变化/.test(ipcErrorText(reason))) message = REQUOTE_MESSAGE;
-    else message = userErrorMessage(reason, "当前视频尚未完成，剩余视频未提交。");
-  } finally {
-    const completed = done === total;
-    const summary = message ?? (completed
-      ? `批量画面分析全部完成（${done} / ${total} 个视频）。`
-      : `批量画面分析已停止（完成 ${done} / ${total} 个视频）。`);
-    updateTask({ running: false, currentShots: undefined, message: summary });
-    if (message) notify(`批量画面分析已中止。${message}`, "error");
-    else if (completed) notifySuccess(summary);
-    else notify(summary);
+    try {
+      if (visual) {
+        updateTask({ stage: "visual", currentShots: { completed: 0, total: visual.quote.shotIds.length } });
+        const finished = await runVisual(assetId, owner, visual, canSubmit, sameAccount, () => { visualSubmitted = true; },
+          (done, shots) => updateTask({ currentShots: { completed: done, total: shots }, fraction: done / shots * (transcript ? 0.5 : 1) }));
+        if (!finished) break;
+      }
+      if (transcript) {
+        if (!canSubmit()) break;
+        const offset = visual ? 0.5 : 0;
+        updateTask({ stage: "transcript", currentShots: undefined, fraction: offset });
+        const result = await runBatchTranscript(assetId, owner, transcript, canSubmit, sameAccount,
+          percent => updateTask({ fraction: offset + percent / 100 * (1 - offset) }));
+        if (result.status === "cancelled") break;
+        if (result.status === "failed") {
+          failed++;
+          message = result.message;
+          halted = result.halt;
+        } else if (result.status === "completed") {
+          completed++;
+          if (result.noSpeech) noSpeech++;
+        } else if (visual) completed++;
+        else skipped++;
+      } else completed++;
+    } catch (reason) {
+      if (visualSubmitted) failed++;
+      if (sameAccount()) message = userErrorMessage(reason, "当前视频尚未完成，剩余视频未提交。");
+      halted = true;
+    }
+    updateTask({ done: completed + skipped + failed, completed, skipped, failed, noSpeech, fraction: 0, message });
+    if (halted) break;
   }
+  const name = mode === "full" ? "批量分析" : "批量转录";
+  const summary = message || (completed + skipped === total ? `${name}已完成。` : `${name}已停止。`);
+  updateTask({ running: false, stage: undefined, currentShots: undefined, fraction: 0, message: summary });
+  if (halted) notify(`${name}已中止。${summary}`, "error");
+  else if (completed + skipped === total) notifySuccess(summary);
+  else notify(summary);
 }
 
 export function VideoAnalysisBatchButton({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
-  const owner = useStore(batchOwner);
+  const owner = useStore(signedInOwner);
   const progress = useBatch(({ task, preparation }) => {
     if (task?.owner === owner && task.running) return `${task.done}/${task.total}`;
-    if (preparation?.owner === owner && preparation.running && preparation.total > 0) return `${preparation.checked}/${preparation.total}`;
+    if (preparation?.owner === owner && preparation.running) return `${preparation.checked}/${preparation.total}`;
   });
-  return <button type="button" className={`library-video-batch-button${progress ? " is-running" : ""}`} title="批量画面分析" aria-label="批量画面分析"
+  return <button type="button" className={`library-video-batch-button${progress ? " is-running" : ""}`} title="分析" aria-label="分析"
     aria-description={progress ? `进度 ${progress}` : undefined} aria-haspopup="dialog" disabled={disabled} onClick={onClick}>
-    <ScanLine size={14} aria-hidden="true"/><span>批量分析</span>
+    <ScanLine size={14} aria-hidden="true"/><span>分析</span>
     {progress && <span className="library-video-batch-progress">{progress}</span>}
   </button>;
 }
 
-export type VideoBatchKind = "transcript" | "analysis";
-
-export function VideoBatchButtons({ onSelect, disabled }: { onSelect: (kind: VideoBatchKind) => void; disabled?: boolean }) {
-  return <>
-    <VideoTranscriptBatchButton onClick={() => onSelect("transcript")} disabled={disabled}/>
-    <VideoAnalysisBatchButton onClick={() => onSelect("analysis")} disabled={disabled}/>
-  </>;
-}
-
-const useBatchDialog = create<{ request: { host: string; kind: VideoBatchKind; scope: VideoBatchScope } | null }>(() => ({ request: null }));
+const useBatchDialog = create<{ request: { host: string; scope: VideoBatchScope } | null }>(() => ({ request: null }));
 
 export function useVideoBatchDialogs(enabled = true) {
   const host = useId();
@@ -246,79 +293,147 @@ export function useVideoBatchDialogs(enabled = true) {
   const close = () => {
     if (useBatchDialog.getState().request === request) useBatchDialog.setState({ request: null });
   };
-  const openVideoBatch = (kind: VideoBatchKind, scope: VideoBatchScope) => {
-    if (enabled && !useBatchDialog.getState().request) useBatchDialog.setState({ request: { host, kind, scope } });
+  const openVideoBatch = (scope: VideoBatchScope) => {
+    if (enabled && !useBatchDialog.getState().request) useBatchDialog.setState({ request: { host, scope } });
   };
   return {
     openVideoBatch,
-    openSelectedVideoBatch: (kind: VideoBatchKind, assets: readonly (Asset | undefined)[], projectId: string | null) => {
+    openSelectedVideoBatch: (assets: readonly (Asset | undefined)[], projectId: string | null) => {
       const scope = selectedVideoBatchScope(assets, projectId);
-      if (scope) openVideoBatch(kind, scope);
-      else notify("所选素材中没有视频。");
+      if (scope) openVideoBatch(scope);
+      else {
+        const owner = signedInOwner(useStore.getState());
+        const task = useBatch.getState().task;
+        if (task?.running && task.owner === owner) openVideoBatch({ projectId, label: task.label });
+        else notify("所选素材中没有视频。");
+      }
     },
-    videoBatchDialog: request && (request.kind === "transcript"
-      ? <VideoTranscriptBatchDialog scope={request.scope} onClose={close}/>
-      : <VideoAnalysisBatchDialog scope={request.scope} onClose={close}/>),
+    videoBatchDialog: request && <VideoAnalysisBatchDialog scope={request.scope} onClose={close}/>,
   };
 }
 
-export function VideoAnalysisBatchDialog({ scope, onClose }: { scope: VideoBatchScope; onClose: () => void }) {
-  const { label, folderId, assetIds } = scope;
-  const loggedIn = useStore(state => !!state.cloudAuth?.logged_in);
-  const owner = useStore(batchOwner);
-  const task = useBatch(state => state.task?.owner === owner ? state.task : undefined);
-  const scopeKeys = useMemo(() => owner ? [batchScopeKey(owner, scope, false), batchScopeKey(owner, scope, true)] : [], [owner, scope]);
-  const current = useBatch(({ preparation }) => preparation && scopeKeys.includes(preparation.scopeKey) ? preparation : undefined);
-  const plan = current?.plan;
-  const busy = useBatch(state => !!state.task?.running);
-  useEffect(() => {
-    if (task || busy || !owner) return;
-    const saved = useBatch.getState().preparation;
-    if (saved && (saved.running || saved.plan) && scopeKeys.includes(saved.scopeKey)) return;
-    prepareBatch(owner, scope);
-  }, [owner, scope, scopeKeys, task, busy]);
+function BatchProgress({ label, done, total, fraction = 0 }: { label: string; done: number; total: number; fraction?: number }) {
+  const value = Math.min(total, Math.max(0, done + fraction));
+  return <div className="video-batch-progress" role="progressbar" aria-label={label} aria-valuemin={0}
+    aria-valuemax={total || undefined} aria-valuenow={total ? value : undefined} aria-valuetext={total ? `${done} / ${total}` : undefined}>
+    <div className="video-batch-progress-fill" style={{ transform: `scaleX(${total ? value / total : 0})` }}/>
+  </div>;
+}
 
-  return <ModalShell title="批量画面分析" onClose={onClose} footer={task
-    ? task.running
-      ? <>
-        <button type="button" className="app-button-secondary" disabled={task.stopping} onClick={() => updateTask({ stopping: true })}>
-          {task.stopping ? "等待当前视频结束" : "停止剩余视频"}
-        </button>
-        <button type="button" className="app-button-secondary" onClick={onClose}>后台运行</button>
-      </>
-      : <button type="button" className="app-button-secondary" onClick={() => useBatch.setState({ task: undefined })}>选择新的范围</button>
-    : <>
-      {current?.running && <button type="button" className="app-button-secondary" onClick={onClose}>后台核对</button>}
-      <button type="button" className="app-button-primary" disabled={busy || !plan?.videos.length}
-        onClick={() => { if (plan) void runBatch(plan); }}>开始分析</button>
-    </>}>
-    {task ? <div className="grid gap-3 tabular-nums" role="status">
-      {task.running && <p>关闭此窗口后，分析将在后台继续进行。</p>}
-      <p>{task.label} · {task.done} / {task.total}</p>
-      <progress className="w-full" max={task.total} value={task.done} aria-label="批量画面分析进度"/>
-      <p>{task.running
-        ? task.currentShots
-          ? `当前视频镜头进度（${task.currentShots.completed} / ${task.currentShots.total}）`
-          : "正在核对当前视频的镜头和费用…"
-        : task.message}</p>
-    </div> : <div className="grid gap-3 tabular-nums">
-      <p>{label}</p>
-      {folderId && assetIds === undefined && <label className="flex items-center gap-2"><input type="checkbox"
-        checked={current?.descendants ?? false} disabled={!owner || busy}
-        onChange={event => { if (owner) prepareBatch(owner, scope, event.target.checked); }}/>包含子文件夹</label>}
-      {!loggedIn ? <p>请先登录 Bowerbird 账号。</p> : !owner ? <p role="status">逐镜分析服务暂不可用。</p>
-        : busy ? <p role="status">已有批量画面分析在运行。</p> : current?.error ? <p role="status">{current.error}</p> : plan ? <>
-        <p>本次可处理 {plan.videos.length} 个视频</p>
-        {Array.from(plan.exclusions, ([reason, count]) => <p key={reason}>{reason}（{count} 个视频）</p>)}
-        {!!plan.videos.length && <>
-          <p>共 {plan.videos.reduce((sum, { quote }) => sum + quote.shotIds.length, 0)} 个镜头</p>
-          <p>预计费用 <BcoinAmount amount={plan.videos.reduce((sum, { quote }) => sum + quote.totalMilli, 0) / 1000}/></p>
-        </>}
+function QuoteSummary({ plan, mode, total }: { plan: Plan; mode: Mode; total: number }) {
+  const visuals = plan.videos.flatMap(video => video.visual ? [video.visual.quote] : []);
+  const transcripts = plan.videos.flatMap(video => video.transcript ? [video.transcript] : []);
+  const visualMilli = visuals.reduce((sum, quote) => sum + quote.totalMilli, 0);
+  const transcriptMilli = transcripts.reduce((sum, transcript) => sum + transcript.estimatedMilli, 0);
+  const reserve = transcripts.reduce((sum, transcript) => sum + transcript.credits, 0);
+  return <>
+    <p>本次可处理 {plan.videos.length} 个视频，跳过 {total - plan.videos.length} 个。</p>
+    {mode === "full" && <section className="video-batch-summary" aria-label="画面分析报价">
+      <h3>画面分析</h3>
+      <p>{visuals.length} 个视频 · {visuals.reduce((sum, quote) => sum + quote.shotIds.length, 0)} 个镜头 · <BcoinAmount amount={visualMilli / 1000}/></p>
+      {Array.from(plan.visualExclusions, ([reason, count]) => <p className="video-batch-muted" key={reason}>{reason}（{count} 个视频）</p>)}
+    </section>}
+    <section className="video-batch-summary" aria-label="口播转录报价">
+      <h3>口播转录</h3>
+      <p>{transcripts.length} 条音轨 · <BcoinAmount amount={transcriptMilli / 1000}/></p>
+      {reserve * 1000 !== transcriptMilli && <p className="video-batch-muted">按实际音轨时长结算 · 预授权 <BcoinAmount amount={reserve}/></p>}
+      {Array.from(plan.transcriptExclusions, ([reason, count]) => <p className="video-batch-muted" key={reason}>{reason}（{count} 个视频）</p>)}
+    </section>
+    <p className="video-batch-total">预计合计 <BcoinAmount amount={(visualMilli + transcriptMilli) / 1000}/></p>
+  </>;
+}
+
+function VideoAnalysisBatchDialog({ scope, onClose }: { scope: VideoBatchScope; onClose: () => void }) {
+  const { label, folderId, assetIds } = scope;
+  const account = useStore(signedInOwner);
+  const owner = useStore(batchOwner);
+  const task = useBatch(state => state.task?.owner === account ? state.task : undefined);
+  const busy = useBatch(state => !!state.task?.running);
+  const scopeKey = owner ? batchScopeKey(owner, scope) : null;
+  const current = useBatch(({ preparation }) => preparation?.scopeKey === scopeKey ? preparation : undefined);
+  const [mode, setMode] = useState<Mode>(current?.mode ?? "full");
+  const [descendants, setDescendants] = useState(current?.descendants ?? false);
+  const price = useVideoTranscriptPrice(task || current ? null : owner);
+  const radioName = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const selection = useRef<HTMLInputElement>(null);
+  const step = task ? "running" : current?.running ? "preflight" : current ? "quote" : "select";
+  const previousStep = useRef(step);
+  useEffect(() => {
+    if (step === previousStep.current) return;
+    previousStep.current = step;
+    (step === "select" ? selection.current : heading.current)?.focus({ preventScroll: true });
+  }, [step]);
+  const startLabel = (current?.mode ?? mode) === "full" ? "开始分析" : "开始转录";
+  const canCheck = !!owner && !busy && !price.loading;
+  const back = () => useBatch.setState({ preparation: undefined });
+  const close = () => {
+    if (task && !task.running) useBatch.setState({ task: undefined });
+    if (current) back();
+    onClose();
+  };
+
+  return <ModalShell title="批量分析" onClose={close} width="md" className="video-batch-dialog" footer={task
+    ? task.running ? <>
+      <button type="button" className="app-button-secondary" disabled={task.stopping} onClick={() => updateTask({ stopping: true })}>
+        {task.stopping ? "等待当前视频结束" : "停止剩余视频"}
+      </button>
+      <button type="button" className="app-button-secondary" onClick={onClose}>后台运行</button>
+    </> : <button type="button" className="app-button-secondary" onClick={() => useBatch.setState({ task: undefined })}>选择新的范围</button>
+    : current ? <>
+      <button type="button" className="app-button-secondary" onClick={back}>返回选择方式</button>
+      {current.running && <button type="button" className="app-button-secondary" onClick={onClose}>后台核对</button>}
+      <button type="button" className="app-button-primary" disabled={current.running || busy || !current.plan?.videos.length}
+        onClick={() => void runBatch(current)}>{startLabel}</button>
+    </> : <button type="button" className="app-button-primary" disabled={!canCheck}
+      onClick={() => { if (owner && canCheck) prepareBatch(owner, scope, mode, descendants, price); }}>核对视频与费用</button>}>
+    <div className="video-batch-content">
+      {task ? <>
+        <h3 ref={heading} tabIndex={-1}>{task.running ? task.mode === "full" ? "正在分析视频" : "正在转录口播" : "批量处理结果"}</h3>
+        <p>{task.label} · {task.done} / {task.total}</p>
+        <BatchProgress label="批量分析进度" done={task.done} total={task.total} fraction={task.fraction}/>
+        <div role="status" className="video-batch-status">
+          {task.running && task.currentShots && <p>正在分析画面（当前视频已完成 {task.currentShots.completed} / {task.currentShots.total} 镜）</p>}
+          {task.running && task.stage === "transcript" && <p>正在提取口播文稿</p>}
+          <p>完成 {task.completed}，跳过 {task.skipped}，未完成 {task.failed}{!task.running && task.done < task.total ? `，未提交 ${task.total - task.done}` : ""}</p>
+          {task.noSpeech > 0 && <p>已完成的视频中，{task.noSpeech} 个未识别到语音。</p>}
+          {task.message && <p>{task.message}</p>}
+        </div>
+      </> : current?.running ? <>
+        <h3 ref={heading} tabIndex={-1}>正在本机预检视频以核算费用</h3>
+        <p className="video-batch-muted">仅在本机读取视频结构与音轨，不会扣费</p>
+        <p role="status">{current.mode === "full" ? "正在扫描镜头切点与音轨" : "正在检查音轨与转录报价"}（{current.checked} / {current.total}）</p>
+        <BatchProgress label="视频预检进度" done={current.checked} total={current.total}/>
+      </> : current ? <>
+        <h3 ref={heading} tabIndex={-1}>确认分析费用</h3>
+        <p className="video-batch-muted">{label}{current.descendants ? " · 包含子文件夹" : ""} · {modes.find(option => option.id === current.mode)?.title}</p>
+        {current.error && <p role="alert">{current.error}</p>}
+        {current.plan && <QuoteSummary plan={current.plan} mode={current.mode} total={current.total}/>}
       </> : <>
-        <p role="status">{current && current.total > 0 ? `正在识别镜头（${current.checked} / ${current.total}）…` : "正在读取视频列表…"}</p>
-        {current && current.total > 0 && <progress className="w-full" max={current.total} value={current.checked} aria-label="识别镜头进度"/>}
-        <p>核对期间可关闭此窗口，再次打开查看进度。</p>
+        <h3 id={radioName}>选择分析方式</h3>
+        <p className="video-batch-muted">{label}</p>
+        {folderId && assetIds === undefined && <label className="video-batch-folder">
+          <input type="checkbox" checked={descendants} onChange={event => setDescendants(event.target.checked)}/>包含子文件夹
+        </label>}
+        <div className="video-batch-modes" role="radiogroup" aria-labelledby={radioName}>
+          {modes.map(option => <label key={option.id} className="video-batch-mode">
+            <input type="radio" name={radioName} checked={mode === option.id} onChange={() => setMode(option.id)}
+              ref={mode === option.id ? selection : undefined} data-modal-autofocus={mode === option.id || undefined}
+              aria-labelledby={`${radioName}-${option.id}`} aria-describedby={`${radioName}-${option.id}-details`}/>
+            <span>
+              <strong id={`${radioName}-${option.id}`}>{option.title}</strong>
+              <span id={`${radioName}-${option.id}-details`} className="video-batch-mode-details">
+                <span>{option.label}</span>
+                <span className="video-batch-muted">{option.description}</span>
+              </span>
+            </span>
+          </label>)}
+        </div>
+        {!account ? <p role="status">请先登录 Bowerbird 账号。</p>
+          : !owner ? <p role="status">视频分析服务暂不可用。</p>
+          : busy ? <p role="status">已有批量分析在运行。</p>
+          : price.loading && <p role="status">正在读取转录服务状态…</p>}
       </>}
-    </div>}
+    </div>
   </ModalShell>;
 }
