@@ -8,7 +8,7 @@ import { useCompatibleImagePath } from "../lib/useCompatibleImagePath";
 import { useImageZoom } from "../lib/useImageZoom";
 import { userErrorMessage } from "../lib/userError";
 import { imageProviderLabel } from "../lib/genProviders";
-import { transcriptDurationPrice, useVideoTranscriptPrice } from "../lib/videoTranscript";
+import { transcriptDurationPrice, useVideoTranscript, useVideoTranscriptPrice } from "../lib/videoTranscript";
 import { videoModelLabel } from "../lib/videoGeneration";
 import type { VideoTrimRequest } from "../lib/videoTrim";
 import { GenerationPanel } from "./GenerationPanel";
@@ -21,6 +21,7 @@ import { VideoTranscriptPanel, type VideoAnalysisView } from "./VideoTranscriptP
 import { BcoinAmount } from "./BcoinAmount";
 import { LibraryVideoReplication } from "./LibraryVideoReplication";
 import { VideoVisualAnalysis, useVideoVisualAnalysis } from "./VideoVisualAnalysis";
+import { VideoShotSummary, useVideoShotSummary } from "./VideoShotSummary";
 import { loadImagePreviewHistory } from "../lib/imagePreviewContinuation";
 import { useStore } from "../store";
 import "./CreationImagePreview.css";
@@ -249,22 +250,36 @@ export function CreationImagePreview({ asset: originalAsset, projectId, job: pro
   const transcriptOwner = cloudAuth?.cloud_available && cloudAuth.logged_in ? cloudAuth.user_id : null;
   const transcriptPrice = useVideoTranscriptPrice(media && contentMounted ? transcriptOwner : null);
   const duration = measuredAudio?.key === transcriptKey ? measuredAudio.duration : replacement ? replacement.duration : asset.duration;
-  const visualAnalysis = useVideoVisualAnalysis(video && contentMounted ? asset.id : undefined, transcriptKey);
+  const visualAnalysis = useVideoVisualAnalysis(video && contentMounted ? asset.id : undefined, transcriptKey, workspaceView === "analysis");
+  const { transcript } = useVideoTranscript(media && contentMounted && !workspaceOpen ? asset.id : null, transcriptKey, transcriptOwner);
+  const shotSummary = useVideoShotSummary(video && contentMounted ? asset.id : undefined, transcriptKey);
+  const shotCount = shotSummary.analyzedShots.length;
+  const shotStatus = shotSummary.progress?.status;
+  const hasShotSummary = shotCount > 0 || shotStatus === "running" || shotStatus === "interrupted";
+  const savedStatus = [
+    transcript && {
+      completed: "已转录", running: "正在转录…", interrupted: "转录已中断",
+      no_audio: "无音轨", no_speech: "未识别到语音",
+    }[transcript.status],
+    shotCount > 0 && `已分析 ${shotCount}/${shotSummary.totalShots} 镜`,
+    shotStatus === "running" && "正在分析镜头…",
+    shotStatus === "interrupted" && "镜头分析已中断",
+  ].filter(Boolean).join(" · ");
   const durationPrice = transcriptDurationPrice(transcriptPrice, duration);
-  const videoAnalysisStatus = durationPrice.credits !== null ? <>转录 · <BcoinAmount amount={durationPrice.credits}/></>
+  const videoAnalysisStatus = savedStatus || (durationPrice.credits !== null ? <>转录 · <BcoinAmount amount={durationPrice.credits}/></>
     : transcriptPrice.loading ? "正在读取价格…"
     : transcriptPrice.connectionError ? "暂时无法连接转录服务"
     : transcriptPrice.reason === "pilot_exhausted" ? "试转录名额已使用"
-    : cloudAuth?.cloud_available && !transcriptOwner ? "登录后可转录" : "转录服务暂不可用";
+    : cloudAuth?.cloud_available && !transcriptOwner ? "登录后可转录" : "转录服务暂不可用");
 
   useLayoutEffect(() => {
-    if (workspaceOpen) {
+    if (workspaceView) {
       analysisHeading.current?.focus({ preventScroll: true });
     } else if (analysisOpener.current) {
       analysisOpener.current.focus({ preventScroll: true });
       analysisOpener.current = null;
     }
-  }, [workspaceOpen, videoKey]);
+  }, [workspaceView, videoKey]);
 
   useLayoutEffect(() => {
     if (workspaceView !== "analysis" || !focusTranscript.current || !transcriptHeading.current) return;
@@ -301,6 +316,7 @@ export function CreationImagePreview({ asset: originalAsset, projectId, job: pro
   }
 
   function dismiss() {
+    if (workspaceView === "replication") { selectAnalysisView("analysis"); return; }
     if (!workspaceOpen || openTranscript) { close(); return; }
     setVideoAnalysis({ key: videoKey, view: null });
   }
@@ -434,7 +450,8 @@ export function CreationImagePreview({ asset: originalAsset, projectId, job: pro
     <div ref={layoutRef} className="creation-image-preview-layout">
       {workspaceOpen && <header className="video-analysis-header">
         {!openTranscript && <button type="button" className="video-analysis-icon-button" onClick={dismiss}
-          aria-label={`返回${mediaLabel}预览`} title={`返回${mediaLabel}预览`}><ArrowLeft size={18} aria-hidden="true"/></button>}
+          aria-label={workspaceView === "replication" ? "返回视频分析" : `返回${mediaLabel}预览`}
+          title={workspaceView === "replication" ? "返回视频分析" : `返回${mediaLabel}预览`}><ArrowLeft size={18} aria-hidden="true"/></button>}
         <div className="video-analysis-heading">
           <h2 ref={analysisHeading} tabIndex={-1}>{mediaLabel}分析</h2>
           <p title={asset.name}>{asset.name}</p>
@@ -528,7 +545,7 @@ export function CreationImagePreview({ asset: originalAsset, projectId, job: pro
           onSeek={seekFromAnalysis}/>
           : workspaceView === "replication" ? <div className="video-transcript-panel is-shot-workspace">
             <LibraryVideoReplication key={transcriptKey} assetId={asset.id} currentProjectId={projectId} video={videoElement}
-              onBack={returnToVideoAnalysis} onTranscript={returnToVideoAnalysis} onOpenBoard={close} onSeek={seekFromAnalysis}/>
+              onBack={() => selectAnalysisView("analysis")} onTranscript={returnToVideoAnalysis} onOpenBoard={close} onSeek={seekFromAnalysis}/>
           </div> : <div className="video-analysis-panel" key={transcriptKey}>
             <section className="video-analysis-section" aria-label="转录区">
               <h3 ref={transcriptHeading} tabIndex={-1}>口播转录</h3>
@@ -537,7 +554,8 @@ export function CreationImagePreview({ asset: originalAsset, projectId, job: pro
             </section>
             <section className="video-analysis-section" aria-label="分析区">
               <h3>画面分析</h3>
-              <VideoVisualAnalysis key={visualAnalysis.owner} assetId={asset.id} state={visualAnalysis}/>
+              <VideoShotSummary summary={shotSummary} onSeek={seekFromAnalysis} onOpenReplication={() => selectAnalysisView("replication")}/>
+              <VideoVisualAnalysis key={visualAnalysis.owner} assetId={asset.id} state={visualAnalysis} hideUnavailable={hasShotSummary}/>
               <section className="video-analysis-replication" aria-label="逐镜复刻">
                 <h4>逐镜复刻</h4>
                 <p>调整切点，按镜头分析画面和运镜，生成可编辑的画板分镜。</p>

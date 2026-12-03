@@ -14,7 +14,7 @@ type Status = {
   available?: boolean;
 };
 
-export function useVideoVisualAnalysis(assetId: string | undefined, sourceKey: string) {
+export function useVideoVisualAnalysis(assetId: string | undefined, sourceKey: string, active = true) {
   const owner = useStore(state => state.cloudAuth?.logged_in && state.cloudAuth.cloud_available ? state.cloudAuth.user_id : null);
   const key = JSON.stringify([assetId, sourceKey, owner]);
   const [record, setRecord] = useState<{ key: string; status: Status }>();
@@ -26,7 +26,7 @@ export function useVideoVisualAnalysis(assetId: string | undefined, sourceKey: s
   };
 
   useEffect(() => {
-    if (!assetId || !owner) return;
+    if (!assetId || !owner || !active) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     function update(patch: Status) {
@@ -62,7 +62,7 @@ export function useVideoVisualAnalysis(assetId: string | undefined, sourceKey: s
       }
     })();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [assetId, key, owner, revision]);
+  }, [assetId, key, owner, revision, active]);
 
   return { ...status, owner, refresh };
 }
@@ -79,7 +79,9 @@ function useSavedVideoDescription(assetId: string, progress: VideoAnalysisProgre
   return description?.text;
 }
 
-export function VideoVisualAnalysis({ assetId, state }: { assetId: string; state: ReturnType<typeof useVideoVisualAnalysis> }) {
+export function VideoVisualAnalysis({ assetId, state, hideUnavailable }: {
+  assetId: string; state: ReturnType<typeof useVideoVisualAnalysis>; hideUnavailable?: boolean;
+}) {
   const { owner, quote, progress, available, error, refresh } = state;
   const [confirming, setConfirming] = useState<PricedVideoAnalysisQuote>();
   const [submitting, setSubmitting] = useState(false);
@@ -96,7 +98,9 @@ export function VideoVisualAnalysis({ assetId, state }: { assetId: string; state
     {progress?.actualMilli != null && <p className="text-xs text-muted">实际扣除 {formatMilliBcoin(progress.actualMilli)}</p>}
   </section>;
   if (!running && (progress?.status === "completed" || (quote && !quote.chargeRequired && !pending))) return null;
-  if (!running && !pending && progress?.status !== "interrupted" && !hasVideoAnalysisPrice(quote) && !error && (!owner || available === false)) {
+  const unavailable = !error && !actionError && !running && !pending && !hasVideoAnalysisPrice(quote) && (!owner || available === false);
+  if (unavailable && hideUnavailable) return null;
+  if (unavailable && progress?.status !== "interrupted") {
     return <div className="video-description-status" role="status">
       <span>画面描述</span>
       <span>{owner ? "服务暂未开放" : "登录后查看服务状态"}</span>
@@ -136,8 +140,11 @@ export function VideoVisualAnalysis({ assetId, state }: { assetId: string; state
   return <section aria-label="画面描述操作" className="space-y-2">
     <h3 className="font-medium">画面描述</h3>
     {running ? <>
-      <p role="status">{progress?.segmentCount ? `已完成 ${progress.completedSegments} / ${progress.segmentCount} 段` : "正在准备画面分析…"}</p>
-      {Boolean(progress?.segmentCount) && <progress aria-label="画面分析分段进度" className="w-full" max={progress?.segmentCount} value={progress?.completedSegments}/>}
+      <p role="status" className="tabular-nums">{progress?.segmentCount ? `已完成 ${progress.completedSegments} / ${progress.segmentCount} 段` : "正在准备画面分析…"}</p>
+      {progress && progress.segmentCount > 0 && <div className="media-progress-bar" role="progressbar" aria-label="画面分析分段进度"
+        aria-valuemin={0} aria-valuemax={progress.segmentCount} aria-valuenow={progress.completedSegments}>
+        <div className="media-progress-bar-fill" style={{ transform: `scaleX(${progress.completedSegments / progress.segmentCount})` }}/>
+      </div>}
       {progress && progress.segmentCount - progress.completedSegments > 1 && <button type="button" className="app-button-secondary"
         disabled={pausing} onClick={() => void pause()}>{pausing ? "完成当前段后暂停" : "暂停后续分段"}</button>}
     </> : hasVideoAnalysisPrice(quote) && (quote.chargeRequired || pending) ? <>

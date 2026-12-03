@@ -59,12 +59,13 @@ export function VideoTextTags({ assetId, placement = "detail", onTagsChanged, on
     setBusy(false);
     pending.current = storageKey ? sessionStorage.getItem(storageKey) : null;
     refresh();
-    const unlisten = listen("library://assets-changed", refresh).catch(() => undefined);
+    const listeners = ["library://assets-changed", "library://video-shots-updated"].map(event =>
+      listen(event, refresh).catch(() => undefined));
     window.addEventListener("focus", refresh);
     return () => {
       ++token.current;
       window.removeEventListener("focus", refresh);
-      void unlisten.then(remove => remove?.());
+      for (const listener of listeners) void listener.then(remove => remove?.()).catch(() => {});
     };
   }, [assetId, owner, storageKey]);
 

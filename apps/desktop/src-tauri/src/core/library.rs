@@ -401,12 +401,27 @@ const CURRENT_MEDIA_ANALYSIS_RECORD: &str = "CASE WHEN json_valid(vt.payload) TH
             AND NOT EXISTS(SELECT 1 FROM removed_missing_asset_originals WHERE asset_id=a.id)
         )) ELSE 0 END";
 
+const CURRENT_VIDEO_SHOTS_RECORD: &str = "CASE WHEN json_valid(vt.payload) THEN
+        json_extract(vt.payload,'$.current')=1
+        AND a.size IS json_extract(vt.payload,'$.registration.assetSize')
+        AND a.file_mtime IS json_extract(vt.payload,'$.registration.assetModified')
+        AND EXISTS(SELECT 1 FROM assets vta LEFT JOIN external_assets vte ON vte.asset_id=vta.id
+            LEFT JOIN creative_file_fingerprints vtf ON vtf.asset_id=vta.id WHERE vta.id=a.id
+            AND (COALESCE(vte.fingerprint,vtf.sha256) IS json_extract(vt.payload,'$.registration.indexedHash')
+                OR COALESCE(vte.fingerprint,vtf.sha256)=json_extract(vt.payload,'$.sourceHash')))
+        AND NOT EXISTS(SELECT 1 FROM trashed_asset_originals WHERE asset_id=a.id)
+        AND NOT EXISTS(SELECT 1 FROM removed_missing_asset_originals WHERE asset_id=a.id)
+        ELSE 0 END";
+
 pub(super) fn media_understanding_keyword_match(pattern: &str) -> String {
     use super::material_catalog::{AUDIO, VIDEO};
-    format!("(({VIDEO} OR {AUDIO}) AND EXISTS(SELECT 1 FROM analyses vt WHERE vt.asset_id=a.id \
-        AND vt.kind IN ('video_transcript','video_analysis') AND (vt.kind='video_transcript' OR {VIDEO}) \
-        AND ({CURRENT_MEDIA_ANALYSIS_RECORD}) \
-        AND (CASE WHEN json_valid(vt.payload) THEN json_extract(vt.payload,'$.text') LIKE {pattern} ESCAPE '\\' ELSE 0 END)))")
+    format!("(({VIDEO} OR {AUDIO}) AND EXISTS(SELECT 1 FROM analyses vt
+        LEFT JOIN video_shot_results sr ON vt.kind='video_shots' AND sr.plan_id=vt.id AND sr.visible=1
+        WHERE vt.asset_id=a.id AND (vt.kind='video_transcript' OR {VIDEO})
+        AND ((vt.kind IN ('video_transcript','video_analysis') AND ({CURRENT_MEDIA_ANALYSIS_RECORD}))
+            OR (vt.kind='video_shots' AND sr.plan_id IS NOT NULL AND ({CURRENT_VIDEO_SHOTS_RECORD})))
+        AND (CASE WHEN vt.kind='video_shots' THEN sr.texts || ' ' || COALESCE(sr.facts,'')
+            WHEN json_valid(vt.payload) THEN json_extract(vt.payload,'$.text') END) LIKE {pattern} ESCAPE '\\'))")
 }
 
 /// 瀑布流「同流程合并」：列表已 `ORDER BY created_at DESC` → 同 generation_session_id 的首见者
@@ -2664,6 +2679,38 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         db.migrate().unwrap();
         db
+    }
+
+    #[test]
+    fn search_current_visible_video_shot_results() {
+        use crate::core::catalog_browser::CatalogFilter;
+        let db = db();
+        db.conn.lock().unwrap().execute_batch(r#"
+            INSERT INTO assets(id,name,ext,store_path,size,file_mtime,created_at)
+                VALUES ('video','sample','mp4','/test.mp4',42,123,1);
+            INSERT INTO analyses(id,asset_id,kind,payload,created_at) VALUES ('plan','video','video_shots',
+                '{"current":true,"sourceHash":"hash","registration":{"assetSize":42,"assetModified":123,"indexedHash":null}}',1);
+            INSERT INTO video_shot_results(plan_id,interval_id,texts,facts,visible) VALUES
+                ('plan','0-5000','["窗边挥手","",""]','{"scene":"候车室"}',1),
+                ('plan','0-3000','["旧切点","",""]','{"scene":"旧站台"}',0);
+        "#).unwrap();
+        let check = |query: &str, expected: &[&str]| {
+            let assets = db.search_assets(query, None, 10).unwrap();
+            assert_eq!(assets.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), expected);
+            let filter = CatalogFilter {
+                kind: "all".into(), media: "all".into(), query: Some(query.into()), ..Default::default()
+            };
+            assert_eq!(db.catalog_ids(&filter, 0, 10).unwrap(), expected);
+        };
+        check("窗边", &["video"]);
+        check("候车室", &["video"]);
+        check("旧切点", &[]);
+        check("旧站台", &[]);
+        for update in ["size=43", "size=42,file_mtime=124"] {
+            db.conn.lock().unwrap().execute(&format!("UPDATE assets SET {update} WHERE id='video'"), []).unwrap();
+            check("窗边", &[]);
+            check("候车室", &[]);
+        }
     }
 
     fn put_asset(db: &Database, name: &str) -> String {

@@ -58,7 +58,14 @@ fn video_text_status(db: &Database, asset_id: &str) -> crate::error::AppResult<V
          AND kind IN ('video_transcript', 'video_analysis') AND json_valid(payload)
          AND json_extract(payload, '$.current')=1 AND json_extract(payload, '$.status')='completed'
          AND json_type(payload, '$.stamp')='object' AND json_type(payload, '$.text')='text'
-         AND trim(json_extract(payload, '$.text'), ' ' || char(9,10,11,12,13,160,12288)) != ''",
+         AND trim(json_extract(payload, '$.text'), ' ' || char(9,10,11,12,13,160,12288)) != ''
+         UNION ALL
+         SELECT vt.kind, json_extract(vt.payload,'$.stamp') FROM analyses vt
+         WHERE vt.asset_id=?1 AND vt.kind='video_shots' AND json_valid(vt.payload)
+         AND json_extract(vt.payload,'$.current')=1 AND json_type(vt.payload,'$.stamp')='object'
+         AND EXISTS(SELECT 1 FROM video_shot_results sr WHERE sr.plan_id=vt.id AND sr.visible=1
+             AND json_valid(sr.texts) AND json_type(sr.texts,'$[0]')='text'
+             AND trim(json_extract(sr.texts,'$[0]'), ' ' || char(9,10,11,12,13,160,12288)) != '')",
     )?;
     let mut rows = statement.query([asset_id])?;
     while let Some(row) = rows.next()? {
@@ -66,7 +73,7 @@ fn video_text_status(db: &Database, asset_id: &str) -> crate::error::AppResult<V
         let saved_stamp: Option<String> = row.get(1)?;
         if saved_stamp.as_deref().and_then(|saved| serde_json::from_str::<FileStamp>(saved).ok()).as_ref() == Some(&stamp) {
             status.has_transcript |= kind == "video_transcript";
-            status.has_description |= kind == "video_analysis";
+            status.has_description |= kind == "video_analysis" || kind == "video_shots";
         }
     }
     if FileStamp::read(&path).ok().as_ref() != Some(&stamp) {
@@ -209,6 +216,15 @@ mod video_text_tags_tests {
         check(false, false);
         save("video_transcript", "口播");
         check(true, false);
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO analyses(id,asset_id,kind,payload,created_at) VALUES ('plan','video','video_shots',?1,1)",
+            [json!({"current": true, "stamp": stamp}).to_string()],
+        ).unwrap();
+        db.conn.lock().unwrap().execute_batch(r#"INSERT INTO video_shot_results(plan_id,interval_id,texts,visible)
+            VALUES ('plan','0-1000','["   ","提示词",""]',1), ('plan','0-2000','["挥拍","",""]',0)"#).unwrap();
+        check(true, false);
+        db.conn.lock().unwrap().execute("UPDATE video_shot_results SET visible=1", []).unwrap();
+        check(true, true);
         save("video_analysis", "挥拍");
         check(true, true);
         save("video_transcript", "  \t\n");

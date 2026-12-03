@@ -137,8 +137,11 @@ export function VideoTranscriptPanel({ assetId, sourceKey, active, durationSecon
     content = <>
       <p role="status">{transcript.stageLabel || "正在转录，关闭窗口后可回来查看。"}</p>
       {transcript.progressPercent != null && <div>
-        <progress aria-label="转录进度" className="w-full" max={100} value={transcript.progressPercent}/>
-        <span>{transcript.progressPercent}%</span>
+        <div className="media-progress-bar" role="progressbar" aria-label="转录进度"
+          aria-valuemin={0} aria-valuemax={100} aria-valuenow={transcript.progressPercent}>
+          <div className="media-progress-bar-fill" style={{ transform: `scaleX(${transcript.progressPercent / 100})` }}/>
+        </div>
+        <span className="tabular-nums">{transcript.progressPercent}%</span>
       </div>}
       {transcript.stageLabel && <p>关闭窗口后任务会在后台继续，可随时回来查看。</p>}
     </>;

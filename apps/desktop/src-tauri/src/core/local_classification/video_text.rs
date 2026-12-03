@@ -206,6 +206,41 @@ fn current_texts(db: &Connection, id: &str, sha: &str) -> AppResult<Vec<(String,
             available.push((kind, text));
         }
     }
+    if !available.iter().any(|(kind, _)| kind == "video_analysis") {
+        let mut shots = db.prepare(
+            "SELECT json_extract(sr.texts,'$[0]'), sr.facts FROM analyses vt
+             JOIN video_shot_results sr ON sr.plan_id=vt.id AND sr.visible=1
+             WHERE vt.asset_id=?1 AND vt.kind='video_shots' AND json_valid(vt.payload)
+             AND json_extract(vt.payload,'$.current')=1 AND json_extract(vt.payload,'$.sourceHash')=?2
+             AND json_valid(sr.texts) AND json_type(sr.texts,'$[0]')='text'
+             ORDER BY CAST(substr(sr.interval_id,1,instr(sr.interval_id,'-')-1) AS INTEGER), sr.interval_id",
+        )?;
+        let mut rows = shots.query(params![id, sha])?;
+        let mut descriptions = Vec::new();
+        while let Some(row) = rows.next()? {
+            let text: String = row.get(0)?;
+            if text.trim().is_empty() {
+                continue;
+            }
+            let mut parts = vec![text.trim().to_owned()];
+            let facts: Option<String> = row.get(1)?;
+            if let Some(facts) = facts.and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok()) {
+                for key in ["scene", "subjects", "actions", "mood", "colors"] {
+                    match &facts[key] {
+                        serde_json::Value::String(value) => parts.push(value.clone()),
+                        serde_json::Value::Array(values) => parts.extend(
+                            values.iter().filter_map(|v| v.as_str()).take(3).map(str::to_owned)
+                        ),
+                        _ => {}
+                    }
+                }
+            }
+            descriptions.push(parts.join(" · "));
+        }
+        if !descriptions.is_empty() {
+            available.push(("video_analysis".into(), descriptions.join("\n")));
+        }
+    }
     Ok(available)
 }
 
@@ -250,6 +285,37 @@ mod tests {
         fn revision(&self) -> TextRevision {
             TextRevision::capture(&self.db, "video").unwrap().unwrap()
         }
+    }
+
+    #[test]
+    fn shot_descriptions_follow_visible_intervals_and_whole_video_takes_priority() {
+        let fixture = Fixture::new();
+        let db = &fixture.db;
+        let sha = fingerprint(&fixture.path).unwrap();
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO analyses(id,asset_id,kind,payload,created_at) VALUES ('plan','video','video_shots',?1,1)",
+            [serde_json::json!({"sourceHash": sha, "current": true}).to_string()],
+        ).unwrap();
+        conn.execute_batch(r#"INSERT INTO video_shot_results(plan_id,interval_id,texts,facts,visible) VALUES
+            ('plan','10000-12000','["后一镜","首帧","运镜"]','{"scene":"海边"}',1),
+            ('plan','900-10000','["前一镜","",""]',null,1),
+            ('plan','0-10000','["旧切点","",""]',null,0);"#).unwrap();
+        drop(conn);
+        let initial = fixture.revision();
+        assert_eq!(initial.sources(db, "video").unwrap()["description"], "前一镜\n后一镜 · 海边");
+        db.conn.lock().unwrap().execute(
+            r#"UPDATE video_shot_results SET texts='["新描述","",""]' WHERE interval_id='900-10000'"#, []
+        ).unwrap();
+        let edited = fixture.revision();
+        assert_ne!(initial.inputs, edited.inputs);
+        assert!(initial.sources(db, "video").is_err());
+        db.conn.lock().unwrap().execute(
+            "UPDATE video_shot_results SET visible=0 WHERE interval_id='900-10000'", []
+        ).unwrap();
+        assert_ne!(edited.inputs, fixture.revision().inputs);
+        fixture.set_text("video_analysis", "整片描述");
+        assert_eq!(fixture.revision().sources(db, "video").unwrap()["description"], "整片描述");
     }
 
     #[test]
