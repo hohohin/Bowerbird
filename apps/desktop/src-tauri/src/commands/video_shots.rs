@@ -8,17 +8,20 @@ use crate::{
     error::{AppError, AppResult},
     media::probe,
 };
+use facts::{normalize_facts, parse_facts};
 use model::{interval_id, intervals, Layout, Results, Texts};
 pub use model::{Change, Cut, Kind, Plan};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
 use tauri::State;
 
+mod facts;
 pub(crate) mod jobs;
 mod media;
 mod model;
@@ -96,6 +99,18 @@ fn read_texts(conn: &Connection, plan_id: &str) -> AppResult<Results> {
     Ok(out)
 }
 fn to_plan(conn: &Connection, id: &str, h: Header) -> AppResult<Plan> {
+    let mut statement = conn.prepare(
+        "SELECT interval_id,facts FROM video_shot_results WHERE plan_id=?1 AND visible=1 AND facts IS NOT NULL",
+    )?;
+    let mut facts = BTreeMap::new();
+    for row in statement.query_map([id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })? {
+        let (key, raw) = row?;
+        if let Some(value) = parse_facts(&raw) {
+            facts.insert(key, value);
+        }
+    }
     let hard_cuts_detected = h.has_detected_hard_cuts();
     Ok(Plan {
         source_hash: h.source_hash,
@@ -104,6 +119,7 @@ fn to_plan(conn: &Connection, id: &str, h: Header) -> AppResult<Plan> {
         cuts: h.layout.cuts,
         selected: h.layout.selected,
         results: read_texts(conn, id)?,
+        facts,
         threshold: h.threshold,
         hard_cuts_detected,
         can_undo: h.undo.is_some(),
@@ -366,6 +382,7 @@ fn update(
     tx.commit()?;
     Ok(plan)
 }
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn apply_result(
     db: &Database,
     asset: &str,
@@ -374,6 +391,19 @@ pub(super) fn apply_result(
     task_key: &str,
     texts: Texts,
     expected: Option<&Texts>,
+) -> AppResult<()> {
+    apply_result_with_facts(db, asset, hash, shot, task_key, texts, expected, None)
+}
+
+pub(super) fn apply_result_with_facts(
+    db: &Database,
+    asset: &str,
+    hash: &str,
+    shot: &str,
+    task_key: &str,
+    texts: Texts,
+    expected: Option<&Texts>,
+    facts: Option<Value>,
 ) -> AppResult<()> {
     let path = source(db, asset, SourceUsage::VideoAnalysis)?;
     let mut conn = db.conn.lock().unwrap();
@@ -405,8 +435,12 @@ pub(super) fn apply_result(
         if previous.as_ref() != expected {
             return Err(invalid("镜头内容已编辑，已保留原任务回执"));
         }
-        tx.execute("INSERT INTO video_shot_results(plan_id,interval_id,texts,visible) VALUES(?1,?2,?3,1) ON CONFLICT(plan_id,interval_id) DO UPDATE SET texts=excluded.texts,visible=1",
-            params![id,shot,serde_json::to_string(&texts)?])?;
+        let facts = facts
+            .as_ref()
+            .and_then(normalize_facts)
+            .map(|v| v.to_string());
+        tx.execute("INSERT INTO video_shot_results(plan_id,interval_id,texts,visible,facts) VALUES(?1,?2,?3,1,?4) ON CONFLICT(plan_id,interval_id) DO UPDATE SET texts=excluded.texts,visible=1,facts=excluded.facts",
+            params![id,shot,serde_json::to_string(&texts)?,facts])?;
         tx.execute(
             "INSERT INTO video_shot_applied_tasks(plan_id,task_key,interval_id) VALUES(?1,?2,?3)",
             params![id, task_key, shot],
@@ -445,6 +479,7 @@ pub async fn video_shots_detect(
     source_hash: String,
     revision: i64,
     threshold: f64,
+    background: Option<bool>,
 ) -> AppResult<Vec<Cut>> {
     model::valid_threshold(threshold)?;
     let path = source(&db, &asset_id, SourceUsage::VideoAnalysis)?;
@@ -452,7 +487,7 @@ pub async fn video_shots_detect(
     if h.revision != revision {
         return Err(invalid("分镜已变化，请刷新"));
     }
-    let cuts = media::detect(&path, &h, threshold).await?;
+    let cuts = media::detect(&path, &h, threshold, background.unwrap_or(false)).await?;
     let (_, now) = matching(&db.conn.lock().unwrap(), &asset_id, &path, &source_hash)?;
     if now.revision != revision {
         return Err(invalid("检测期间分镜已更新，请重新检测"));

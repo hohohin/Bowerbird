@@ -71,6 +71,75 @@ pub(super) fn replay(
     .transpose()
 }
 
+fn shot_search_text(descriptions: &[String; 3], facts: Option<&Value>) -> String {
+    let descriptions = descriptions.join(" ");
+    let Some(facts) = facts.and_then(Value::as_object) else {
+        return descriptions;
+    };
+    let joined = |key| {
+        facts
+            .get(key)?
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .filter(|text| !text.is_empty())
+    };
+    let prefix = [
+        facts
+            .get("shot_size")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        facts
+            .get("camera_motion")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        joined("subjects"),
+        joined("season_holiday"),
+        facts.get("usability").map(|score| format!("可用{score}")),
+        joined("quality_issues").map(|issues| format!("问题:{issues}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("·");
+    let mut text = if prefix.is_empty() {
+        descriptions
+    } else {
+        format!("{prefix} | {descriptions}")
+    };
+    for key in [
+        "scene",
+        "actions",
+        "lighting",
+        "mood",
+        "colors",
+        "on_screen_text",
+    ] {
+        if let Some(value) = facts.get(key) {
+            if let Some(value) = value.as_str() {
+                text.push(' ');
+                text.push_str(value);
+            } else if let Some(items) = value.as_array() {
+                for item in items.iter().filter_map(Value::as_str) {
+                    text.push(' ');
+                    text.push_str(item);
+                }
+            }
+        }
+    }
+    for key in ["product_visible", "people_count"] {
+        if let Some(value) = facts.get(key) {
+            text.push_str(&format!(" {key}={value}"));
+        }
+    }
+    text
+}
+
 fn search(
     db: &Database,
     project: &str,
@@ -107,7 +176,8 @@ fn search(
             if let Ok((_, plan)) = video_shots::current_plan(db, &asset, &hash) {
                 for (id, descriptions) in &plan.results {
                     if let Some(range) = plan.interval(id) {
-                        consider(&mut found, &terms, "shot", range, &descriptions.join(" "));
+                        let text = shot_search_text(descriptions, plan.facts.get(id));
+                        consider(&mut found, &terms, "shot", range, &text);
                     }
                 }
             }

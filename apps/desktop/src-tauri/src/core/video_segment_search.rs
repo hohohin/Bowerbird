@@ -126,8 +126,10 @@ impl SequenceScope {
         let mut keyword = Vec::new();
         for term in terms {
             keyword.push("(instr(lower(v.payload),?)>0 OR (v.kind='video_shots' AND EXISTS (
-                SELECT 1 FROM video_shot_results sr WHERE sr.plan_id=v.id AND sr.visible=1 AND instr(lower(sr.texts),?)>0)))");
-            params.extend([Value::Text(term.clone()), Value::Text(term.clone())]);
+                SELECT 1 FROM video_shot_results sr WHERE sr.plan_id=v.id AND sr.visible=1
+                AND (instr(lower(sr.texts),?)>0 OR instr(lower(COALESCE(sr.facts,'')),?)>0))))",
+            );
+            params.extend(std::iter::repeat_n(Value::Text(term.clone()), 3));
         }
         let keyword = keyword.join(" OR ");
         let sql = format!(

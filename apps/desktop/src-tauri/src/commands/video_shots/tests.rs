@@ -38,7 +38,7 @@ async fn local_scene_and_frame_smoke() {
     let plan = get(&db, "v").unwrap();
     assert_eq!(plan.duration_ms, 2000);
     let (_, h) = matching(&db.conn.lock().unwrap(), "v", &path, &plan.source_hash).unwrap();
-    let cuts = media::detect(&path, &h, 0.3).await.unwrap();
+    let cuts = media::detect(&path, &h, 0.3, false).await.unwrap();
     assert_eq!(
         cuts,
         vec![Cut {
@@ -46,6 +46,7 @@ async fn local_scene_and_frame_smoke() {
             kind: Kind::Scene
         }]
     );
+    assert_eq!(media::detect(&path, &h, 0.3, true).await.unwrap(), cuts);
     let frame = media::frame(&path, tmp.path(), 1000, &h.version)
         .await
         .unwrap();
@@ -205,10 +206,89 @@ fn stale_source_guard_rejects_trim_and_stale_plan_updates() {
 }
 
 #[test]
+fn normalizes_only_supported_facts_and_enforces_field_limits() {
+    use serde_json::json;
+
+    assert_eq!(
+        normalize_facts(&json!({
+            "shot_size": " 中景 ", "camera_motion": "  环绕 ",
+            "subjects": [" 茶杯 ", null, " ", "雪人"],
+            "actions": ["倒茶"], "scene": " 节日橱窗 ", "lighting": " 冷光 ",
+            "mood": ["温馨"], "colors": ["红色"], "season_holiday": [" 圣诞 "],
+            "on_screen_text": [" 节日快乐 "], "product_visible": false, "people_count": 50,
+            "quality_issues": [" 水印 ", "未知", "过暗", 1, "水印"],
+            "usability": 5, "unknown": "ignored"
+        })),
+        Some(json!({
+            "shot_size": "中景", "camera_motion": "环绕",
+            "subjects": ["茶杯", "雪人"], "actions": ["倒茶"], "scene": "节日橱窗",
+            "lighting": "冷光", "mood": ["温馨"], "colors": ["红色"], "season_holiday": ["圣诞"],
+            "on_screen_text": ["节日快乐"], "product_visible": false, "people_count": 20,
+            "quality_issues": ["水印", "过暗"], "usability": 5
+        }))
+    );
+    assert_eq!(
+        normalize_facts(&json!({"people_count": 0, "usability": 1.0})),
+        Some(json!({"people_count": 0, "usability": 1}))
+    );
+    assert_eq!(
+        normalize_facts(&json!({"shot_size": "\u{feff}中景", "scene": "\u{0085}"})),
+        Some(json!({"shot_size": "中景", "scene": "\u{0085}"}))
+    );
+    for invalid in [
+        json!(null),
+        json!(["特写"]),
+        json!({"other": true, "shot_size": "不明", "camera_motion": ["固定"], "scene": "  ",
+               "subjects": [null, 1, " "], "colors": "红色", "on_screen_text": [],
+               "product_visible": "true", "people_count": -1, "usability": 6,
+               "quality_issues": ["噪点"]}),
+        json!({"people_count": 1.5, "usability": 2.5}),
+        json!({"people_count": "2", "usability": 0}),
+    ] {
+        assert_eq!(normalize_facts(&invalid), None);
+    }
+    let long = format!("  {}  ", "镜🎥".repeat(24));
+    for (key, max_chars) in [("scene", 40), ("lighting", 20)] {
+        let actual = normalize_facts(&json!({(key): long})).unwrap();
+        assert_eq!(actual[key], "镜🎥".repeat(max_chars / 2));
+    }
+    for (key, max_items, max_chars) in [
+        ("subjects", 6, 20),
+        ("actions", 6, 20),
+        ("mood", 4, 12),
+        ("colors", 4, 12),
+        ("season_holiday", 4, 12),
+        ("on_screen_text", 6, 40),
+    ] {
+        let mut items = vec![json!(null), json!(" "), json!(true)];
+        items.extend((0..8).map(|i| json!(format!("{i} {long}"))));
+        let actual = normalize_facts(&json!({(key): items})).unwrap();
+        let expected: Vec<_> = (0..max_items)
+            .map(|i| format!("{i}   {}", "镜🎥".repeat((max_chars - 4) / 2)))
+            .collect();
+        assert_eq!(actual[key], json!(expected));
+    }
+}
+
+#[test]
 fn protects_edits_paid_results_and_undo_inside_one_transaction() {
+    use serde_json::json;
+
     let (_tmp, db, _path, hash) = fixture();
     let shot = "0-15000";
-    apply_result(&db, "v", &hash, shot, "task1", texts("初始"), None).unwrap();
+    let facts = json!({"season_holiday": ["圣诞"], "shot_size": "中景"});
+    apply_result_with_facts(
+        &db,
+        "v",
+        &hash,
+        shot,
+        "task1",
+        texts("初始"),
+        None,
+        Some(json!({"season_holiday": [" 圣诞 "], "shot_size": "中景", "extra": true})),
+    )
+    .unwrap();
+    assert_eq!(current_plan(&db, "v", &hash).unwrap().1.facts[shot], facts);
     let p = update(
         &db,
         "v",
@@ -220,11 +300,21 @@ fn protects_edits_paid_results_and_undo_inside_one_transaction() {
         },
     )
     .unwrap();
-    apply_result(&db, "v", &hash, shot, "task1", texts("初始"), None).unwrap();
-    assert_eq!(
-        current_plan(&db, "v", &hash).unwrap().1.results[shot],
-        texts("手改")
-    );
+    assert_eq!(p.facts[shot], facts);
+    apply_result_with_facts(
+        &db,
+        "v",
+        &hash,
+        shot,
+        "task1",
+        texts("旧回执"),
+        None,
+        Some(json!({"shot_size": "近景"})),
+    )
+    .unwrap();
+    let plan = current_plan(&db, "v", &hash).unwrap().1;
+    assert_eq!(plan.results[shot], texts("手改"));
+    assert_eq!(plan.facts[shot], facts);
     let merge = |confirmed| Change::Cuts {
         cuts: vec![],
         threshold: None,
@@ -234,6 +324,7 @@ fn protects_edits_paid_results_and_undo_inside_one_transaction() {
     assert!(update(&db, "v", &hash, p.revision, merge(vec![])).is_err());
     let p = update(&db, "v", &hash, p.revision, merge(vec![shot.into()])).unwrap();
     assert!(p.results.is_empty());
+    assert!(p.facts.is_empty());
     assert!(p.can_undo);
     let after = "0-30000";
     apply_result(&db, "v", &hash, after, "task2", texts("新分镜"), None).unwrap();
@@ -256,6 +347,7 @@ fn protects_edits_paid_results_and_undo_inside_one_transaction() {
     )
     .unwrap();
     assert_eq!(undo.results[shot], texts("手改"));
+    assert_eq!(undo.facts[shot], facts);
     assert_eq!(undo.selected, vec![shot.to_string()]);
     assert!(!undo.can_undo);
     assert!(apply_result(
@@ -268,7 +360,8 @@ fn protects_edits_paid_results_and_undo_inside_one_transaction() {
         Some(&texts("初始"))
     )
     .is_err());
-    apply_result(
+    let rerun_facts = json!({"camera_motion": "推"});
+    apply_result_with_facts(
         &db,
         "v",
         &hash,
@@ -276,13 +369,13 @@ fn protects_edits_paid_results_and_undo_inside_one_transaction() {
         "rerun",
         texts("新结果"),
         Some(&texts("手改")),
+        Some(rerun_facts.clone()),
     )
     .unwrap();
     apply_result(&db, "v", &hash, shot, "task1", texts("旧回执"), None).unwrap();
-    assert_eq!(
-        current_plan(&db, "v", &hash).unwrap().1.results[shot],
-        texts("新结果")
-    );
+    let plan = current_plan(&db, "v", &hash).unwrap().1;
+    assert_eq!(plan.results[shot], texts("新结果"));
+    assert_eq!(plan.facts[shot], rerun_facts);
 }
 
 #[test]

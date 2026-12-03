@@ -2,9 +2,26 @@ import type { VideoTranscript } from "./videoTranscript";
 
 export type Cut = { at: number; kind: "scene" | "manual" | "long" };
 export type ShotTexts = [string, string, string];
+export type ShotFacts = {
+  shot_size?: "大远景" | "远景" | "全景" | "中景" | "近景" | "特写" | "大特写";
+  camera_motion?: "固定" | "推" | "拉" | "摇" | "移" | "跟" | "升降" | "环绕" | "手持" | "变焦";
+  subjects?: string[];
+  actions?: string[];
+  scene?: string;
+  lighting?: string;
+  mood?: string[];
+  colors?: string[];
+  season_holiday?: string[];
+  on_screen_text?: string[];
+  product_visible?: boolean;
+  people_count?: number;
+  quality_issues?: ("抖动" | "模糊" | "过暗" | "过曝" | "黑场" | "水印" | "遮挡" | "低清")[];
+  usability?: 1 | 2 | 3 | 4 | 5;
+};
 export type ShotPlan = {
   sourceHash: string; revision: number; durationMs: number; threshold: number; hardCutsDetected: boolean;
   cuts: Cut[]; selected: string[]; results: Record<string, ShotTexts>; canUndo: boolean; undoCuts: Cut[] | null;
+  facts?: Record<string, ShotFacts>;
 };
 export type ShotChange =
   | { type: "cuts"; cuts: Cut[]; threshold?: number; confirmed: string[]; suppressedAt?: number }

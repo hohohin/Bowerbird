@@ -60,6 +60,18 @@ pub(crate) fn command(path: &Path) -> Command {
     command
 }
 
+pub(crate) fn background_command(path: &Path) -> Command {
+    let command = command(path);
+    #[cfg(target_os = "windows")]
+    let command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = command;
+        command.creation_flags(0x08000000 | 0x00004000);
+        command
+    };
+    command
+}
+
 pub(crate) fn spawn_error(tool: Tool, path: &Path, error: std::io::Error) -> AppError {
     AppError::Media(format!(
         "{} 已定位但无法启动：{}（{error}）",

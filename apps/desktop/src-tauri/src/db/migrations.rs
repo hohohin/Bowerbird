@@ -119,6 +119,7 @@ pub fn migrations() -> Migrations<'static> {
         ),
         M::up(include_str!("../../sql/0066_canvas_video_sequences.sql")),
         M::up(include_str!("../../sql/0067_canvas_sequence_voice_track.sql")),
+        M::up(include_str!("../../sql/0068_video_shot_facts.sql")),
     ])
 }
 
@@ -288,6 +289,42 @@ fn backfill_asset_reference_counts(tx: &rusqlite::Transaction) -> rusqlite_migra
 #[cfg(test)]
 mod tests {
     #[test]
+    fn shot_facts_upgrade_preserves_existing_results_and_receipts() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        let migrations = super::migrations();
+        migrations.to_version(&mut conn, 67).unwrap();
+        conn.execute_batch(
+            "INSERT INTO assets(id,name,store_path) VALUES('v','video','video.mp4');
+             INSERT INTO analyses(id,asset_id,kind,payload) VALUES('p','v','video_shots','{}');
+             INSERT INTO video_shot_results(plan_id,interval_id,texts,visible)
+                VALUES('p','0-5000','[\"d\",\"f\",\"m\"]',1);
+             INSERT INTO video_shot_receipts(asset_id,source_hash,shot_id,task_key,result)
+                VALUES('v','hash','0-5000','key','[\"d\",\"f\",\"m\"]');",
+        )
+        .unwrap();
+        migrations.to_version(&mut conn, 68).unwrap();
+        for (table, texts) in [
+            ("video_shot_results", "texts"),
+            ("video_shot_receipts", "result"),
+        ] {
+            let row: (String, Option<String>) = conn
+                .query_row(&format!("SELECT {texts},facts FROM {table}"), [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .unwrap();
+            assert_eq!(row, (r#"["d","f","m"]"#.into(), None));
+            let column_type: String = conn
+                .query_row(
+                    &format!("SELECT type FROM pragma_table_info('{table}') WHERE name='facts'"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(column_type, "TEXT");
+        }
+    }
+
+    #[test]
     fn voice_track_upgrades_real_0066_database_without_changing_sequence_history() {
         let dir=tempfile::tempdir().unwrap();
         let path=dir.path().join("canvas.sqlite");
@@ -366,7 +403,11 @@ mod tests {
         }
 
         ms.to_latest(&mut conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 67);
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            68
+        );
         let verify = |conn: &rusqlite::Connection| {
             for (index, (id, document, expected)) in fixtures.iter().enumerate() {
                 let revision = (index + 1) as i64;

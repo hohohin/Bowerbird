@@ -119,18 +119,37 @@ fn durable_original_attempt_stop_and_receipt_survive_reopen() {
     store::create(&db, asset, &q).unwrap();
     assert!(store::create(&db, asset, &q).is_err());
     store::stop(&db, asset, &hash).unwrap();
+    let result = ["camera".into(), "frame".into(), "action".into()];
+    let key = &q.items[0].key;
+    store::remember(&db, asset, &hash, shot, key, &result, None).unwrap();
+    assert_eq!(
+        store::cached(&db, asset, &hash, shot).unwrap(),
+        Some((key.clone(), result.clone(), None))
+    );
+    let facts = json!({"season_holiday": ["圣诞"]});
+    for _ in 0..2 {
+        store::remember(&db, asset, &hash, shot, key, &result, Some(&facts)).unwrap();
+    }
     drop(db);
     let db = Database::open(&path).unwrap();
     let (mut recovered, stop) = store::load(&db, asset, &hash).unwrap().unwrap();
     assert!(stop);
     assert_eq!(recovered.items[0].key, q.items[0].key);
-    let result = ["camera".into(), "frame".into(), "action".into()];
-    for _ in 0..2 {
-        store::remember(&db, asset, &hash, shot, &q.items[0].key, &result).unwrap();
-    }
     assert_eq!(
-        store::cached(&db, asset, &hash, shot).unwrap().unwrap().1,
-        result
+        store::cached(&db, asset, &hash, shot).unwrap(),
+        Some((key.clone(), result.clone(), Some(facts)))
+    );
+    db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE video_shot_receipts SET facts='malformed' WHERE task_key=?1",
+            [key],
+        )
+        .unwrap();
+    assert_eq!(
+        store::cached(&db, asset, &hash, shot).unwrap(),
+        Some((key.clone(), result, None))
     );
     assert!(store::cached(&db, asset, "replacement", shot)
         .unwrap()

@@ -1,4 +1,5 @@
 use super::*;
+use crate::commands::video_shots::parse_facts;
 use rusqlite::{params, OptionalExtension};
 
 pub(super) fn cached(
@@ -6,12 +7,20 @@ pub(super) fn cached(
     asset: &str,
     hash: &str,
     shot: &str,
-) -> AppResult<Option<(String, [String; 3])>> {
-    let row:Option<(String,String)> = db.conn.lock().unwrap().query_row(
-        "SELECT task_key,result FROM video_shot_receipts WHERE asset_id=? AND source_hash=? AND shot_id=?",
-        params![asset,hash,shot], |r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-    row.map(|(key, json)| Ok((key, serde_json::from_str(&json)?)))
-        .transpose()
+) -> AppResult<Option<(String, [String; 3], Option<Value>)>> {
+    let row = db.conn.lock().unwrap().query_row(
+        "SELECT task_key,result,facts FROM video_shot_receipts WHERE asset_id=? AND source_hash=? AND shot_id=?",
+        params![asset,hash,shot],
+        |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
+    ).optional()?;
+    row.map(|(key, json, facts)| {
+        Ok((
+            key,
+            serde_json::from_str(&json)?,
+            facts.as_deref().and_then(parse_facts),
+        ))
+    })
+    .transpose()
 }
 
 pub(super) fn remember(
@@ -21,10 +30,11 @@ pub(super) fn remember(
     shot: &str,
     key: &str,
     texts: &[String; 3],
+    facts: Option<&Value>,
 ) -> AppResult<()> {
-    db.conn.lock().unwrap().execute("INSERT INTO video_shot_receipts(asset_id,source_hash,shot_id,task_key,result) VALUES(?,?,?,?,?)
-        ON CONFLICT(asset_id,source_hash,shot_id) DO UPDATE SET task_key=excluded.task_key,result=excluded.result",
-        params![asset,hash,shot,key,serde_json::to_string(texts)?])?;
+    db.conn.lock().unwrap().execute("INSERT INTO video_shot_receipts(asset_id,source_hash,shot_id,task_key,result,facts) VALUES(?,?,?,?,?,?)
+        ON CONFLICT(asset_id,source_hash,shot_id) DO UPDATE SET task_key=excluded.task_key,result=excluded.result,facts=excluded.facts",
+        params![asset,hash,shot,key,serde_json::to_string(texts)?,facts.map(Value::to_string)])?;
     Ok(())
 }
 

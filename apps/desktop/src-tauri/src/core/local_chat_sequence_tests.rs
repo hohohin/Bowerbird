@@ -45,6 +45,24 @@ fn local_chat_sequence_search_assembly_edit_replay_and_undo() {
                 params![plan,asset,header.to_string()]).unwrap();
             conn.execute("INSERT INTO video_shot_results(plan_id,interval_id,texts,visible) VALUES(?1,'0-5000',?2,1),(?1,'5000-8000',?3,0)",
                 params![plan,json!(["绿茶镜头","茶席","窗边"]).to_string(),json!(["保密描述","",""]).to_string()]).unwrap();
+            if i == 0 {
+                let facts = json!({
+                    "shot_size": "中景", "camera_motion": "推", "subjects": ["茶杯","礼盒"],
+                    "season_holiday": ["冬季","圣诞"], "usability": 4, "quality_issues": ["水印","过暗"],
+                    "scene": "橱窗", "actions": ["整理"], "lighting": "NEON", "mood": ["温馨"],
+                    "colors": ["绯红"], "on_screen_text": ["窗花"], "product_visible": false, "people_count": 2
+                });
+                let long_texts = json!(["绿茶镜头", "茶席", "窗边".repeat(120)]);
+                conn.execute(
+                    "UPDATE video_shot_results SET facts=?2,texts=?3 WHERE plan_id=?1 AND visible=1",
+                    params![plan, facts.to_string(), long_texts.to_string()],
+                ).unwrap();
+                conn.execute(
+                    "UPDATE video_shot_results SET facts=?2 WHERE plan_id=?1 AND visible=0",
+                    params![plan, json!({"scene":"隐蔽场景"}).to_string()],
+                )
+                .unwrap();
+            }
         }
         let mut record = json!(registration);
         record.as_object_mut().unwrap().extend(
@@ -76,13 +94,37 @@ fn local_chat_sequence_search_assembly_edit_replay_and_undo() {
     assert_eq!(shots["hits"][2]["segments"][0]["source"], "shot");
     assert_eq!(shots["hits"][2]["segments"][0]["outMs"], 5000);
     assert_eq!(
+        shots["hits"][2]["segments"][0]["summary"],
+        "绿茶镜头 茶席 窗边"
+    );
+    for keyword in ["圣诞", "neon", "窗花", "product_visible", "people_count"] {
+        let facts = dispatch(
+            &db,
+            id,
+            turn,
+            keyword,
+            "search_library_video_segments",
+            &json!({"queries":[keyword,"不存在的词"]}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(facts["hits"].as_array().unwrap().len(), 1);
+        let segment = &facts["hits"][0]["segments"][0];
+        assert_eq!(segment["source"], "shot");
+        assert_eq!(segment["outMs"], 5000);
+        let summary = segment["summary"].as_str().unwrap();
+        assert!(summary
+            .starts_with("中景·推·茶杯/礼盒·冬季/圣诞·可用4·问题:水印/过暗 | 绿茶镜头 茶席 窗边"));
+        assert_eq!(summary.chars().count(), 200);
+    }
+    assert_eq!(
         dispatch(
             &db,
             id,
             turn,
             "hidden",
             "search_library_video_segments",
-            &json!({"queries":["保密描述"]}),
+            &json!({"queries":["保密描述","隐蔽场景"]}),
             false
         )
         .unwrap()["hits"],

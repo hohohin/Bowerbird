@@ -13,8 +13,13 @@ use tokio::{process::Command, sync::Semaphore};
 
 static DECODERS: Semaphore = Semaphore::const_new(2);
 
-fn ffmpeg() -> AppResult<Command> {
-    let mut cmd = Command::from(tools::command(tools::resolve(Tool::Ffmpeg)?));
+fn ffmpeg(background: bool) -> AppResult<Command> {
+    let path = tools::resolve(Tool::Ffmpeg)?;
+    let mut cmd = Command::from(if background {
+        tools::background_command(path)
+    } else {
+        tools::command(path)
+    });
     cmd.kill_on_drop(true)
         .args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
     Ok(cmd)
@@ -43,7 +48,7 @@ pub(super) async fn frame(
     if target.exists() {
         return Ok(target);
     }
-    let mut cmd = ffmpeg()?;
+    let mut cmd = ffmpeg(false)?;
     cmd.args(["-ss", &format!("{:.3}", start as f64 / 1000.0), "-i"])
         .arg(path)
         .args([
@@ -81,7 +86,12 @@ pub(super) async fn frame(
     Ok(target)
 }
 
-pub(super) async fn detect(path: &Path, h: &Header, threshold: f64) -> AppResult<Vec<Cut>> {
+pub(super) async fn detect(
+    path: &Path,
+    h: &Header,
+    threshold: f64,
+    background: bool,
+) -> AppResult<Vec<Cut>> {
     const WINDOW: i64 = 300_000;
     let mut cuts = h
         .layout
@@ -97,7 +107,10 @@ pub(super) async fn detect(path: &Path, h: &Header, threshold: f64) -> AppResult
         // Include a prior second so the first frame in the window has a predecessor for the scene score.
         let seek = (start - 1000).max(0);
         let end = start.saturating_add(WINDOW).min(h.duration_ms);
-        let mut cmd = ffmpeg()?;
+        let mut cmd = ffmpeg(background)?;
+        if background {
+            cmd.args(["-threads", "2"]);
+        }
         cmd.args([
             "-copyts",
             "-start_at_zero",

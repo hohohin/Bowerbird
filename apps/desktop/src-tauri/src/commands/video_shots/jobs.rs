@@ -1,4 +1,4 @@
-use super::{apply_result, checked_plan, current_plan};
+use super::{apply_result_with_facts, checked_plan, current_plan, normalize_facts};
 use crate::{
     cloud::{AuthClient, CloudClient},
     commands::video_analysis::jobs::transport::{self, Manifest, Service},
@@ -420,7 +420,7 @@ async fn run(
             .join("video-shots")
             .join(&q.id)
             .join(format!("{i}.mp4"));
-        let (key, texts) = if item.cache {
+        let (key, texts, facts) = if item.cache {
             store::cached(db, asset, hash, &item.id)?.ok_or_else(|| err("已付费回执缺失"))?
         } else {
             let id = item.id.clone();
@@ -450,13 +450,21 @@ async fn run(
                 }
                 let reply = remote(db, svc, asset, q, &scratch).await;
                 let _ = app.emit("cloud://shot-balance-changed", &q.quote.owner);
-                let texts = reply?;
-                store::remember(db, asset, &q.quote.source_hash, &id, &key, &texts)?;
-                (key, texts)
+                let (texts, facts) = reply?;
+                store::remember(
+                    db,
+                    asset,
+                    &q.quote.source_hash,
+                    &id,
+                    &key,
+                    &texts,
+                    facts.as_ref(),
+                )?;
+                (key, texts, facts)
             }
         };
         let item = &q.items[i];
-        apply_result(
+        apply_result_with_facts(
             db,
             asset,
             &q.quote.source_hash,
@@ -464,6 +472,7 @@ async fn run(
             &key,
             texts,
             item.expected.as_ref(),
+            facts,
         )?;
         let _ = tokio::fs::remove_file(&scratch).await;
         q.cursor += 1;
@@ -482,7 +491,7 @@ async fn remote(
     asset: &str,
     q: &mut Queue,
     scratch: &std::path::Path,
-) -> AppResult<[String; 3]> {
+) -> AppResult<([String; 3], Option<Value>)> {
     let i = q.cursor;
     let prepare = json!({"action":"library-shot-prepare","source_sha256":q.quote.source_hash,
         "idempotency_key":q.items[i].key,"expected_milli":q.items[i].milli,"pricing_version":q.quote.pricing_version,
@@ -582,11 +591,12 @@ async fn remote(
                         .map(str::to_owned)
                         .ok_or_else(|| err("分镜结果字段缺失，请按原任务恢复"))
                 };
-                return Ok([
+                let texts = [
                     field("description")?,
                     field("first_frame_prompt")?,
                     field("motion_prompt")?,
-                ]);
+                ];
+                return Ok((texts, normalize_facts(&result["facts"])));
             }
             _ => poll_pending(
                 &value,

@@ -1,6 +1,7 @@
 use super::invalid;
 use crate::error::AppResult;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub type Texts = [String; 3];
@@ -34,6 +35,7 @@ pub struct Plan {
     pub cuts: Vec<Cut>,
     pub selected: Vec<String>,
     pub results: Results,
+    pub facts: BTreeMap<String, Value>,
     pub threshold: f64,
     pub hard_cuts_detected: bool,
     pub can_undo: bool,

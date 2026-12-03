@@ -40,7 +40,7 @@
 | 生成与理解 Provider | `codex/mod.rs`（`GenProvider`／`resolve_gen_provider`）、`codex/understand.rs`（`UnderstandProvider`） | 免费仅 Cloud，本机 CLI 受 `FeaturePolicy` 门控；本机 CLI 用独立凭据 |
 | 生成任务队列与恢复 | `core/task_queue.rs`（`GenJob`）、`core/generation_worker.rs`、`codex/progress.rs` | 未知上游结果不自动重发；Agent Run 有独立租约不塞入 `GenJob` |
 | 原件解析、入库与安全删除 | `core/external_files.rs`（`resolve_asset_original`）、`core/ingest.rs`、`core/file_intake.rs`、`core/folder_connections.rs`（`preview_asset_originals`／`trash_asset_original`）、`core/missing_originals.rs` | 物理删除走系统回收站确认协议；断联可见性由 `core/material_catalog.rs` 统一过滤 |
-| 媒体探测、缩略图与 FFmpeg | `media/probe.rs`、`media/thumb.rs`、`media/tools.rs`（`resolve`／`command`） | 禁止裸写字符串 `ffmpeg`/`ffprobe` 绕过统一探测与 Windows 无窗处理 |
+| 媒体探测、缩略图与 FFmpeg | `media/probe.rs`、`media/thumb.rs`、`media/tools.rs`（`resolve`／`command`／`background_command`） | 禁止裸写字符串 `ffmpeg`/`ffprobe` 绕过统一探测与 Windows 无窗处理。后台媒体任务可用 `background_command`，在 Windows 无窗、低于正常优先级启动，其他平台沿用 `command`。 |
 | 文本／办公原件与以文搜图 | `core/text_documents.rs`、`core/office_documents.rs`、`commands/semantic_search.rs`、`core/semantic_search/` | 仅传 asset ID；语义索引校准与模型门槛见 `core/semantic_search/model/README.md` |
 | 对话建卡与播放线受控工具 | `commands/local_chat.rs`、`core/local_chat_cards.rs`、`commands/local_chat_sequence.rs` | 共享工具定义见 `apps/cloud/supabase/functions/_shared/chat-card-tool.json` 与 `chat-video-sequence-tools.json` |
 | 本机 Cloud 通信与权益 | `cloud/client.rs`、`cloud/auth.rs`（`send_authorized`）、`cloud/entitlement.rs`、`cloud/policy.rs` | 闭集路由与官网共用 `website/cloud-routes.json`，未知接口不得直连 |
