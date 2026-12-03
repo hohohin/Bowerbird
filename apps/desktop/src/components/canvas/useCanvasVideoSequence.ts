@@ -31,6 +31,9 @@ export function useCanvasVideoSequence(options: Options) {
     const [rows, setRows] = useState<Sequence[]>([]);
     const [chosen, setChosen] = useState<string | null>(null);
     const [selectedSlotId, setSelected] = useState<string | null>(null);
+    const [selectionRequest, requestSelection] = useState(0);
+    const [remembered, setRemembered] = useState<{ sequenceId: string; slotId: string | null } | null>(null);
+    const closeSerial = useRef(0);
     const [playingSlot, setPlaying] = useState<string | null>(null);
     const [follow, setFollow] = useState(false);
     const [playRequest, setPlayRequest] = useState(0);
@@ -66,6 +69,7 @@ export function useCanvasVideoSequence(options: Options) {
         setPlayRequest(0);
         setChosen(sequence.id);
         setSelected(slotId);
+        requestSelection(request => request + 1);
         const slot = sequence.slots.find(s => s.id === slotId);
         if (focus && slot)
             latest.current.focusCard(slot.primaryNodeId, true);
@@ -78,6 +82,7 @@ export function useCanvasVideoSequence(options: Options) {
         setRows([]);
         setChosen(null);
         setSelected(null);
+        setRemembered(null);
         setPlaying(null);
         setPlayRequest(0);
         cancel();
@@ -122,6 +127,7 @@ export function useCanvasVideoSequence(options: Options) {
         return () => { live = false; window.removeEventListener("canvas-video-sequence:open", open); clearTimeout(timer); for (const stop of stops) void stop.then(fn => fn()).catch(() => {}); };
     }, [options.projectId, options.routeRevision]);
     async function commit(project: string, id: string | null, revision: number | null, op: SequenceEditOp, record = true) {
+        const closeAtStart = closeSerial.current;
         await latest.current.beforeWrite();
         if (!current(project))
             throw Error("项目已切换");
@@ -134,7 +140,7 @@ export function useCanvasVideoSequence(options: Options) {
             const other = cache.current.filter(s => s.id !== result.sequenceId);
             cache.current = changed ? [changed, ...other] : other;
             setRows(cache.current);
-            if (changed) { setPlayRequest(0); setChosen(changed.id); }
+            if (changed && closeAtStart === closeSerial.current) { setPlayRequest(0); setChosen(changed.id); }
             // Re-read secondary chains and isolated endpoints changed by the same transaction.
             await refresh(project).catch(latest.current.onError);
         }
@@ -195,6 +201,12 @@ export function useCanvasVideoSequence(options: Options) {
     }
     const all = rows.filter(s => !s.loose);
     const active = all.find(s => s.id === chosen) ?? null;
+    const reopenChoice = all.find(s => s.id === remembered?.sequenceId) ?? all[0];
+    function reopen() {
+        if (!reopenChoice) return;
+        const slot = reopenChoice.slots.find(s => s.id === remembered?.slotId) ?? reopenChoice.slots[0];
+        select(reopenChoice, slot?.id ?? null, false);
+    }
     function edit(id: string, op: SequenceEditOp, revision?: number) {
         const project = latest.current.projectId;
         if (!project)
@@ -242,10 +254,14 @@ export function useCanvasVideoSequence(options: Options) {
                 latest.current.focusCard(s.primaryNodeId, true);
         }
     }
-    return { refresh, all, active, selectedSlotId, playingSlot, follow, setFollow, playRequest, draftId, cancel, createFromCards, clickCard, edit, history, playback,
+    return { refresh, all, active, selectedSlotId, selectionRequest, reopenChoice, reopen, playingSlot, follow, setFollow, playRequest, draftId, cancel, createFromCards, clickCard, edit, history, playback,
         focusSource: (nodeId: string) => latest.current.focusCard(nodeId, true),
         open: (seq: Sequence, slot?: string) => select(seq, slot ?? null, false), choose: (id: string) => { setPlayRequest(0); setChosen(id); setSelected(null); },
-        close: () => { setPlayRequest(0); setChosen(null); setSelected(null); setPlaying(null); },
+        close: () => {
+            if (chosen) setRemembered({ sequenceId: chosen, slotId: selectedSlotId });
+            closeSerial.current++;
+            setPlayRequest(0); setChosen(null); setSelected(null); setPlaying(null);
+        },
         select: (id: string, focus: boolean) => { if (active)
             select(active, id, focus); } };
 }

@@ -9,7 +9,20 @@ import { chromium } from "../../html-renderer/node_modules/playwright/index.mjs"
 // Only the native transport is replaced. Native tests handle immutable media and SQLite.
 function install() {
     const ids = ['qaA', 'qaB', 'qaC', 'qaD'], nodes = ids.map((id, i) => ({ id, assetId: id, projectId: 'p', threadId: 't', role: 'reference', kind: 'asset', hiddenAt: null, positionLocked: false, createdAt: 1, updatedAt: 1, x: 100 + i * 315, y: 60 + (i % 2) * (sessionStorage.getItem("qa-separated-rows") ? 260 : 75), width: 150, height: 125, zIndex: 1, payloadJson: JSON.stringify({ schema_version: 1, snapshot: { name: id, width: 160, height: 90 } }) }));
-    sessionStorage.setItem('reference-drafts', JSON.stringify(ids.map(id => ({ id, name: id, ext: 'mp4', source: 'imported', duration: 1, width: 160, height: 90, store_path: '/f/' + id + '.mp4', thumb_path: null }))));
+    const draft = (id, ext = 'mp4') => ({ id, name: id, ext, source: 'imported', duration: 1, width: 160, height: 90, store_path: '/f/' + id + '.' + ext, thumb_path: null });
+    const drafts = ids.map(id => draft(id));
+    if (sessionStorage.getItem("qa-group-scene") === "1") {
+      for (const createdAt of [1, 2]) {
+        const id = 'workflow-video:g' + createdAt;
+        nodes.push({ ...nodes[1], id, assetId: id, role: 'output', createdAt,
+          payloadJson: JSON.stringify({ schema_version: 1, snapshot: { name: id, width: 160, height: 90 },
+            workflow_generation_group: 'workflow:qa', execution: { job_id: 'job-qa', turn_key: 't1' } }) });
+        drafts.push(draft(id));
+      }
+      nodes.push({ ...nodes[2], id: 'qa-image', assetId: 'qa-image', x: 730, y: 330 });
+      drafts.push(draft('qa-image', 'jpg'));
+    }
+    sessionStorage.setItem('reference-drafts', JSON.stringify(drafts));
     const voiceScene = sessionStorage.getItem("qa-voice-scene") === "yes";
     const audio = id => ({id, name:id === "narr-audio" ? "画板原音频" : "角色对白", ext:"wav", store_path:"/qa-media/tone.wav", duration:id==="narr-audio" ? .8 : 1.2, source:"imported", created_at:1});
     if (voiceScene) {
@@ -188,6 +201,17 @@ try {
     await page.mouse.move(...await point(0));
     await page.waitForFunction(() => document.querySelector('.canvas-sequence-edge[data-touched="true"]'));
     assert.deepEqual(await visible(), [true, false]);
+    assert.equal(await page.getByRole('button', { name: '插入 AI 桥接', includeHidden: true }).count(), 0);
+    const endpointGaps = await page.locator('.canvas-sequence-edge').evaluateAll(edges => edges.map(group => {
+        const path = group.querySelector('.canvas-sequence-wire'), matrix = path.getScreenCTM();
+        return [[group.dataset.leftSlot, 0], [group.dataset.rightSlot, path.getTotalLength()]].map(([slotId, length]) => {
+            const card = document.querySelector('[data-canvas-node-id="' + slotId.slice(5) + '"]');
+            const endpoint = path.getPointAtLength(length);
+            return new DOMPoint(endpoint.x, endpoint.y).matrixTransform(matrix).y - card.getBoundingClientRect().bottom;
+        });
+    }));
+    assert.equal(endpointGaps.length, 2);
+    assert.ok(endpointGaps.flat().every(gap => gap > 0), JSON.stringify(endpointGaps));
     await page.mouse.move(...await point(1));
     assert.deepEqual(await visible(), [false, true]);
     await page.mouse.move(15, 12);
@@ -265,7 +289,27 @@ try {
             assert.deepEqual(await page.evaluate(()=>qa.calls.map(c=>c.expectedRevision)),[null,1]);
         }
     }
-    await page.evaluate(() => sessionStorage.setItem("qa-separated-rows", "1"));
+    await page.evaluate(() => sessionStorage.setItem("qa-group-scene", "1"));
+    await page.reload();
+    const stack = card('workflow-video:g1');
+    await stack.waitFor();
+    assert.equal(await card('workflow-video:g2').count(), 0);
+    assert.match(await stack.getAttribute('aria-label'), /workflow-video:g2/);
+    await pen.click();
+    await card('qa-image').click();
+    await page.getByText('播放线只连接视频卡或视频组图', { exact: true }).waitFor();
+    assert.deepEqual(await callTypes(), []);
+    await card('qaA').click();
+    await stack.click();
+    await clips.nth(1).waitFor();
+    const groupOp = await page.evaluate(() => qa.calls.at(-1).op);
+    assert.equal(groupOp.type === 'create_sequence' ? groupOp.nodeIds.at(-1) : groupOp.primaryNodeId, 'workflow-video:g2');
+    await page.locator('[data-playline-badge="workflow-video:g1"]').waitFor({ state: 'attached' });
+
+    await page.evaluate(() => {
+        sessionStorage.removeItem("qa-group-scene");
+        sessionStorage.setItem("qa-separated-rows", "1");
+    });
     await page.reload();
     const mod = process.platform === "darwin" ? "Meta" : "Control";
     await card("qaC").click({ modifiers:[mod] });
@@ -281,15 +325,19 @@ try {
     const review = page.locator(".sequence-dock-monitor"), dockRoot = page.locator(".sequence-editor-dock");
     const waitCanvas = async minWidth => page.waitForFunction(width => {
       const el = document.querySelector(".sequence-dock-monitor"), rect = el.getBoundingClientRect();
-      return rect.width >= width && Math.abs(el.width - Math.round(rect.width * devicePixelRatio)) <= 2
-        && Math.abs(el.height - Math.round(rect.height * devicePixelRatio)) <= 2;
-    }, minWidth);
-    await waitCanvas(315);
+      const scale = Math.min(el.clientWidth / 160, el.clientHeight / 90) * devicePixelRatio;
+      return rect.width >= width && Math.abs(rect.width / rect.height - 16 / 9) < .03
+        && Math.abs(el.width - Math.round(160 * scale)) <= 2 && Math.abs(el.height - Math.round(90 * scale)) <= 2;
+    }, minWidth).catch(async error => {
+      const size=await review.evaluate(el=>({visible:[el.clientWidth,el.clientHeight],bitmap:[el.width,el.height],modal:el.parentElement.matches(":modal")}));
+      throw new Error("Unexpected monitor dimensions: "+JSON.stringify(size),{cause:error});
+    });
+    await waitCanvas(250);
     // The clip covers source 0.2..2.2s while its audio stops at 0.8s. Only the first ~30% carries ink.
     await page.waitForFunction(() => {
       const el = document.querySelector(".sequence-clip-waveform");
       if (!el?.width || !el.height) return false;
-      const ctx=el.getContext("2d"), alpha=x=>ctx.getImageData(Math.round(el.width*x),0,2,el.height).data.some((v,i)=>i%4===3&&v);
+      const ctx=el.getContext("2d"), alpha=x=>ctx.getImageData(Math.round(el.width*x),0,6,el.height).data.some((v,i)=>i%4===3&&v);
       return alpha(.1) && !alpha(.65);
     });
     const evidence = process.env.BOWERBIRD_SEQUENCE_UI_EVIDENCE;
@@ -300,17 +348,79 @@ try {
     assert.equal(await review.count(),1);
     if (evidence) await page.screenshot({path:join(evidence,"sequence-cinema.png")});
     await page.keyboard.press("Escape");
-    await waitCanvas(315);
+    await waitCanvas(250);
     await page.waitForFunction(()=>!document.querySelector("dialog:modal"));
     assert.equal(await page.getByRole("button",{name:"影院放大预览"}).evaluate(b=>b===document.activeElement),true);
 
     const seek=page.getByRole("slider",{name:"序列播放头"});
+    const head=async()=>Number(await seek.getAttribute("aria-valuenow"));
+    const trackScroll=dockRoot.locator(".sequence-track-scroll");
+    const timelineWidth=()=>dockRoot.locator(".sequence-timeline-grid").evaluate(el=>el.clientWidth);
+    const fit=page.getByRole("button",{name:"适应",exact:true});
+    const fitted=await timelineWidth();
+    await seek.hover();
+    await page.keyboard.down(mod);
+    await page.mouse.wheel(0,-360);
+    await page.keyboard.up(mod);
+    await page.waitForFunction(w=>document.querySelector(".sequence-timeline-grid").clientWidth>w,fitted);
+    await fit.click();
+    assert.equal(await fit.getAttribute("aria-pressed"),"true");
+    await page.waitForFunction(() => {
+      const viewport = document.querySelector(".sequence-track-scroll").getBoundingClientRect();
+      const last = document.querySelector(".sequence-dock-clip:last-of-type").getBoundingClientRect();
+      return last.right <= viewport.right + 1 && last.left >= viewport.left;
+    });
+    assert.equal(await page.getByText("适应",{exact:true}).filter({visible:true}).count(),1);
+
+    // Extend only this dock scenario with a second version and its native edit receipt.
+    await page.evaluate(() => {
+      const transport=window.__TAURI_INTERNALS__, invoke=transport.invoke.bind(transport);
+      const alternate={id:"take-qaA-alt",nodeId:"qaD",assetId:"qaD",sourceVersion:"v1",outputKey:null};
+      let active="take-qaA";
+      const twoTakes=snapshot=>{
+        const slot=snapshot?.slots.find(s=>s.id==="slot-qaA");
+        if (slot) { slot.takes.push(alternate); slot.activeTakeId=active; }
+        return snapshot;
+      };
+      transport.invoke=async(cmd,args)=>{
+        const op=args?.request?.op;
+        if(cmd==="canvas_sequence_mutate" && op?.type==="switch_active_take"){
+          const previous=active;
+          active=op.takeId;
+          qa.calls.push({op,expectedRevision:args.request.expectedRevision});
+          qa.revision++;
+          const [snapshot]=await invoke("canvas_sequence_list",args);
+          return {sequenceId:snapshot.id,revision:qa.revision,snapshot:twoTakes(snapshot),inverseOp:{...op,takeId:previous}};
+        }
+        const result=await invoke(cmd,args);
+        if(cmd==="canvas_sequence_list") return result.map(twoTakes);
+        if(cmd==="canvas_sequence_mutate") twoTakes(result.snapshot);
+        return result;
+      };
+      return transport.invoke("plugin:event|emit",{event:"canvas-sequence://updated",payload:{projectId:"p"}});
+    });
+    const versions=dockRoot.getByRole("region",{name:"镜头 #01检查器"});
+    const v1=versions.getByRole("button",{name:"v1"}), v2=versions.getByRole("button",{name:"v2"});
+    assert.equal(await v1.getAttribute("aria-pressed"),"true");
+    assert.equal(await v2.getAttribute("title"),"qaD");
+    await v2.click();
+    await page.waitForFunction(()=>qa.calls.at(-1)?.op.type==="switch_active_take");
+    assert.deepEqual(await page.evaluate(()=>qa.calls.at(-1).op),{type:"switch_active_take",slotId:"slot-qaA",takeId:"take-qaA-alt"});
+    await dockRoot.getByText("✓ 已保存",{exact:true}).waitFor();
+    assert.equal(await v2.getAttribute("aria-pressed"),"true");
+    await v1.click();
+    await page.waitForFunction(()=>qa.calls.at(-1)?.op.takeId==="take-qaA");
+    await page.waitForFunction(()=>!document.querySelector(".sequence-dock-play").disabled);
     async function headAt(ticks) {
       await seek.focus(); await seek.press("Home"); await review.focus();
       for(let i=0;i<ticks;i++) await page.keyboard.press("Shift+ArrowRight");
-      assert.equal(Number(await seek.inputValue()),ticks*200);
+      assert.equal(await head(),ticks*200);
     }
     const lastOp=()=>page.evaluate(()=>qa.calls.at(-1)?.op);
+    async function setNumber(form,name,value) {
+      const input=form.getByRole("spinbutton",{name,exact:true});
+      await input.fill(value); await input.press("Enter");
+    }
     async function undoTo(type) {
       await page.waitForFunction(t=>qa.calls.at(-1)?.op.type===t,type);
       await page.keyboard.press(mod+"+z");
@@ -318,8 +428,8 @@ try {
       await page.waitForFunction(()=>!document.querySelector(".sequence-dock-play").disabled);
     }
     await headAt(2);
-    await page.keyboard.press("ArrowLeft"); assert.equal(Number(await seek.inputValue()),360);
-    await page.keyboard.press("ArrowRight"); assert.equal(Number(await seek.inputValue()),400);
+    await page.keyboard.press("ArrowLeft"); assert.equal(await head(),360);
+    await page.keyboard.press("ArrowRight"); assert.equal(await head(),400);
     await page.keyboard.press("[");
     assert.deepEqual(await lastOp(),{type:"update_clip_range",nodeId:"qaA",inMs:1000,outMs:2200});
     await undoTo("update_clip_range");
@@ -341,12 +451,13 @@ try {
     await headAt(0);
     await page.keyboard.press("l");
     await page.getByRole("button",{name:"暂停序列"}).waitFor();
-    await page.getByText("2×",{exact:true}).waitFor();
+    const transport=dockRoot.locator(".sequence-dock-transport");
+    await transport.getByText("2×",{exact:true}).waitFor();
     await page.keyboard.press("k"); await page.getByRole("button",{name:"播放序列"}).waitFor();
-    await page.keyboard.press("j"); await page.getByText("0.5×",{exact:true}).waitFor();
+    await page.keyboard.press("j"); await transport.getByText("0.5×",{exact:true}).waitFor();
     await page.keyboard.press("k");
 
-    await page.getByRole("button",{name:"添加音乐"}).click();
+    await page.getByRole("button",{name:"添加配乐"}).click();
     const query=page.getByRole("searchbox",{name:"搜索项目音频"});
     await query.fill("节奏"); await query.press("Backspace"); await query.press("s");
     assert.equal((await callTypes()).length,callsBefore);
@@ -355,32 +466,57 @@ try {
     await page.getByRole("button",{name:"试用配乐"}).click();
     await page.waitForFunction(()=>qa.calls.at(-1)?.op.type==="set_bgm");
     assert.equal((await lastOp()).bgm.assetId,"qaMusic");
-    const musicForm=dockRoot.locator(".sequence-dock-bgm form");
-    await musicForm.getByRole("spinbutton",{name:"音乐起点 ms"}).fill("2000");
+    const musicForm=dockRoot.getByRole("region",{name:"配乐检查器"});
+    await setNumber(musicForm,"音乐起点 s","2.00");
     await musicForm.getByRole("checkbox",{name:"循环"}).check();
-    await musicForm.getByRole("button",{name:"应用音乐设置"}).click();
     await page.waitForFunction(()=>qa.bgm?.offsetMs===2000 && qa.bgm.loop);
     const releases=await page.evaluate(()=>qa.released.length);
     await page.getByRole("button",{name:"收起播放条"}).click();
     await page.waitForFunction(n=>qa.released.slice(n).filter(t=>t==="VIDEO").length===3 && qa.released.slice(n).includes("AUDIO"),releases);
-    assert.ok((await review.boundingBox()).width<=85);
+    await review.waitFor({state:"hidden"});
+    await seek.waitFor({state:"detached"});
+    await dockRoot.locator(".sequence-collapsed-progress").waitFor();
     await page.getByRole("button",{name:"展开播放条"}).click();
-    await waitCanvas(315);
-    await page.getByRole("button",{name:"移除音乐"}).click();
+    await waitCanvas(250);
+    await musicForm.getByRole("button",{name:"移除",exact:true}).click();
     await page.waitForFunction(()=>qa.bgm===null);
     await review.focus(); await undoTo("clear_bgm");
     assert.equal(await page.evaluate(()=>qa.bgm.offsetMs),2000);
+    const initialHeight=(await dockRoot.boundingBox()).height;
+    const grip=await dockRoot.locator(".sequence-dock-resize").boundingBox();
+    await page.mouse.move(grip.x+grip.width/2,grip.y+grip.height/2);
+    await page.mouse.down();
+    await page.mouse.move(grip.x+grip.width/2,grip.y+grip.height/2-34,{steps:4});
+    assert.ok(Math.abs((await dockRoot.boundingBox()).height-initialHeight-34)<=1);
+    await page.mouse.up();
+    assert.ok(Math.abs(Number(await page.evaluate(()=>localStorage.getItem("bowerbird.sequenceDock.height")))-initialHeight-34)<=1);
     const beforeClose=await page.evaluate(()=>qa.released.length);
-    await page.getByRole("button",{name:"关闭预览坞"}).click();
+    await page.getByRole("button",{name:"关闭播放器"}).click();
     await dockRoot.waitFor({state:"detached"});
     await page.waitForFunction(n=>qa.released.slice(n).filter(t=>t==="VIDEO").length===3 && qa.released.slice(n).includes("AUDIO"),beforeClose);
-    await page.evaluate(()=>{sessionStorage.setItem("qa-voice-scene","yes");sessionStorage.removeItem("qa-separated-rows");});
+    const launcher=page.getByRole("button",{name:"播放线 · QA",exact:true});
+    await launcher.click();
+    await dockRoot.waitFor();
+    assert.equal(await clips.first().getAttribute("aria-pressed"),"true");
+    await page.waitForFunction(height=>Math.abs(document.querySelector(".sequence-editor-dock").getBoundingClientRect().height-height)<=1,initialHeight+34);
+    await page.evaluate(()=>{
+      localStorage.removeItem("bowerbird.sequenceDock.height");
+      sessionStorage.setItem("qa-voice-scene","yes");
+      sessionStorage.removeItem("qa-separated-rows");
+    });
     await page.reload();
     await pen.click(); await card("qaA").click(); await card("qaB").click();
     await clips.nth(1).waitFor(); await page.keyboard.press("Escape");
     await page.evaluate(async()=>{
       const {canvasWorkflowController}=await import("/src/lib/canvasWorkflowRuntime.ts");
       const {newWorkflowNode}=await import("/src/lib/canvasWorkflow.ts");
+      const transport=window.__TAURI_INTERNALS__, invoke=transport.invoke.bind(transport);
+      transport.invoke=async(cmd,args)=>{
+        const rows=await invoke(cmd,args);
+        if(cmd!=="get_assets_by_ids" || !args.assetIds.includes("qaMusic")) return rows;
+        const audio=await invoke("material_catalog_assets",{projectId:"p"});
+        return [...rows,...audio.filter(asset=>asset.id==="qaMusic" && !rows.some(row=>row.id===asset.id))];
+      };
       window.store.setState({cloudAuth:{logged_in:true,user_id:"qa"},cloudEntitlement:{user_id:"qa",tier:"pro",offline_state:"fresh",is_test_account:true,
         balances:{daily:0,sub:0,topup:0},generation_services:[],policy:{can_use_byo:true,can_use_cloud:true}}});
       const ctrl=canvasWorkflowController("p");
@@ -388,13 +524,20 @@ try {
       await ctrl.flush();
     });
     const voiceCard=page.locator('[data-workflow-card="narr-card"]').first();
-    const lane=page.locator("[data-sequence-voice-drop]"), blocks=page.locator("[data-voice-clip]");
-    async function dropAt(from,fraction) {
-      const b=await from.boundingBox(), dst=await lane.boundingBox();
+    const lane=page.locator("[data-sequence-voice-drop]"), musicLane=page.locator("[data-sequence-music-drop]"), blocks=page.locator("[data-voice-clip]");
+    async function dropAt(from,fraction,target=lane) {
+      const b=await from.boundingBox(), dst=await target.boundingBox();
       assert.ok(b && dst);
+      const scale=Number(await target.getAttribute("data-px-per-ms"));
+      const total=Number(await seek.getAttribute("aria-valuemax"));
+      const x=dst.x+Math.min(dst.width,scale*total)*fraction;
       await page.mouse.move(b.x+Math.min(25,b.width*.25),b.y+Math.min(10,b.height*.5));
-      await page.mouse.down(); await page.mouse.move(dst.x+dst.width*fraction,dst.y+dst.height/2,{steps:20}); await page.mouse.up();
+      await page.mouse.down(); await page.mouse.move(x,dst.y+dst.height/2,{steps:20}); await page.mouse.up();
+      return (x-dst.x)/scale;
     }
+    await dropAt(voiceCard.locator("header").first(),.35,musicLane);
+    await page.getByText("配乐需要音频素材，角色声音请拖到旁白轨",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>qa.bgm),null);
     await dropAt(voiceCard.locator("header").first(),.23);
     await blocks.first().waitFor();
     assert.equal(await blocks.first().getAttribute("data-state"),"pending");
@@ -424,36 +567,39 @@ try {
     await notifyJob("speech-1","succeeded");
     await page.waitForFunction(()=>document.querySelector("[data-voice-clip]")?.dataset.state==="ready");
     assert.equal(await page.evaluate(()=>qa.jobs[0].provider),"voxcpm2");
-    const form=dockRoot.locator(".sequence-voice-parameters");
+    const form=dockRoot.getByRole("region",{name:"旁白检查器"});
     await text.fill("改词后由用户再次生成");
     assert.equal(await page.evaluate(()=>qa.jobs.length),1);
     await voiceCard.getByRole("button",{name:"生成配音"}).click();
     await page.waitForFunction(()=>qa.jobs.length===2);
-    assert.equal(await form.getByRole("spinbutton",{name:"出点 ms"}).inputValue(),"1200");
+    assert.equal(await form.getByRole("spinbutton",{name:"出点 s"}).inputValue(),"1.20");
     await page.evaluate(()=>Object.assign(qa.jobs[1],{status:"succeeded",asset_id:"speech-2-out",message:"完成"}));
     await notifyJob("speech-2","succeeded");
-    await page.waitForFunction(()=>document.querySelector(".sequence-voice-parameters [name=outMs]")?.value==="1900");
+    await page.waitForFunction(()=>document.querySelector(".sequence-voice-parameters [name=outMs]")?.value==="1.90");
     await notifyJob("speech-1","succeeded");
-    assert.equal(await form.getByRole("spinbutton",{name:"出点 ms"}).inputValue(),"1900");
-    await form.getByRole("spinbutton",{name:"开始 ms"}).fill("300");
-    await form.getByRole("spinbutton",{name:"出点 ms"}).fill("700");
+    assert.equal(await form.getByRole("spinbutton",{name:"出点 s"}).inputValue(),"1.90");
+    await setNumber(form,"开始 s","0.30");
+    await setNumber(form,"出点 s","0.70");
     await form.getByLabel("绑定镜头").selectOption("slot-qaA");
-    await form.getByRole("button",{name:"应用旁白设置"}).click();
-    await page.waitForFunction(()=>qa.calls.at(-1).op.type==="update_voice_clip");
-    assert.deepEqual((await lastOp()).patch,{linkedSlotId:"slot-qaA",startMs:300,outMs:700});
+    await page.waitForFunction(()=>qa.voiceClips[0].linkedSlotId==="slot-qaA" && qa.voiceClips[0].startMs===300 && qa.voiceClips[0].outMs===700);
     await form.getByRole("button",{name:"按旁白时长对齐镜头"}).click();
     await undoTo("align_slot_to_voice");
     await form.getByLabel("绑定镜头").selectOption("slot-qaB");
-    await form.getByRole("button",{name:"应用旁白设置"}).click();
     await page.waitForFunction(()=>qa.voiceClips[0].linkedSlotId==="slot-qaB");
     await form.getByRole("button",{name:"按旁白时长对齐镜头"}).click();
     await dockRoot.getByText("镜头已对齐至 2.00 秒").waitFor();
     await undoTo("align_slot_to_voice");
     await page.evaluate(()=>{qa.holdWave=true;});
-    await dropAt(card("narr-node"),.62);
+    const timeAtDrop=await dropAt(card("narr-node"),.62);
     await blocks.nth(1).waitFor();
-    assert.equal((await lastOp()).assetId,"narr-audio");
+    const voiceDrop=await lastOp();
+    assert.equal(voiceDrop.type,"attach_voice_clip");
+    assert.equal(voiceDrop.assetId,"narr-audio");
+    assert.ok(Math.abs(voiceDrop.startMs-timeAtDrop)<=40);
     await page.waitForFunction(()=>typeof qa.finishWave==="function");
+    await dropAt(card("narr-node"),.35,musicLane);
+    await page.waitForFunction(()=>qa.bgm?.assetId==="narr-audio");
+    assert.equal((await lastOp()).type,"set_bgm");
     const refresh=()=>page.evaluate(()=>window.__TAURI_INTERNALS__.invoke("plugin:event|emit",{event:"canvas-sequence://updated",payload:{projectId:"p"}}));
     await page.evaluate(()=>{qa.version=2;});
     await refresh();
@@ -470,8 +616,8 @@ try {
       return ink(.15)>ink(.8)+1;
     });
     await blocks.nth(1).click();
-    await form.getByRole("spinbutton",{name:"出点 ms"}).waitFor({state:"attached"});
-    assert.equal(await form.getByRole("spinbutton",{name:"出点 ms"}).inputValue(),"1500");
+    await form.getByRole("spinbutton",{name:"出点 s"}).waitFor({state:"attached"});
+    assert.equal(await form.getByRole("spinbutton",{name:"出点 s"}).inputValue(),"1.50");
     await form.getByRole("button",{name:"打开原音频"}).click();
     await page.getByRole("button",{name:"关闭预览",exact:true}).click();
     await notifyJob("speech-older","succeeded"); await notifyJob("speech-1","failed");
@@ -481,40 +627,91 @@ try {
     assert.equal(await blocks.nth(1).locator("canvas").count(),0);
     await page.evaluate(()=>{qa.unavailable=null;}); await refresh();
     await page.waitForFunction(()=>document.querySelectorAll("[data-voice-clip]")[1]?.dataset.state==="ready");
-    await page.getByRole("button",{name:"添加音乐"}).click();
+    const libraryDrop = target => target.evaluate(async el => {
+      const {setDragAssets}=await import("/src/lib/dragPayload.ts");
+      const rect=el.getBoundingClientRect(), view=el.closest(".sequence-track-scroll").getBoundingClientRect();
+      const scale=Number(el.dataset.pxPerMs);
+      const duration=Number(document.querySelector("[aria-label='序列播放头']").getAttribute("aria-valuemax"));
+      const x=Math.min(rect.left+duration*scale,view.right)-40, y=rect.top+rect.height/2;
+      const hit=document.elementFromPoint(x,y), dataTransfer=new DataTransfer();
+      const at=(x-rect.left)/scale;
+      setDragAssets(["narr-audio"]);
+      try {
+        hit.dispatchEvent(new DragEvent("dragover",{bubbles:true,cancelable:true,clientX:x,clientY:y,dataTransfer}));
+        if (!el.hasAttribute("data-drop-hover")) throw Error("Missing lane drop feedback");
+        hit.dispatchEvent(new DragEvent("drop",{bubbles:true,cancelable:true,clientX:x,clientY:y,dataTransfer}));
+        if (el.hasAttribute("data-drop-hover")) throw Error("Lane drop feedback remained after drop");
+        return at;
+      } finally { setDragAssets(null); }
+    });
+    await fit.click();
+    const libraryAt=await libraryDrop(lane);
+    await page.waitForFunction(()=>qa.voiceClips.length===3);
+    assert.equal((await lastOp()).type,"attach_voice_clip");
+    assert.ok(Math.abs((await lastOp()).startMs-libraryAt)<=40);
+    await undoTo("attach_voice_clip");
+    await libraryDrop(musicLane);
+    await page.waitForFunction(()=>qa.calls.at(-1)?.op.type==="set_bgm");
+    assert.equal((await lastOp()).bgm.assetId,"narr-audio");
+    await dockRoot.locator("[data-bgm-end-ms]").click();
+    const bgm=dockRoot.getByRole("region",{name:"配乐检查器"});
+    await setNumber(bgm,"淡入 s","0.20");
+    await bgm.getByRole("button",{name:"更换",exact:true}).click();
     await page.getByRole("button",{name:"试用配乐"}).click();
-    const bgm=dockRoot.locator(".sequence-dock-bgm form");
-    await bgm.getByRole("spinbutton",{name:"音乐起点 ms"}).fill("3000");
-    await bgm.getByRole("button",{name:"应用音乐设置"}).click();
+    await page.waitForFunction(()=>qa.bgm?.assetId==="qaMusic" && qa.bgm?.fadeInMs===200);
+    await setNumber(bgm,"音乐起点 s","3.00");
     await dockRoot.locator('[data-bgm-end-ms="1000"]').waitFor();
-    const cut=await dockRoot.locator('[data-cut-slot="slot-qaB"]').boundingBox(), music=await dockRoot.locator("[data-bgm-end-ms]").boundingBox();
+    const cut=await dockRoot.locator('.sequence-dock-clip[data-slot-id="slot-qaB"]').boundingBox(), music=await dockRoot.locator("[data-bgm-end-ms]").boundingBox();
     assert.ok(Math.abs(cut.x-music.x-music.width)<2,"music ends at the second shot cut");
     await bgm.getByRole("checkbox",{name:"循环"}).check();
-    await bgm.getByRole("button",{name:"应用音乐设置"}).click();
     await dockRoot.locator('[data-bgm-end-ms="2000"][data-loop=true]').waitFor();
     await page.evaluate(()=>{qa.dissolve=true;qa.revision++;}); await refresh();
     const blend=dockRoot.getByRole("img",{name:"叠化"});
     await blend.waitFor();
-    const rulerCut=dockRoot.locator('[data-cut-slot="slot-qaB"]');
-    await rulerCut.click(); assert.equal(Number(await seek.inputValue()),800);
-    const trackScroll=dockRoot.locator(".sequence-track-scroll");
-    const trackPositions=()=>page.evaluate(()=>["[data-cut-slot='slot-qaB']",'.sequence-cut-map i','.sequence-track-head i',".sequence-music-lane",".sequence-voice-lanes"].map(s=>document.querySelector(s).getBoundingClientRect().left));
+    const rulerCut=dockRoot.locator('.sequence-dock-clip[data-slot-id="slot-qaB"]');
+    await rulerCut.press("Enter"); assert.equal(await head(),800);
+    const trackPositions=()=>page.evaluate(()=>[".sequence-dock-clip[data-slot-id='slot-qaB']",'.sequence-dissolve','.sequence-playhead',".sequence-music-lane",".sequence-voice-lanes"].map(s=>document.querySelector(s).getBoundingClientRect().left));
     const aligned=await trackPositions();
     assert.ok(Math.abs(aligned[0]-aligned[1])<2 && Math.abs(aligned[0]-aligned[2])<2);
     if(evidence) await dockRoot.screenshot({path:join(evidence,"sequence-voice-tracks.png")});
+    await page.keyboard.press("=");
+    assert.equal(await fit.getAttribute("aria-pressed"),"false");
     await trackScroll.evaluate(el=>{el.style.width="240px";el.scrollLeft=48;});
     const scrolled=await trackPositions();
     assert.ok((await trackScroll.evaluate(el=>el.scrollLeft))>0);
     assert.ok(Math.abs(scrolled[0]-scrolled[1])<2 && Math.abs(scrolled[0]-scrolled[2])<2 && Math.abs(scrolled[3]-scrolled[4])<2);
+    await page.waitForFunction(() => {
+      const view = document.querySelector(".sequence-track-scroll"), first = document.querySelector(".sequence-dock-clip canvas");
+      return first?.width > 0 && first.width <= view.clientWidth * devicePixelRatio;
+    });
     await trackScroll.evaluate(el=>{el.style.width="";el.scrollLeft=0;});
+    await fit.click();
+    const screenshot = process.env.BOWERBIRD_SEQUENCE_DOCK_SCREENSHOT;
+    if (screenshot) {
+      await blocks.nth(1).click();
+      await form.waitFor();
+      await musicLane.getByText("试用配乐",{exact:true}).waitFor();
+      const notice=page.getByRole("button",{name:"关闭通知",exact:true});
+      while (await notice.count()) await notice.first().click();
+      await page.waitForFunction(()=>!document.querySelector(".sequence-dock-play").disabled);
+      await seek.press("Home");
+      await seek.press("Shift+ArrowRight");
+      await page.getByText("缓冲中",{exact:true}).waitFor({state:"hidden"});
+      assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
+      await page.screenshot({path:screenshot,scale:"css",animations:"disabled"});
+    }
     await page.evaluate(async()=>{
       const {canvasWorkflowController}=await import("/src/lib/canvasWorkflowRuntime.ts"), ctrl=canvasWorkflowController("p");
       await ctrl.edit(ctrl.document.nodes.filter(n=>n.id!=="narr-card")); await ctrl.flush();
     });
     await page.waitForFunction(()=>document.querySelector("[data-voice-clip]")?.dataset.state==="unavailable");
     assert.equal(await blocks.nth(1).getAttribute("data-state"),"ready");
-    await blocks.first().click(); await form.getByRole("button",{name:"移出旁白"}).click(); await undoTo("remove_voice_clip");
+    await blocks.first().click();
+    await blocks.first().focus();
+    await page.keyboard.press("Delete");
+    await undoTo("remove_voice_clip");
     assert.equal(await blocks.count(),2);
+    assert.equal(await page.getByText(/BGM/).filter({visible:true}).count(),0);
     const durations=await page.evaluate(async()=>{
       const {compileAgentPrompt,newWorkflowNode}=await import("/src/lib/canvasWorkflow.ts");
       const {executeAgentCard}=await import("/src/lib/canvasWorkflowCardExecutors.ts");
@@ -546,7 +743,7 @@ try {
     await gated.getByText("当前语音引擎尚未开放",{exact:true}).waitFor();
     assert.equal(await gated.getByRole("button",{name:"生成配音"}).count(),0);
     assert.deepEqual(problems, []);
-    console.log('CanvasWorkspace playline, cinema, BGM, voice card generation, waveform revisions, track alignment, provider gating and undo passed.');
+    console.log('CanvasWorkspace playline, cinema, timeline zoom, music, voice card generation, waveform revisions, track alignment, provider gating and undo passed.');
 }
 finally {
     await browser?.close();
