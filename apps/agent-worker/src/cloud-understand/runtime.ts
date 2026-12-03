@@ -5,7 +5,7 @@ import { validateReplication } from "../../../cloud/supabase/functions/_shared/r
 import type { ReplicationSpeechInput } from "../../../cloud/supabase/functions/_shared/replication-speech.ts";
 import { recognizeSpeech } from "./speech.ts";
 import { runFileSpeechJob, type FileSpeechClaim } from "./file-speech-job.ts";
-import { LibraryVisualProviderError, describeLibraryVisual, loadLibraryVisualMedia } from "./library-visual.ts";
+import { LIBRARY_SHOT_MAX_TOKENS, LibraryVisualProviderError, describeLibraryVisual, loadLibraryVisualMedia } from "./library-visual.ts";
 import { parseLibraryVisualVideo, type LibraryVisualVideo } from "../../../cloud/supabase/functions/_shared/library-visual.ts";
 import { FILE_SPEECH_OPERATION, parseFileSpeechAudio, type FileSpeechAudio } from "../../../cloud/supabase/functions/_shared/file-speech.ts";
 import { shortRewrite } from "../../../cloud/supabase/functions/_shared/bcoin-text.ts";
@@ -348,7 +348,7 @@ async function executeClaim(
       await control.post({
         action: "finish", jobId, leaseId, ...visualControl, resultText: text,
         providerReceipt: { ...receipt, bytes: video.bytes, durationMs: video.duration_ms, sourceSegmentMs: video.end_ms - video.start_ms,
-          ...(shot ? {requestModel:model,requestedTier:"default",sampleFps:1,maxOutputTokens:800} : {}) },
+          ...(shot ? { requestModel: model, requestedTier: "default", sampleFps: 1, maxOutputTokens: LIBRARY_SHOT_MAX_TOKENS } : {}) },
       });
       return;
     }

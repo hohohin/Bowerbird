@@ -124,7 +124,7 @@ for (const shot of [false,true]) test(`running ${shot ? "shot" : "visual"} Worke
         const body = JSON.parse(String(request?.body));
         assert.equal(body.model, "shot-model");
         assert.equal(body.messages[0].content[0].video_url.fps, 1);
-        assert.match(body.messages[0].content[1].text, /可选对象 facts/);
+        assert.match(body.messages[0].content[1].text, /facts 为必填对象/);
         assert.equal(body.response_format.type, "json_object");
         assert.equal(body.max_tokens, 1500);
       }
@@ -143,7 +143,10 @@ for (const shot of [false,true]) test(`running ${shot ? "shot" : "visual"} Worke
     if (body.action === "finish") {
       stop.requested = true;
       assert.equal(body.resultText, expected);
-      if (shot) assert.equal(body.providerReceipt.serviceTier,"default");
+      if (shot) {
+        assert.equal(body.providerReceipt.serviceTier, "default");
+        assert.equal(body.providerReceipt.maxOutputTokens, 1500);
+      }
       assert.equal(body.providerReceipt.requestId, "provider-request");
       assert.equal(body.providerReceipt.usage.prompt_tokens, 11);
       assert.equal(body.providerReceipt.sourceSegmentMs, 1000);
