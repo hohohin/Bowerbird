@@ -2,6 +2,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type { Asset } from "./types";
 import type { PlaybackPlan, PlaybackSegment } from "./sequencePlaybackEngine";
 import { readVideoBoundaryFrame } from "./videoFrame";
+import { requireMediaTools } from "./mediaTools";
 
 export interface SequenceSourceKey { projectId: string; sequenceId: string; revision: number; slotId: string }
 
@@ -29,7 +30,8 @@ export async function captureSequenceBoundary(key: SequenceSourceKey, segment: P
 }
 
 /** Called by a confirmed workflow run. Save the private Asset ID in the frozen provider input for recovery. */
-export function prepareSequenceReference(key: SequenceSourceKey, runId: string) {
+export async function prepareSequenceReference(key: SequenceSourceKey, runId: string) {
+  await requireMediaTools("视频参考片段");
   return invoke<Asset>("canvas_sequence_prepare_reference", {...key,runId});
 }
 

@@ -300,15 +300,9 @@ async fn proxy_video(root: &Path, task: &Value) -> AppResult<Value> {
             "96k",
             "-vf",
             "scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=10",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "25",
-            "-movflags",
-            "+faststart",
         ])
+        .args(crate::media::encode::h264_args(binary, crate::media::encode::H264Profile::ReplicationProxy)?)
+        .args(["-movflags", "+faststart"])
         .arg(&target);
     let result = tokio::time::timeout(std::time::Duration::from_secs(300), command.output())
         .await

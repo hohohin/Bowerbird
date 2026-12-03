@@ -182,10 +182,9 @@ fn write_video(binary: &Path, output: &Path, frequency: &str) {
             "lavfi",
             "-i",
             &sound,
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
+        ])
+        .args(crate::media::encode::test_h264_args(binary))
+        .args([
             "-c:a",
             "aac",
         ])

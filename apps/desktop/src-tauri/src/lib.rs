@@ -489,6 +489,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::ffmpeg_setup::media_tools_status,
+            commands::ffmpeg_setup::media_tools_ensure,
+            commands::ffmpeg_setup::media_tools_cancel,
             commands::quick_transfer::quick_transfer_addresses,
             commands::quick_transfer::quick_transfer_default_destination,
             commands::quick_transfer::quick_transfer_preview_destination,
@@ -963,6 +966,7 @@ pub fn run() {
                 commands::colab_runtime::intercept_exit(_app, api, *code);
             }
             if matches!(&_event, tauri::RunEvent::Exit) {
+                commands::ffmpeg_setup::shutdown();
                 commands::voice::shutdown();
                 commands::voice_setup::shutdown();
                 commands::comfy_setup::shutdown();

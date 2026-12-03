@@ -27,17 +27,18 @@ fn validate_range(start: f64, end: f64, duration: f64) -> AppResult<()> {
 }
 
 fn encode(source: &Path, output: &Path, log: &Path, start: f64, end: f64) -> AppResult<()> {
-    let binary = tools::resolve(Tool::Ffmpeg).map_err(|e| AppError::Media(format!("裁剪视频需要本机 FFmpeg：{e}")))?;
+    let binary = tools::resolve(Tool::Ffmpeg)?;
     let mut command = tools::command(binary);
     command.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"]).arg(source)
         .args(["-ss", &format!("{start:.6}"), "-t", &format!("{:.6}", end - start), "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"]);
     if output.extension().and_then(|v| v.to_str()) == Some("webm") {
-        command.args(["-c:v", "libvpx-vp9", "-crf", "24", "-b:v", "0", "-c:a", "libopus"]);
+        command.args(["-c:v", "libvpx-vp9", "-crf", "24", "-b:v", "0", "-c:a", "libopus", "-pix_fmt", "yuv420p"]);
     } else {
-        command.args(["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-c:a", "aac", "-b:a", "192k"]);
+        command.args(crate::media::encode::h264_args(binary, crate::media::encode::H264Profile::TrimFast)?)
+            .args(["-c:a", "aac", "-b:a", "192k"]);
     }
     // H.264 yuv420 requires even dimensions; pad by at most one pixel, never stretch.
-    command.args(["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p"]);
+    command.args(["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"]);
     if matches!(output.extension().and_then(|v| v.to_str()), Some("mp4" | "mov" | "m4v")) {
         command.args(["-movflags", "+faststart"]);
     }

@@ -1,5 +1,5 @@
 //! Resolve once, then use the same absolute executable for preflight and media work.
-//! No installation or PATH mutation. Only successful resolutions are cached.
+//! Only successful resolutions are cached, so later managed installs are visible.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -9,6 +9,23 @@ use crate::error::{AppError, AppResult};
 static FFMPEG: OnceLock<PathBuf> = OnceLock::new();
 static FFPROBE: OnceLock<PathBuf> = OnceLock::new();
 
+pub(crate) const MANAGED_FFMPEG_VERSION: &str = "n8.1.3-lgpl-shared";
+pub(crate) const TOOLS_NOT_READY: &str = "视频处理组件尚未准备就绪，请重试下载";
+
+pub(crate) fn managed_ffmpeg_root() -> AppResult<PathBuf> {
+    let root = crate::codex::codex_cli::app_data_dir()
+        .ok_or_else(|| AppError::Media("无法定位应用数据目录".into()))?;
+    Ok(root.join("tools").join("ffmpeg").join(MANAGED_FFMPEG_VERSION))
+}
+
+pub(crate) fn managed_ffmpeg_bin_dir() -> AppResult<PathBuf> {
+    Ok(managed_ffmpeg_root()?.join("bin"))
+}
+
+pub(crate) fn is_available() -> bool {
+    resolve(Tool::Ffmpeg).is_ok() && resolve(Tool::Ffprobe).is_ok()
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Tool {
     Ffmpeg,
@@ -16,7 +33,7 @@ pub(crate) enum Tool {
 }
 
 impl Tool {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Ffmpeg => "ffmpeg",
             Self::Ffprobe => "ffprobe",
@@ -141,10 +158,7 @@ fn select(tool: Tool, explicit: Option<PathBuf>, dirs: &[PathBuf]) -> AppResult<
             }
         }
     }
-    Err(failure.unwrap_or_else(|| AppError::Media(format!(
-        "应用未找到 {}；已检查应用工具目录、PATH 和常见安装位置。这不代表本机未安装。请确认已有安装中的 {} 路径（可通过 {} 指定）",
-        tool.name(), tool.name(), tool.variable()
-    ))))
+    Err(failure.unwrap_or_else(|| AppError::Media(TOOLS_NOT_READY.into())))
 }
 
 fn push_dir(dirs: &mut Vec<PathBuf>, dir: PathBuf) {
@@ -245,7 +259,7 @@ fn winget_dirs(root: &Path, dirs: &mut Vec<PathBuf>) {
     }
 }
 
-fn search_dirs() -> Vec<PathBuf> {
+fn application_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
@@ -258,6 +272,21 @@ fn search_dirs() -> Vec<PathBuf> {
         &mut dirs,
         Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries"),
     );
+    if let Ok(dir) = managed_ffmpeg_bin_dir() {
+        push_dir(&mut dirs, dir);
+    }
+    dirs
+}
+
+pub(super) fn is_application_binary(path: &Path) -> bool {
+    application_dirs()
+        .iter()
+        .filter_map(|dir| std::fs::canonicalize(dir).ok())
+        .any(|dir| path.parent() == Some(dir.as_path()))
+}
+
+fn search_dirs() -> Vec<PathBuf> {
+    let mut dirs = application_dirs();
     // ffprobe may be next to an explicitly configured/discovered ffmpeg, and vice versa.
     for tool in [Tool::Ffmpeg, Tool::Ffprobe] {
         let path = tool.cache().get().cloned().or_else(|| explicit(tool));

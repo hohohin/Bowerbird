@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { requireMediaTools } from "./mediaTools";
 import { useCallback, useEffect, useState } from "react";
 
 type TranscriptWord = { startMs: number; endMs: number; text: string };
@@ -145,7 +146,8 @@ export function useVideoTranscript(assetId: string | null, sourceKey: string, ow
   };
 }
 
-export function quoteVideoTranscript(assetId: string) {
+export async function quoteVideoTranscript(assetId: string) {
+  await requireMediaTools("视频转录");
   return invoke<VideoTranscriptQuote>("video_transcript_quote", { assetId });
 }
 
@@ -153,7 +155,8 @@ export function refreshVideoTranscriptTiming(assetId: string, expectedUserId: st
   return invoke<VideoTranscript>("video_transcript_refresh_timing", { assetId, expectedUserId });
 }
 
-export function startVideoTranscript(assetId: string, expectedUserId?: string, expectedCredits?: number, quote?: VideoTranscriptQuote) {
+export async function startVideoTranscript(assetId: string, expectedUserId?: string, expectedCredits?: number, quote?: VideoTranscriptQuote) {
+  await requireMediaTools("视频转录");
   const reserve = quote?.reserveCredits;
   return invoke<VideoTranscript>("video_transcript_start", {
     assetId, expectedUserId, expectedCredits: expectedCredits != null && reserve != null

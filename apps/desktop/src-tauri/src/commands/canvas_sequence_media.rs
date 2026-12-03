@@ -291,7 +291,7 @@ pub(super) fn encode_reference(
     start: i64,
     end: i64,
 ) -> AppResult<()> {
-    let ff = tools::resolve(Tool::Ffmpeg).map_err(|_| fail("准备指定区间的生成参考需要 FFmpeg"))?;
+    let ff = tools::resolve(Tool::Ffmpeg)?;
     let mut command = tools::command(ff);
     let first = first_display_seconds(original, start)?;
     let duration = seconds(end - start);
@@ -326,14 +326,9 @@ pub(super) fn encode_reference(
             &video,
             "-af",
             &audio,
-            "-pix_fmt",
-            "yuv420p",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "18",
+        ])
+        .args(crate::media::encode::h264_args(ff, crate::media::encode::H264Profile::ReferenceClip)?)
+        .args([
             "-c:a",
             "aac",
             "-movflags",

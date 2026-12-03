@@ -32,6 +32,7 @@
 | 画板持久队列、撤销与性能 | `lib/orderedWriteJournal.ts`、`components/canvas/useCanvasPersistence.ts`、`useCanvasUndo.ts`、`lib/useCanvasFrame.ts`、`lib/useMediaVisibility.ts` | 离开项目前经 `lib/projectCanvasCallbacks.ts` 等待 FIFO 保存完成 |
 | 兼容显示、色板与输入法防误提 | `lib/useCompatibleImagePath.ts`、`lib/assetColors.ts`（`parseColors`）、`lib/useImeGuard.ts`、`lib/settingsQueue.ts`、`lib/userError.ts` | 展示路径不替代原件路径；中文输入法组合态统一过 `useImeGuard` |
 | 视频模式校验与生成可用性 | `lib/videoGeneration.ts`、`lib/generationAvailability.ts` | 前端校验不替代 Rust／服务端门控；对话状态走 `lib/localChatStore.ts` |
+| 视频处理组件准备 | `lib/mediaTools.ts`（`ensureMediaTools`／`requireMediaTools`） | 已接入的视频／音频操作通过公共入口等待下载，App 全局弹窗显示真实进度；重试成功后续跑，取消后中止 |
 
 ## 本机 Rust、媒体与 Provider（`apps/desktop/src-tauri/src`）
 
@@ -41,6 +42,8 @@
 | 生成任务队列与恢复 | `core/task_queue.rs`（`GenJob`）、`core/generation_worker.rs`、`codex/progress.rs` | 未知上游结果不自动重发；Agent Run 有独立租约不塞入 `GenJob` |
 | 原件解析、入库与安全删除 | `core/external_files.rs`（`resolve_asset_original`）、`core/ingest.rs`、`core/file_intake.rs`、`core/folder_connections.rs`（`preview_asset_originals`／`trash_asset_original`）、`core/missing_originals.rs` | 物理删除走系统回收站确认协议；断联可见性由 `core/material_catalog.rs` 统一过滤 |
 | 媒体探测、缩略图与 FFmpeg | `media/probe.rs`、`media/thumb.rs`、`media/tools.rs`（`resolve`／`command`／`background_command`） | 禁止裸写字符串 `ffmpeg`/`ffprobe` 绕过统一探测与 Windows 无窗处理。后台媒体任务可用 `background_command`，在 Windows 无窗、低于正常优先级启动，其他平台沿用 `command`。 |
+| H.264 编码 | `media/encode.rs`（`h264_args`／`H264Profile`） | 按 FFmpeg 路径复用编码器探测结果，按导出、裁剪、参考片段或代理规格生成参数 |
+| 托管 FFmpeg 安装 | `commands/ffmpeg_setup.rs`（`media_tools_status`／`media_tools_ensure`／`media_tools_cancel`） | Windows x64 按需安装固定的 LGPL shared 构建，下载、校验、自检完成后由 `media/tools.rs` 解析 |
 | 文本／办公原件与以文搜图 | `core/text_documents.rs`、`core/office_documents.rs`、`commands/semantic_search.rs`、`core/semantic_search/` | 仅传 asset ID；语义索引校准与模型门槛见 `core/semantic_search/model/README.md` |
 | 对话建卡与播放线受控工具 | `commands/local_chat.rs`、`core/local_chat_cards.rs`、`commands/local_chat_sequence.rs` | 共享工具定义见 `apps/cloud/supabase/functions/_shared/chat-card-tool.json` 与 `chat-video-sequence-tools.json` |
 | 本机 Cloud 通信与权益 | `cloud/client.rs`、`cloud/auth.rs`（`send_authorized`）、`cloud/entitlement.rs`、`cloud/policy.rs` | 闭集路由与官网共用 `website/cloud-routes.json`，未知接口不得直连 |

@@ -3,15 +3,21 @@ import { verifyShotPanel, verifyShotBoardDelivery } from './video-shots-ui.fixtu
 import { mkdir } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 import { chromium } from '../../html-renderer/node_modules/playwright/index.mjs';
 
+process.chdir(fileURLToPath(new URL('../', import.meta.url)));
 const entry = 'scripts/fixtures/canvas-reference/preview.html';
 const directory = '.tmp/video-preview-panels';
 await mkdir(directory, { recursive: true });
 const ffmpeg = process.env.BOWERBIRD_FFMPEG_BINARY || resolve('../../Windows/.work/.tmp/video-integration/tools/local/ffmpeg.exe');
+const encoders = execFileSync(ffmpeg, ['-hide_banner', '-encoders'], { encoding: 'utf8' });
+const nativeEncoder = { win32: 'h264_mf', darwin: 'h264_videotoolbox' }[process.platform];
+const encoder = [nativeEncoder, 'libopenh264', 'libx264'].find(name => name && encoders.split('\n').some(line => line.trim().split(/\s+/)[1] === name));
+assert.ok(encoder, 'Fixture FFmpeg must support H.264');
 for (const [name, color, duration = 2, rate = 25] of [['plain', 'lime'], ['generated', 'blue'], ['later', 'red'], ['h3', 'purple'], ['long', 'orange', 250, 1], ['repeat', 'cyan'], ['metered', 'gold']]) {
-  execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=${color}:s=320x180:r=${rate}:d=${duration}`, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', `${directory}/${name}.mp4`]);
+  execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=${color}:s=320x180:r=${rate}:d=${duration}`, '-c:v', encoder, '-pix_fmt', 'yuv420p', `${directory}/${name}.mp4`]);
 }
 const server = await createServer({ cacheDir: `${directory}/vite`, optimizeDeps: { entries: [entry] },
   server: { host: '127.0.0.1', port: 1676, strictPort: false, hmr: false, watch: null } });
@@ -145,8 +151,8 @@ try {
     ].map(message => userErrorMessage(message, '无法读取画面分析报价。'));
   }), [
     '连接未建立，请检查网络', '读取云端画面分析任务失败（连接未建立）',
-    '当前电脑未检测到可用的 FFmpeg 工具，请检查安装后重试。', '当前电脑未检测到可用的 FFmpeg 工具，请检查安装后重试。',
-    '本机未检测到可用的 FFmpeg/ffprobe，暂时无法读取视频信息',
+    '视频处理组件暂未就绪，请检查网络后重试。', '视频处理组件暂未就绪，请检查网络后重试。',
+    '视频处理组件暂未就绪，请检查网络后重试。',
   ]);
   const modal = page.getByRole('dialog', { name: '视频与生成记录预览', exact: true });
   const workspace = page.getByRole('dialog', { name: '视频分析工作区', exact: true });

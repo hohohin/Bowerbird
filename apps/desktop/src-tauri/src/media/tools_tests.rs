@@ -63,8 +63,22 @@ fn missing_ffprobe_does_not_hide_usable_ffmpeg() {
     let error = select(Tool::Ffprobe, None, &[root])
         .unwrap_err()
         .to_string();
-    assert!(error.contains("应用未找到 ffprobe"));
-    assert!(!error.contains("请安装"));
+    assert_eq!(error, format!("media: {TOOLS_NOT_READY}"));
+}
+
+#[test]
+fn managed_path_uses_the_codex_app_data_root_and_precedes_system_tools() {
+    let Some(app_data) = crate::codex::codex_cli::app_data_dir() else { return };
+    let bin = app_data.join("tools/ffmpeg/n8.1.3-lgpl-shared/bin");
+    assert_eq!(managed_ffmpeg_bin_dir().unwrap(), bin);
+    let bundled = std::env::current_exe().unwrap().parent().unwrap().join("binaries");
+    let dirs = search_dirs();
+    let index = dirs.iter().position(|dir| dir == &bin).unwrap();
+    assert!(dirs[..index].contains(&bundled));
+    let root = fixture("appears after missing");
+    assert!(select(Tool::Ffmpeg, None, std::slice::from_ref(&root)).is_err());
+    let expected = install(&root, Tool::Ffmpeg, false);
+    assert_eq!(select(Tool::Ffmpeg, None, &[root]).unwrap(), std::fs::canonicalize(expected).unwrap());
 }
 
 #[test]

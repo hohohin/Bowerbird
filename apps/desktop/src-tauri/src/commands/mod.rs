@@ -101,6 +101,7 @@ pub(crate) mod colab_bridge;
 pub mod colab_runtime;
 mod comfy_driver;
 mod install_download;
+pub(crate) mod ffmpeg_setup;
 mod local_install;
 mod comfy_discovery;
 pub mod video_replication;

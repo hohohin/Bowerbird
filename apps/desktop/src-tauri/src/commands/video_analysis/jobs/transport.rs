@@ -1,5 +1,5 @@
 use super::{invalid, AppResult, AuthClient, CloudClient, Record, SEGMENT_MS};
-use crate::media::tools::{self, Tool};
+use crate::media::{encode::{h264_args, H264Profile}, tools::{self, Tool}};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -313,14 +313,14 @@ mod tests {
         assert!(quote_duration(&input).await.unwrap() > 0);
         let temp = tempfile::tempdir().unwrap();
         let missing = temp.path().join("missing.mp4");
-        assert!(quote_duration(&missing).await.unwrap_err().to_string().contains("FFmpeg/ffprobe"));
+        assert!(quote_duration(&missing).await.unwrap_err().to_string().contains(tools::TOOLS_NOT_READY));
         assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
     }
 
     #[tokio::test]
     async fn video_analysis_proxy_strips_audio_and_handles_short_tail() {
-        if tools::resolve(Tool::Ffmpeg).is_err() || tools::resolve(Tool::Ffprobe).is_err() {
-            eprintln!("Skipping FFmpeg proxy check: tool not installed.");
+        let Ok(ffmpeg) = tools::resolve(Tool::Ffmpeg) else { return };
+        if tools::resolve(Tool::Ffprobe).is_err() {
             return;
         }
         let temp = tempfile::tempdir().unwrap();
@@ -341,9 +341,8 @@ mod tests {
                 "sine=frequency=800",
                 "-t",
                 "1.24",
-                "-c:v",
-                "libx264",
             ])
+            .args(crate::media::encode::test_h264_args(ffmpeg))
             .arg(&source)
             .status()
             .await
@@ -396,7 +395,7 @@ pub(super) async fn duration(path: &Path, source: bool) -> AppResult<u64> {
     let output = tokio::time::timeout(
         Duration::from_secs(30),
         media_command(Tool::Ffprobe).inspect_err(|error| tracing::warn!(%error, "ffprobe unavailable"))
-            .map_err(|_| invalid("本机未检测到可用的 FFmpeg/ffprobe，暂时无法读取视频信息"))?
+            .map_err(|_| invalid(tools::TOOLS_NOT_READY))?
             .args([
                 "-v",
                 "error",
@@ -534,8 +533,9 @@ async fn encode_proxy(
     let start = format!("{:.3}", input_start_ms as f64 / 1000.0);
     let length = format!("{:.3}", (end_ms - input_start_ms) as f64 / 1000.0);
     const SCALE: &str = "scale=480:480:force_original_aspect_ratio=decrease:force_divisible_by=2";
-    let mut command = media_command(Tool::Ffmpeg)?;
-    command.args(["-v", "error", "-nostdin", "-y", "-ss", &start]);
+    let ffmpeg = tools::resolve(Tool::Ffmpeg)?;
+    let mut command = Command::from(tools::command(ffmpeg));
+    command.kill_on_drop(true).args(["-v", "error", "-nostdin", "-y", "-ss", &start]);
     let short_shot = fps == 1 && end_ms - start_ms < 1000;
     if last_frame || short_shot {
         command.args(["-t", &length]);
@@ -566,18 +566,9 @@ async fn encode_proxy(
                 "-1",
                 "-vf",
                 &filter,
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "34",
-                "-maxrate",
-                "25k",
-                "-bufsize",
-                "50k",
+            ])
+            .args(h264_args(ffmpeg, H264Profile::AnalysisProxy { maxrate_kbps: 25, bufsize_kbps: 50 })?)
+            .args([
                 "-movflags",
                 "+faststart",
                 "-fs",

@@ -6,7 +6,8 @@ use crate::core::external_files::fingerprint;
 async fn local_scene_and_frame_smoke() {
     use crate::media::tools::{self, Tool};
     let (tmp, db, path, _) = fixture();
-    let output = tools::command(tools::resolve(Tool::Ffmpeg).unwrap())
+    let ffmpeg = tools::resolve(Tool::Ffmpeg).unwrap();
+    let output = tools::command(ffmpeg)
         .args([
             "-y",
             "-nostdin",
@@ -22,11 +23,8 @@ async fn local_scene_and_frame_smoke() {
             "color=white:s=80x64:r=25:d=1",
             "-filter_complex",
             "concat=n=2:v=1:a=0",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
         ])
+        .args(crate::media::encode::test_h264_args(ffmpeg))
         .arg(&path)
         .output()
         .unwrap();

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { requireMediaTools } from "./mediaTools";
 import type { Cut, ShotChange, ShotPlan } from "./videoShots";
 
 export type ShotBatchQuote = {
@@ -23,7 +24,8 @@ export function getVideoShotsPlan(assetId: string) {
   return invoke<ShotPlan>("video_shots_get", { assetId });
 }
 
-export function detectVideoShots(assetId: string, sourceHash: string, revision: number, threshold = 0.35, background = true) {
+export async function detectVideoShots(assetId: string, sourceHash: string, revision: number, threshold = 0.35, background = true) {
+  await requireMediaTools("镜头检测");
   return invoke<Cut[]>("video_shots_detect", { assetId, sourceHash, revision, threshold, background });
 }
 
@@ -35,7 +37,8 @@ export function quoteVideoShots(assetId: string, sourceHash: string, shotIds: st
   return invoke<ShotBatchQuote>("video_shots_quote", { assetId, sourceHash, shotIds, rerun });
 }
 
-export function startVideoShots(assetId: string, quote: ShotBatchQuote) {
+export async function startVideoShots(assetId: string, quote: ShotBatchQuote) {
+  await requireMediaTools("镜头分析");
   return invoke<ShotBatchProgress>("video_shots_start", { assetId, quote });
 }
 

@@ -1,0 +1,48 @@
+.app-modal-backdrop.media-tools-setup {
+  z-index: 4000;
+}
+
+.media-tools-setup-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  color: var(--bb-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.media-tools-setup-track {
+  height: 5px;
+  margin-top: 10px;
+  overflow: hidden;
+  background: var(--bb-line);
+}
+
+.media-tools-setup-fill {
+  height: 100%;
+  background: var(--bb-blue);
+  transform-origin: left;
+  transition: transform 160ms ease-out;
+}
+
+.media-tools-setup-size {
+  margin: 6px 0 0;
+  color: var(--bb-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.media-tools-setup-error {
+  margin: 0;
+  color: var(--bb-danger);
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .media-tools-setup-fill { transition: none; }
+}
+
+@media (forced-colors: active) {
+  .media-tools-setup-track { outline: 1px solid CanvasText; }
+  .media-tools-setup-fill { forced-color-adjust: none; background: Highlight; }
+}

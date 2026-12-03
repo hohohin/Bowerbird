@@ -9,6 +9,7 @@ import { SequencePlaybackEngine, type PlaybackPlan, type PlaybackState } from ".
 import { readSequencePlan, sequenceMediaUrl } from "../lib/sequenceSlotMedia";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { isEditableKeyTarget } from "../lib/isEditableKeyTarget";
+import { mediaToolsReadyForAction } from "../lib/mediaTools";
 import { SequenceTimeline, type TimelineControls, type TimelineZoom } from "./SequenceTimeline";
 import { SequenceInspector, sequenceSlotName, type SequenceEdit, type SequenceSelection } from "./SequenceInspector";
 import { useSequenceStageInset } from "./SequenceDockLauncher";
@@ -374,6 +375,7 @@ export default function SequenceEditorDock(props: Props) {
     try {
       const preset = plan.current?.preset;
       if (!retry && !preset) return;
+      if (!await mediaToolsReadyForAction("成片导出") || !live.current) return;
       const requestId = crypto.randomUUID();
       const id = retry && job ? await invoke<string>("canvas_sequence_export_retry", { projectId: sequence.projectId, jobId: job.id, requestId })
         : await invoke<string>("canvas_sequence_export_start", { projectId: sequence.projectId, sequenceId: sequence.id, requestId,

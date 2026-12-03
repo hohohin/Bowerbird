@@ -103,12 +103,13 @@ pub(super) async fn upload_references(http: &reqwest::Client, base: &str, db: &D
 
 async fn normalize_video(original: &Path, output: &Path) -> AppResult<(u32,u32)> {
     const MAX_BYTES: u64 = 64 * 1024 * 1024;
-    let ffmpeg = tools::resolve(Tool::Ffmpeg).map_err(|_| error("准备 H3 参考视频需要本机 FFmpeg，请安装后重试"))?;
+    let ffmpeg = tools::resolve(Tool::Ffmpeg)?;
     let mut command = tokio::process::Command::from(tools::command(ffmpeg));
     command.args(["-nostdin","-hide_banner","-loglevel","error","-y","-protocol_whitelist","file,pipe","-i"]).arg(original)
         .args(["-map","0:v:0","-map","0:a:0?","-sn","-dn","-t","15","-vf",
-            "fps=24,scale=w='min(iw,1344)':h='min(ih,1344)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
-            "-c:v","libx264","-preset","veryfast","-pix_fmt","yuv420p","-c:a","aac","-ac","2","-ar","32000","-fs"])
+            "fps=24,scale=w='min(iw,1344)':h='min(ih,1344)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1"])
+        .args(crate::media::encode::h264_args(ffmpeg, crate::media::encode::H264Profile::ReferenceClip)?)
+        .args(["-c:a","aac","-ac","2","-ar","32000","-movflags","+faststart","-fs"])
         .arg(MAX_BYTES.to_string()).arg(output).kill_on_drop(true);
     let result = tokio::time::timeout(Duration::from_secs(120), command.output()).await
         .map_err(|_| error("参考视频转换超时，请先裁剪为短片段"))??;

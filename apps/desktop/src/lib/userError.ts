@@ -145,8 +145,8 @@ export function userErrorMessage(error: unknown, fallback = DEFAULT_MESSAGE): st
   const message = errorText(error).trim()
     .replace(/\s*\[requestId=[^;\]\r\n]+(?:;elapsedMs=\d+)?\]/g, "")
     .replace(/(（(?:请求超时|连接未建立|请求未完成)）): [^\r\n]* \[version=[^\]\r\n]+\]$/, "$1");
-  if (/应用未找到 (?:ffmpeg|ffprobe)\b|BOWERBIRD_(?:FFMPEG|FFPROBE)_BINARY 指定的 (?:ffmpeg|ffprobe) 路径不存在|(?:ffmpeg|ffprobe) 已定位但无法启动/i.test(message)) {
-    return "当前电脑未检测到可用的 FFmpeg 工具，请检查安装后重试。";
+  if (/视频处理组件尚未准备就绪|应用未找到 (?:ffmpeg|ffprobe)\b|BOWERBIRD_(?:FFMPEG|FFPROBE)_BINARY 指定的 (?:ffmpeg|ffprobe) 路径不存在|(?:ffmpeg|ffprobe) 已定位但无法启动|本机未检测到可用的 FFmpeg\/ffprobe/i.test(message)) {
+    return "视频处理组件暂未就绪，请检查网络后重试。";
   }
   for (const [code, description] of textSkillValidationMessages) {
     if (message.includes(code)) return description;

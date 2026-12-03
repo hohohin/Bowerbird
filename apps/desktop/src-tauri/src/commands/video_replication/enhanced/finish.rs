@@ -130,7 +130,9 @@ async fn render_clip(directory: &Path, index: usize, source: &Path, srt: &str, d
     args.extend(["-f","lavfi","-i","anullsrc=r=48000:cl=stereo","-map","0:v:0","-map"].iter().map(|v| (*v).into()));
     args.push(if silent { "1:a:0" } else { "0:a:0" }.into());
     args.extend(["-vf".into(),filter.into(),"-t".into(),duration.to_string().into()]);
-    args.extend(["-c:v","libx264","-preset","veryfast","-crf","20","-pix_fmt","yuv420p","-c:a","aac","-ar","48000","-ac","2","-movflags","+faststart"].iter().map(|v| (*v).into()));
+    let ffmpeg = tools::resolve(Tool::Ffmpeg)?;
+    args.extend(h264_args(ffmpeg, H264Profile::Export { crf: 20 })?.into_iter().map(std::ffi::OsString::from));
+    args.extend(["-c:a","aac","-ar","48000","-ac","2","-movflags","+faststart"].map(std::ffi::OsString::from));
     args.push(output.clone().into_os_string()); run_in(args,Some(directory)).await?;
     let actual = crate::media::probe::probe(&output)?.duration;
     if (actual-duration).abs()>0.15 { return Err(error("字幕合成后时长校验失败")); }
@@ -145,7 +147,9 @@ async fn render_clip(directory: &Path, index: usize, source: &Path, srt: &str, d
         let directory=std::env::temp_dir().join(format!("caption's test {}",uuid::Uuid::new_v4()));
         fs::create_dir_all(&directory).unwrap();
         let source=directory.join("source.mp4");
-        let mut args: Vec<std::ffi::OsString> = ["-v","error","-y","-f","lavfi","-i","color=blue:s=180x320:r=25:d=1","-c:v","libx264","-pix_fmt","yuv420p"].iter().map(|v| (*v).into()).collect();
+        let mut args: Vec<std::ffi::OsString> = ["-v","error","-y","-f","lavfi","-i","color=blue:s=180x320:r=25:d=1"].map(std::ffi::OsString::from).to_vec();
+        let ffmpeg = tools::resolve(Tool::Ffmpeg).unwrap();
+        args.extend(crate::media::encode::test_h264_args(ffmpeg).into_iter().map(std::ffi::OsString::from));
         args.push(source.clone().into_os_string()); run(args).await.unwrap();
         let speech=json!({"utterances":[{"text":"真实字幕","startMs":100,"endMs":800,"words":[]}]});
         let (srt,_)=subtitles(&speech,1.0,0.0).unwrap();

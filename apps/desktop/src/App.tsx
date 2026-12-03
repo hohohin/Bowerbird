@@ -17,6 +17,7 @@ import { AssetDetail } from "./components/AssetDetail";
 import { AssetContextMenu } from "./components/AssetContextMenu";
 import { ProjectContextMenu } from "./components/ProjectContextMenu";
 import { VisualProfileDialog } from "./components/VisualProfileDialog";
+import { MediaToolsSetupDialog } from "./components/MediaToolsSetupDialog";
 import { ImageAnnotator } from "./components/ImageAnnotator";
 import { DraftEditor } from "./components/DraftEditor";
 import { LayerEditor } from "./components/LayerEditor";
@@ -1047,6 +1048,7 @@ function App() {
           </ExploreWorkspace>
         </main>
       </div>
+      <MediaToolsSetupDialog />
     </div>
   );
 }

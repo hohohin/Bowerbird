@@ -117,7 +117,7 @@ async fn real_hls_and_dash_preserve_video_audio_and_decode() {
     let ffmpeg = resolve(Tool::Ffmpeg).unwrap();
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source.mp4");
-    let status = command(ffmpeg).args(["-nostdin","-v","error","-y","-f","lavfi","-i","testsrc2=size=160x90:rate=25:duration=4","-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=4","-c:v","libx264","-g","25","-pix_fmt","yuv420p","-c:a","aac","-shortest"]).arg(&source).status().unwrap();
+    let status = command(ffmpeg).args(["-nostdin","-v","error","-y","-f","lavfi","-i","testsrc2=size=160x90:rate=25:duration=4","-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=4",]).args(crate::media::encode::test_h264_args(ffmpeg)).args(["-g","25","-c:a","aac","-shortest"]).arg(&source).status().unwrap();
     assert!(status.success());
     for format in ["hls","hls-fmp4","hls-master","hls-master-ts","dash"] {
         let folder = root.path().join(format); std::fs::create_dir(&folder).unwrap();

@@ -54,7 +54,7 @@ fn canvas_sequence_real_bgm_offset_loop_duration_and_silent_video() {
             ]);
         }
         assert!(cmd
-            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .args(crate::media::encode::test_h264_args(ff))
             .arg(&path)
             .status()
             .unwrap()

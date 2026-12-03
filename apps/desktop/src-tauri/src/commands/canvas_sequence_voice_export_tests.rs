@@ -32,10 +32,9 @@ fn canvas_sequence_real_narration_mix_duck_recovery_and_frozen_retry() {
                 "lavfi",
                 "-i",
                 "sine=frequency=220:duration=2.4",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
+            ])
+            .args(crate::media::encode::test_h264_args(ff))
+            .args([
                 "-c:a",
                 "aac",
             ]);

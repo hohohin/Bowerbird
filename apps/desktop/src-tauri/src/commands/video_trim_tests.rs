@@ -49,8 +49,8 @@ fn trim_real_video_copy_overwrite_and_failure_preservation() {
     let result = tools::command(binary).args(["-nostdin", "-v", "error", "-y",
         "-f", "lavfi", "-i", "color=red:s=64x48:r=25:d=1", "-f", "lavfi", "-i", "color=lime:s=64x48:r=25:d=1",
         "-f", "lavfi", "-i", "color=blue:s=64x48:r=25:d=1", "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
-        "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]", "-map", "[v]", "-map", "3:a",
-        "-c:v", "libx264", "-g", "75", "-c:a", "aac", "-pix_fmt", "yuv420p"]).arg(&source).output().unwrap();
+        "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]", "-map", "[v]", "-map", "3:a"])
+        .args(crate::media::encode::test_h264_args(binary)).args(["-g", "75", "-c:a", "aac"]).arg(&source).output().unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     let original = ingest::ingest_generated(&paths, &db, &source, None, "test").unwrap();
     let path = original.store_path.as_deref().unwrap();

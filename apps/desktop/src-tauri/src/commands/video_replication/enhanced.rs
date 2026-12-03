@@ -1,5 +1,9 @@
 //! Local shot evidence. Model analysis and speech timing remain separate facts.
 use super::*;
+use crate::media::{
+    encode::{h264_args, H264Profile},
+    tools::{self, Tool},
+};
 mod finish;
 mod markers;
 
@@ -67,7 +71,7 @@ async fn run(args: Vec<std::ffi::OsString>) -> AppResult<std::process::Output> {
     run_in(args,None).await
 }
 async fn run_in(args: Vec<std::ffi::OsString>, directory: Option<&Path>) -> AppResult<std::process::Output> {
-    let mut command = tokio::process::Command::new(crate::media::tools::resolve(crate::media::tools::Tool::Ffmpeg)?);
+    let mut command = tokio::process::Command::new(tools::resolve(Tool::Ffmpeg)?);
     #[cfg(windows)] command.creation_flags(0x08000000);
     command.kill_on_drop(true).args(args);
     if let Some(directory) = directory { command.current_dir(directory); }
@@ -91,12 +95,15 @@ pub(super) async fn prepare(root: PathBuf, project: String, reference_id: String
     let candidates: Vec<f64> = String::from_utf8_lossy(&output.stderr).lines()
         .filter_map(|line| line.split("pts_time:").nth(1)?.split_whitespace().next()?.parse().ok()).collect();
     let shots = slices(duration, &candidates)?;
+    let encoding = h264_args(tools::resolve(Tool::Ffmpeg)?, H264Profile::ReplicationProxy)?;
     for shot in &shots {
         let target = directory.join(format!("slice-{:03}.mp4", shot.index));
         let mut args: Vec<std::ffi::OsString> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"].iter().map(|value| (*value).into()).collect();
         args.push(source.clone().into_os_string());
         args.extend(["-ss".into(), shot.start.to_string().into(), "-t".into(), (shot.end-shot.start).to_string().into()]);
-        args.extend(["-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=10", "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart"].iter().map(|value| (*value).into()));
+        args.extend(["-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2,fps=10"].map(std::ffi::OsString::from));
+        args.extend(encoding.iter().map(std::ffi::OsString::from));
+        args.extend(["-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart"].map(std::ffi::OsString::from));
         args.push(target.clone().into_os_string());
         run(args).await?;
         let meta = crate::media::probe::probe(&target)?;
@@ -376,7 +383,9 @@ pub(super) fn handle(app: &tauri::AppHandle, root: PathBuf, project: String, act
         let root = std::env::temp_dir().join(format!("enhanced-test-{}",uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let source = root.join("test.mp4");
-        let mut args: Vec<std::ffi::OsString> = ["-v","error","-y","-f","lavfi","-i","color=red:s=320x180:r=25:d=1","-f","lavfi","-i","color=blue:s=320x180:r=25:d=1","-filter_complex","[0:v][1:v]concat=n=2:v=1:a=0","-c:v","libx264","-pix_fmt","yuv420p"].iter().map(|v| (*v).into()).collect();
+        let mut args: Vec<std::ffi::OsString> = ["-v","error","-y","-f","lavfi","-i","color=red:s=320x180:r=25:d=1","-f","lavfi","-i","color=blue:s=320x180:r=25:d=1","-filter_complex","[0:v][1:v]concat=n=2:v=1:a=0"].map(std::ffi::OsString::from).to_vec();
+        let ffmpeg = tools::resolve(Tool::Ffmpeg).unwrap();
+        args.extend(crate::media::encode::test_h264_args(ffmpeg).into_iter().map(std::ffi::OsString::from));
         args.push(source.clone().into_os_string()); run(args).await.unwrap();
         let reference = import_reference(&root,"test",source,None).unwrap();
         let record = prepare(root.clone(),"test".into(),field(&reference,"id").into()).await.unwrap();

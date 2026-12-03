@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { requireMediaTools } from "./mediaTools";
 import type { ProjectDeleteScanProgress } from "./types";
 import { invokeGenerationWithDiagnostics } from "./generationDiagnostics";
 import type { ComputeTarget } from "./comfyVideo";
@@ -93,9 +94,18 @@ export const api = {
   exportAssetsToDirectory: (assetIds: string[], path: string) => invoke<number>("export_assets_to_directory", { assetIds, path }),
   videoPoster: (sourcePath: string) => invoke<string | null>("video_poster", { sourcePath }),
   canvasImagePreview: (path: string, maxSize: number) => invoke<string>("canvas_image_preview", { path, maxSize }),
-  trimVideo: (request: import("./videoTrim").VideoTrimRequest, projectId?: string) => invoke<Asset>("trim_video", { ...request, projectId: projectId ?? null }),
-  trimAudio: (request: import("./videoTrim").VideoTrimRequest, projectId?: string) => invoke<Asset>("trim_audio", { ...request, projectId: projectId ?? null }),
-  extractVideoAudio: (sourcePath: string, operationId: string, projectId?: string) => invoke<Asset>("extract_video_audio", { sourcePath, operationId, projectId: projectId ?? null }),
+  trimVideo: async (request: import("./videoTrim").VideoTrimRequest, projectId?: string) => {
+    await requireMediaTools("视频裁剪");
+    return invoke<Asset>("trim_video", { ...request, projectId: projectId ?? null });
+  },
+  trimAudio: async (request: import("./videoTrim").VideoTrimRequest, projectId?: string) => {
+    await requireMediaTools("音频裁剪");
+    return invoke<Asset>("trim_audio", { ...request, projectId: projectId ?? null });
+  },
+  extractVideoAudio: async (sourcePath: string, operationId: string, projectId?: string) => {
+    await requireMediaTools("提取音轨");
+    return invoke<Asset>("extract_video_audio", { sourcePath, operationId, projectId: projectId ?? null });
+  },
   canvasWorkflowGet: (projectId: string) => invoke<import("./canvasWorkflow").WorkflowSnapshot>("canvas_workflow_get", { projectId }),
   workflowTemplatesList: () => invoke<WorkflowTemplate[]>("workflow_templates_list"),
   workflowEncapsulate: (projectId: string, revision: number, name: string, members: string[], bounds: { id: string; x: number; y: number; width: number; height: number }[], template: WorkflowTemplate | null) =>

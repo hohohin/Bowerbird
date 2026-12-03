@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { requireMediaTools } from "./mediaTools";
 
 export type VideoAnalysisQuote = {
   durationSeconds: number;
@@ -32,7 +33,8 @@ export function getVideoAnalysisCapabilities() {
   return invoke<{ available: boolean; billingMode?: "actual_token_1_6x" | null }>("video_analysis_capabilities");
 }
 
-export function quoteVideoAnalysis(assetId: string, options?: { reuseCachedCapabilities?: boolean }) {
+export async function quoteVideoAnalysis(assetId: string, options?: { reuseCachedCapabilities?: boolean }) {
+  await requireMediaTools("视频分析");
   return invoke<VideoAnalysisQuote>("video_analysis_quote", options?.reuseCachedCapabilities === true
     ? { assetId, reuseCachedCapabilities: true }
     : { assetId });
@@ -46,7 +48,8 @@ export function pauseVideoAnalysis(assetId: string, expectedUserId: string) {
   return invoke<boolean>("video_analysis_pause", { assetId, expectedUserId });
 }
 
-export function startVideoAnalysis(assetId: string, expectedUserId: string, quote: PricedVideoAnalysisQuote) {
+export async function startVideoAnalysis(assetId: string, expectedUserId: string, quote: PricedVideoAnalysisQuote) {
+  await requireMediaTools("视频分析");
   return invoke<VideoAnalysisProgress>("video_analysis_start", {
     assetId, expectedUserId, expectedCredits: quote.credits,
     expectedSourceHash: quote.sourceHash, expectedPricingVersion: quote.pricingVersion,

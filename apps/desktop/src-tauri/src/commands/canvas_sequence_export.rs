@@ -275,7 +275,7 @@ pub fn canvas_sequence_export_cancel(
 }
 fn preflight() -> AppResult<()> {
     for tool in [Tool::Ffmpeg, Tool::Ffprobe] {
-        tools::resolve(tool).map_err(|_| fail("导出需要本机 ffmpeg 和 ffprobe，请安装后重试"))?;
+        tools::resolve(tool).map_err(|_| fail(tools::TOOLS_NOT_READY))?;
     }
     Ok(())
 }
@@ -600,12 +600,9 @@ fn run(
             "[vout]",
             "-map",
             "[aout]",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            &plan.preset.crf.to_string(),
+        ])
+        .args(crate::media::encode::h264_args(ffmpeg, crate::media::encode::H264Profile::Export { crf: plan.preset.crf })?)
+        .args([
             "-threads",
             "4",
             "-c:a",
@@ -765,10 +762,9 @@ mod tests {
                     "lavfi",
                     "-i",
                     "sine=frequency=441:duration=0.8",
-                    "-c:v",
-                    "libx264",
-                    "-pix_fmt",
-                    "yuv420p",
+                ])
+                .args(crate::media::encode::test_h264_args(ff))
+                .args([
                     "-c:a",
                     "aac",
                 ])
@@ -950,11 +946,8 @@ mod tests {
                 "color=blue:s=160x90:r=10:d=0.9",
                 "-filter_complex",
                 "[0:v][1:v]concat=n=2:v=1:a=0",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:v",
-                "libx264",
             ])
+            .args(crate::media::encode::test_h264_args(ff))
             .arg(&source)
             .status()
             .unwrap();

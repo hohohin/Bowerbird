@@ -82,10 +82,11 @@ fn validate_analysis(text: &str, duration: f64) -> AppResult<String> {
         let root=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()); fs::create_dir_all(&root).unwrap();
         for audio in [true,false] {
             let source=root.join(if audio {"audio.mp4"} else {"silent.mp4"});
-            let mut command=crate::media::tools::command(&crate::media::tools::resolve(crate::media::tools::Tool::Ffmpeg).unwrap());
+            let ffmpeg = crate::media::tools::resolve(crate::media::tools::Tool::Ffmpeg).unwrap();
+            let mut command = crate::media::tools::command(ffmpeg);
             command.args(["-hide_banner","-loglevel","error","-y","-f","lavfi","-i","color=red:s=320x180:r=25:d=2"]);
             if audio { command.args(["-f","lavfi","-i","sine=frequency=440:duration=2","-c:a","aac"]); }
-            command.args(["-c:v","libx264","-pix_fmt","yuv420p"]).arg(&source);
+            command.args(crate::media::encode::test_h264_args(ffmpeg)).arg(&source);
             assert!(command.status().unwrap().success());
             let reference=import_reference(&root,"p",source,None).unwrap();
             let id=uuid::Uuid::new_v4().simple().to_string();
