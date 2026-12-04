@@ -409,3 +409,32 @@ async fn local_chat_managed_cli_handshake_and_effective_config() {
     let _ = child.wait().await;
     result.unwrap().unwrap();
 }
+
+#[test]
+fn local_chat_accepts_canvas_read_and_clone_tools_for_confirmed_turn() {
+    let state = StreamState {
+        provider_thread: Some("thread".into()),
+        provider_turn: Some("turn".into()),
+        start_confirmed: true,
+        ..Default::default()
+    };
+    for tool in ["list_canvas_cards", "read_canvas_cards", "clone_canvas_cards"] {
+        let req = json!({
+            "id": 9,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "thread",
+                "turnId": "turn",
+                "callId": format!("call-{tool}"),
+                "namespace": null,
+                "tool": tool,
+                "arguments": {}
+            }
+        });
+        assert!(card_call(&req, &state).is_ok(), "{tool} should be allowed");
+    }
+    let specs = canvas_tools::specs();
+    let names: Vec<_> = specs.iter().filter_map(|s| s["name"].as_str()).collect();
+    assert_eq!(names, vec!["list_canvas_cards", "read_canvas_cards", "clone_canvas_cards"]);
+    assert!(CANVAS_TOOL_VERSION >= SEQUENCE_TOOL_VERSION);
+}

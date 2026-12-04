@@ -1,0 +1,223 @@
+[
+  {
+    "name": "list_canvas_cards",
+    "description": "Read-only overview of visible cards on the current project's canvas (workflow cards, content/document cards, media asset cards, and sections), including titles, positions, concise summaries, section membership, and upstream connection topology. Never modifies existing cards.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Optional case-insensitive keyword filter matched against card title, summary, prompt, text, tags, caption, or section title."
+        },
+        "kinds": {
+          "type": "array",
+          "maxItems": 12,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "generation",
+              "comfy-video",
+              "content",
+              "document",
+              "asset",
+              "section",
+              "instruction",
+              "trigger",
+              "loop",
+              "voice",
+              "agent"
+            ]
+          },
+          "description": "Optional list of card kinds to include."
+        },
+        "sectionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Optional section cardId to list only cards inside that section."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "Maximum number of cards to return (defaults to 100)."
+        }
+      }
+    }
+  },
+  {
+    "name": "read_canvas_cards",
+    "description": "Read full details of specific visible cards on the current project's canvas by cardIds, including raw and resolved prompts (@[refId] mappings), connected inputs, generation/video settings, content text or table rows, and asset metadata (name, tags, caption, generation prompt). Set includeImages to true (up to 4 image cards per call) to visually inspect canvas image cards when supported by the provider.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cardIds"],
+      "properties": {
+        "cardIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "description": "Card IDs obtained from list_canvas_cards or upstream connections."
+        },
+        "includeImages": {
+          "type": "boolean",
+          "description": "Optional. When true and supported by the provider, attaches visual previews for up to 4 requested image asset cards."
+        }
+      }
+    }
+  },
+  {
+    "name": "clone_canvas_cards",
+    "description": "Only when the user explicitly requests adapting, copying, or modifying an existing canvas workflow or cards, create fresh independent copies of existing visible workflow and/or content cards with adjusted prompts, text/rows, titles, or replaced input connections. Never modifies original cards. Preserves relative layout, remaps internal wires among cloned cards, strips transient runtime state, remaps @[refId] placeholders kept in overridden prompts, and records a single undoable action. Only set runCard to the sourceCardId of one cloned executable card when the user explicitly asks to run it immediately.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceCardIds"],
+      "properties": {
+        "sourceCardIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 24,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "description": "Visible workflow or content/document card IDs to clone as a cohesive unit (never sections or raw asset cards)."
+        },
+        "replaceInputs": {
+          "type": "array",
+          "maxItems": 24,
+          "description": "Replace references to an existing card (such as an old subject, product, or outfit card) across all cloned cards' inputs and promptReferences.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["fromCardId"],
+            "properties": {
+              "fromCardId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120,
+                "description": "Original cardId (or 'asset:<id>' if reported without a card) whose references should be replaced."
+              },
+              "toCardId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120,
+                "description": "Replacement visible cardId on the canvas (asset, content, or workflow card). Supply either toCardId or toAttachmentAlias."
+              },
+              "toAttachmentAlias": {
+                "type": "string",
+                "pattern": "^image[1-8]$",
+                "description": "Replacement current-turn attachment alias (image1..image8). Supply either toCardId or toAttachmentAlias."
+              }
+            }
+          }
+        },
+        "overrides": {
+          "type": "array",
+          "maxItems": 24,
+          "description": "Per-card adjustments applied to the cloned copy.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["sourceCardId"],
+            "properties": {
+              "sourceCardId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "prompt": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8000,
+                "description": "Updated prompt for cloned workflow cards. Keep @[refId] tokens from the original card where inline references should be preserved and remapped."
+              },
+              "text": {
+                "type": "string",
+                "maxLength": 24000,
+                "description": "Updated text for cloned content/document cards."
+              },
+              "rows": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "items": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 12,
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "description": "Updated rectangular table rows for cloned content cards."
+              },
+              "addInputs": {
+                "type": "array",
+                "maxItems": 12,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["port"],
+                  "properties": {
+                    "port": {
+                      "type": "string",
+                      "enum": [
+                        "image",
+                        "text",
+                        "first-frame",
+                        "last-frame",
+                        "reference-image",
+                        "reference-video",
+                        "r2v-audio"
+                      ]
+                    },
+                    "cardId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120
+                    },
+                    "attachmentAlias": {
+                      "type": "string",
+                      "pattern": "^image[1-8]$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "sectionTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Optional section title to wrap all cloned cards."
+        },
+        "runCard": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Optional sourceCardId of one cloned executable card (generation, comfy-video, loop, or manual trigger) to start immediately after cloning."
+        }
+      }
+    }
+  }
+]

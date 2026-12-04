@@ -1,4 +1,6 @@
 //! Narrow chat-to-canvas compiler. Model arguments never contain storage IDs or execution state.
+#[path = "local_chat_canvas.rs"]
+pub(crate) mod canvas;
 #[path = "local_chat_sequence.rs"]
 pub(crate) mod sequence;
 
@@ -13,10 +15,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
-fn error(message: &str) -> AppError {
+pub(super) fn error(message: &str) -> AppError {
     AppError::Other(message.into())
 }
-fn invalid() -> AppError {
+pub(super) fn invalid() -> AppError {
     error("卡片参数无效，请调整内容后重试；本次未创建卡片")
 }
 
@@ -233,7 +235,7 @@ struct Compilation {
 
 // Workflow outputs start 64 units after their producer. The regular gallery is
 // 260 units wide; a local video uses a 280-unit asset card.
-fn batch_node_rect(node: &Value) -> Rect {
+pub(super) fn batch_node_rect(node: &Value) -> Rect {
     let mut rect = workflow_rect(node);
     if node["kind"] == "generation" || node["kind"] == "comfy-video" {
         let ratio = node["comfyVideo"]["ratio"]
@@ -386,12 +388,12 @@ fn place_section_groups(
 fn base_node(id: &str, kind: &str, x: f64, y: f64, provider: &str) -> Value {
     json!({"id":id,"kind":kind,"x":x,"y":y,"action":"describe","skill":"image-edit","prompt":"","ratio":null,"provider":provider,"inputs":{},"outputs":{},"outputPorts":[],"trigger":false})
 }
-struct CardReference {
-    id: String,
-    extension: String,
+pub(super) struct CardReference {
+    pub(super) id: String,
+    pub(super) extension: String,
 }
 
-fn image_alias_index(alias: &str, references: &[CardReference]) -> AppResult<usize> {
+pub(super) fn image_alias_index(alias: &str, references: &[CardReference]) -> AppResult<usize> {
     let index = alias
         .strip_prefix("image")
         .and_then(|s| s.parse::<usize>().ok())
@@ -403,7 +405,7 @@ fn image_alias_index(alias: &str, references: &[CardReference]) -> AppResult<usi
     Ok(index - 1)
 }
 
-fn r2v_reference_port(extension: &str) -> AppResult<&'static str> {
+pub(super) fn r2v_reference_port(extension: &str) -> AppResult<&'static str> {
     if matches!(extension, "png" | "jpeg" | "jpg" | "webp" | "bmp") {
         return Ok("reference-image");
     }
@@ -1134,7 +1136,7 @@ pub(crate) fn read_actions(conn: &Connection, id: &str) -> AppResult<Vec<ChatCar
         .collect::<Result<Vec<_>, _>>()?;
     Ok(result)
 }
-fn replay(
+pub(super) fn replay(
     conn: &Connection,
     conversation: &str,
     turn: &str,
@@ -1216,7 +1218,7 @@ fn same_json(left: &Value, right: &Value) -> bool {
         _ => left == right,
     }
 }
-fn note_snapshot(conn: &Connection, id: &str) -> AppResult<Option<Value>> {
+pub(super) fn note_snapshot(conn: &Connection, id: &str) -> AppResult<Option<Value>> {
     Ok(conn.query_row("SELECT payload_json,x,y,width,height,z_index,position_locked,hidden_at,thread_id FROM canvas_nodes WHERE id=?1",[id],|r|Ok(json!({"id":id,"payload":serde_json::from_str::<Value>(&r.get::<_,String>(0)?).unwrap_or(Value::Null),"x":r.get::<_,f64>(1)?,"y":r.get::<_,f64>(2)?,"width":r.get::<_,f64>(3)?,"height":r.get::<_,f64>(4)?,"z":r.get::<_,i64>(5)?,"locked":r.get::<_,i64>(6)?,"hidden":r.get::<_,Option<i64>>(7)?,"thread":r.get::<_,Option<String>>(8)?}))).optional()?)
 }
 

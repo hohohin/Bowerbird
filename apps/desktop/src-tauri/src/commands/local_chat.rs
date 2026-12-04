@@ -45,17 +45,21 @@ mod dsh_local;
 mod dsh_vps;
 #[path = "local_chat_sequence.rs"]
 mod sequence;
+#[path = "local_chat_canvas.rs"]
+mod canvas_tools;
 const CARD_TOOL_VERSION: i64 = 8;
 const SEQUENCE_TOOL_VERSION: i64 = 9;
+const CANVAS_TOOL_VERSION: i64 = 10;
 const CHAT_INSTRUCTIONS: &str =
     include_str!("../../../../cloud/supabase/functions/_shared/chat-instructions.txt");
 
 use crate::core::local_chat_cards::card_tool_spec;
 
 fn local_instructions() -> String {
-    format!("{}\n{}\n{}", CHAT_INSTRUCTIONS
+    format!("{}\n{}\n{}\n{}", CHAT_INSTRUCTIONS
         .replace("不得执行命令、读写用户文件、调用其他工具或请求权限。", "不得执行任意命令、读写工程外用户文件或请求权限。")
         .replace("工具外的操作说明目前尚未开放。", ""), super::agent_ds::chat_video::INSTRUCTIONS,
+        "当需要了解或复用当前项目画布上已有的卡片、工作流、连线、提示词或素材信息时，可先调用 list_canvas_cards 获取画布概览，再调用 read_canvas_cards 读取目标卡片的完整内容与引用映射（需要查看画布图片内容时可设 includeImages=true）。禁止修改或覆盖已有卡片；当用户要求基于已有工作流调整主体、产品、服装、文案或提示词时，调用 clone_canvas_cards 生成修改后的副本，并通过 replaceInputs 替换输入连线、通过 overrides 更新提示词或内容（若沿用原卡片的行内引用，请保留对应的 @[refId] 占位符）。仅在用户明确要求创建或修改副本时才调用 create_canvas_cards 或 clone_canvas_cards。",
         "如果缺少会影响本轮交付的重要决定，使用 request_user_input 提问，等待答复后再执行依赖该答案的操作。可以给出简短选项或允许文字作答。不要询问密码、令牌等机密，也不要用普通消息或异步提问代替需要等待的提问。")
 }
 
@@ -63,7 +67,7 @@ fn card_call<'a>(value: &'a Value, stream: &StreamState) -> AppResult<(&'a str, 
     let params = &value["params"];
     if value["method"] != "item/tool/call"
         || value.get("id").is_none()
-        || !params["tool"].as_str().is_some_and(|name|matches!(name,"create_canvas_cards" | "hyperframes_video") || sequence::supported(name))
+        || !params["tool"].as_str().is_some_and(|name|matches!(name,"create_canvas_cards" | "hyperframes_video") || sequence::supported(name) || canvas_tools::supported(name))
         || !params["namespace"].is_null()
     {
         return Err(error("对话仅支持已开放的画板和视频工具"));
@@ -1050,6 +1054,7 @@ async fn run_turn(
             "thread/resume"
         } else {
             let mut tools=vec![card_tool_spec().clone(),super::agent_ds::chat_video::spec()];
+            tools.extend(canvas_tools::specs());
             if interactive { tools.extend(sequence::specs()); }
             params["dynamicTools"] = json!(tools);
             "thread/start"
@@ -1111,6 +1116,21 @@ async fn run_turn(
                 return Err(error("Codex 的问题已关闭，本轮未交付，请在原对话中继续"));
             }
             if value["method"] == "item/tool/call" && value.get("id").is_some() {
+                if let Some(tool) = value["params"]["tool"].as_str().filter(|name| canvas_tools::supported(name)) {
+                    let result = match card_call(&value, &stream) {
+                        Ok((call, args)) => {
+                            let db_arc = app.state::<Arc<Database>>().inner();
+                            canvas_tools::perform_for_codex(app, db_arc, id, turn, call, tool, args).await
+                        }
+                        Err(detail) => Err(detail),
+                    };
+                    let response = match result {
+                        Ok(result) => json!({"id": value["id"], "result": result}),
+                        Err(detail) => card_response(&value, Err(detail)),
+                    };
+                    write_message(&mut writer, response).await?;
+                    continue;
+                }
                 if let Some(tool)=value["params"]["tool"].as_str().filter(|name|sequence::supported(name)) {
                     let result=match card_call(&value,&stream) {
                         Ok((call,args))=>sequence::perform(app,db,id,turn,call,tool,args,None).await,
@@ -1183,7 +1203,7 @@ async fn run_turn(
                 stream.provider_turn = Some(provider_turn.into());
                 if interactive && previous.is_none() {
                     db.set_local_chat_provider_thread(id, &provider_thread)?;
-                    db.set_local_chat_provider_tool_version(id, if interactive {SEQUENCE_TOOL_VERSION} else {CARD_TOOL_VERSION})?;
+                    db.set_local_chat_provider_tool_version(id, CANVAS_TOOL_VERSION)?;
                 }
                 db.set_local_chat_provider_turn(turn, provider_turn)?;
                 stream.start_confirmed = true;

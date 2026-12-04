@@ -309,6 +309,7 @@ fn preset_source(handshake: &Path) -> String {
     include_str!("local_chat_dsh_profile_tool.mjs")
         .replace("__STATE__", &json!(handshake.to_string_lossy()).to_string())
         .replace("__TOOL__", &card_tool_spec().to_string())
+        .replace("__CANVAS_TOOLS__", &json!(super::canvas_tools::specs()).to_string())
         .replace("__SEQUENCES__", &json!(super::sequence::specs()).to_string())
 }
 
@@ -354,8 +355,14 @@ fn preset_block_template(module: &str, id: &str) -> String {
 }
 
 fn skill_instructions() -> String {
-    CHAT_INSTRUCTIONS.replace("不得执行命令、读写用户文件、调用其他工具或请求权限。",
-        "可使用 skill 加载本机技能目录中适用的技能，并按其正文完成本轮任务。只在用户要求建卡时使用 create_canvas_cards。只有缺少完成任务所必需的信息时才调用 ask_user_question，请省略 timeout，收到答复后继续原任务。不得执行命令、读写其他用户文件或请求权限。")
+    format!(
+        "{}\n{}",
+        CHAT_INSTRUCTIONS.replace(
+            "不得执行命令、读写用户文件、调用其他工具或请求权限。",
+            "可使用 skill 加载本机技能目录中适用的技能，并按其正文完成本轮任务。只在用户要求建卡时使用 create_canvas_cards。只有缺少完成任务所必需的信息时才调用 ask_user_question，请省略 timeout，收到答复后继续原任务。不得执行命令、读写其他用户文件或请求权限。"
+        ),
+        "当需要了解或复用当前项目画布上已有的卡片、工作流、连线、提示词或素材信息时，可先调用 list_canvas_cards 获取画布概览，再调用 read_canvas_cards 读取目标卡片的完整内容、引用映射与素材元数据（本机 DSH 只接收文本与素材元数据，不接收图片像素）。禁止修改或覆盖已有卡片；当用户要求基于已有工作流调整主体、产品、服装、文案或提示词时，调用 clone_canvas_cards 生成修改后的副本，并通过 replaceInputs 替换输入连线、通过 overrides 更新提示词或内容（若沿用原卡片的行内引用，请保留对应的 @[refId] 占位符）。仅在用户明确要求创建或修改副本时才调用 create_canvas_cards 或 clone_canvas_cards。"
+    )
 }
 
 /// Replace our own marker block in place, otherwise append it to the user patch list.
@@ -888,9 +895,33 @@ async fn tool_call(
             axum::Json(json!({"error":"当前对话工具授权已失效"})),
         );
     }
-    if let Some(tool)=body["name"].as_str().filter(|n|*n!="create_canvas_cards") {
-        let result=super::sequence::perform(&state.app,&state.db,&state.id,&state.turn,body["callId"].as_str().unwrap(),tool,&body["arguments"],None).await;
-        return (axum::http::StatusCode::OK,axum::Json(result.unwrap_or_else(|e|json!({"success":false,"error":e.to_string()}))));
+    if let Some(tool) = body["name"].as_str().filter(|n| *n != "create_canvas_cards") {
+        let call_id = body["callId"].as_str().unwrap();
+        let result = if super::canvas_tools::supported(tool) {
+            super::canvas_tools::perform_for_dsh(
+                &state.app,
+                &state.db,
+                &state.id,
+                &state.turn,
+                call_id,
+                tool,
+                &body["arguments"],
+            )
+            .await
+        } else {
+            super::sequence::perform(
+                &state.app,
+                &state.db,
+                &state.id,
+                &state.turn,
+                call_id,
+                tool,
+                &body["arguments"],
+                None,
+            )
+            .await
+        };
+        return (axum::http::StatusCode::OK, axum::Json(result.unwrap_or_else(|e| json!({"success":false,"error":e.to_string()}))));
     }
     let auth = state.app.state::<AuthClient>();
     let entitlement = state.app.state::<EntitlementService>();
@@ -973,9 +1004,10 @@ impl Drop for Gateway {
 
 fn preset_source_for_turn(endpoint: &str, token: &str, session: &str) -> String {
     format!(
-        "const connection = {};\nconst cardTool = {};\nconst sequenceTools = {};\n{}",
+        "const connection = {};\nconst cardTool = {};\nconst canvasTools = {};\nconst sequenceTools = {};\n{}",
         json!({"endpoint":endpoint,"token":token,"session":session}),
         card_tool_spec(),
+        json!(super::canvas_tools::specs()),
         json!(if endpoint.ends_with("/sequence-tools"){super::sequence::specs()}else{vec![]}),
         include_str!("local_chat_dsh_tool.mjs")
     )

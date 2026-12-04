@@ -61,7 +61,7 @@ function patchController(source) {
 
 function repairCandidate(block) {
   const { content } = block;
-  if (content.type !== "tool-call" || !content.id || content.name !== "create_canvas_cards") return;
+  if (content.type !== "tool-call" || !content.id || (content.name !== "create_canvas_cards" && content.name !== "clone_canvas_cards")) return;
   const raw = content.arguments;
   try {
     JSON.parse(raw);

@@ -8,11 +8,42 @@ use serde_json::Value;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Listener, State};
 
-fn publish(app: &AppHandle, db: &Database, conversation: &str, action: &str, scheduled: bool, native_canvas_changed: bool) {
+pub(super) fn publish(app: &AppHandle, db: &Database, conversation: &str, action: &str, scheduled: bool, native_canvas_changed: bool) {
     if let Ok(Some(chat)) = db.get_local_chat(conversation) {
         let _=app.emit("local-chat://cards-changed",serde_json::json!({"projectId":chat.summary.project_id,"conversationId":conversation,"actionId":action,"scheduled":scheduled,"nativeCanvasChanged":native_canvas_changed}));
         let _ = app.emit("local-chat://updated", chat);
     }
+}
+
+pub(super) async fn dispatch_card_run(
+    app: &AppHandle,
+    db: &Database,
+    conversation_id: &str,
+    action: &mut ChatCardAction,
+) -> AppResult<()> {
+    if action.run_status.as_deref() == Some("requested") && action.fresh {
+        let reply = format!("local-chat://run-result-{}", action.id);
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let listener = app.once(reply, move |event| {
+            let _ = send.send(serde_json::from_str::<bool>(event.payload()).unwrap_or(false));
+        });
+        let status = if app.emit_to("main", "local-chat://start-card", &action.id).is_err() {
+            "failed"
+        } else {
+            match tokio::time::timeout(std::time::Duration::from_secs(45), receive).await {
+                Ok(Ok(true)) => "started",
+                Ok(Ok(false)) => "failed",
+                _ => "unknown",
+            }
+        };
+        app.unlisten(listener);
+        db.finish_chat_card_dispatch(&action.id, status)?;
+        action.run_status = Some(status.into());
+        if let Ok(Some(chat)) = db.get_local_chat(conversation_id) {
+            let _ = app.emit("local-chat://updated", chat);
+        }
+    }
+    Ok(())
 }
 /// Only the scoped app-server callback calls this; no webview IPC accepts model creation arguments.
 pub async fn create_cards(
@@ -46,26 +77,7 @@ pub(super) async fn create_cards_for_account(
         card["kind"] == "trigger" && matches!(card["triggerMode"].as_str(), Some("daily" | "once"))));
     let native_canvas_changed = action.cards.iter().any(|card| matches!(card.kind.as_str(), "content" | "section"));
     publish(app, db, conversation_id, &action.id, scheduled, native_canvas_changed);
-    if action.run_status.as_deref() == Some("requested") && action.fresh {
-        let reply = format!("local-chat://run-result-{}", action.id);
-        let (send, receive) = tokio::sync::oneshot::channel();
-        let listener = app.once(reply, move |event| {
-            let _ = send.send(serde_json::from_str::<bool>(event.payload()).unwrap_or(false));
-        });
-        let status = if app.emit_to("main", "local-chat://start-card", &action.id).is_err() {
-            "failed"
-        } else {
-            match tokio::time::timeout(std::time::Duration::from_secs(45), receive).await {
-                Ok(Ok(true)) => "started",
-                Ok(Ok(false)) => "failed",
-                _ => "unknown",
-            }
-        };
-        app.unlisten(listener);
-        db.finish_chat_card_dispatch(&action.id, status)?;
-        action.run_status = Some(status.into());
-        if let Ok(Some(chat)) = db.get_local_chat(conversation_id) { let _ = app.emit("local-chat://updated", chat); }
-    }
+    dispatch_card_run(app, db, conversation_id, &mut action).await?;
     Ok(action)
 }
 
