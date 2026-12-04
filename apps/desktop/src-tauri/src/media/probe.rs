@@ -11,6 +11,9 @@ use crate::error::{AppError, AppResult};
 #[path = "probe_native.rs"]
 pub(super) mod native;
 pub use native::video_probe_worker;
+#[path = "probe_streams.rs"]
+pub(crate) mod streams;
+pub(crate) use streams::{probe_streams, StreamProbe, StreamProbeError};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ProbeMeta {

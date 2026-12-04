@@ -1,6 +1,10 @@
 use super::*;
 use crate::media::{
     audio,
+    ffmpeg_progress::{
+        acquire_large_media_io, run_ffmpeg_with_progress, FfmpegRunError, FFMPEG_MAX_WALL_TIMEOUT,
+        FFMPEG_STALL_TIMEOUT,
+    },
     tools::{self, Tool},
 };
 use serde::{Deserialize, Serialize};
@@ -60,38 +64,17 @@ fn media_command(tool: Tool) -> AppResult<Command> {
     Ok(command)
 }
 
-async fn probe_first_audio(source: &Path) -> AppResult<Value> {
-    let probe = tokio::time::timeout(
-        Duration::from_secs(30),
-        media_command(Tool::Ffprobe)?
-            .args([
-                "-v",
-                "error",
-                "-select_streams",
-                "a:0",
-                "-show_entries",
-                "stream=index:format=duration",
-                "-of",
-                "json",
-            ])
-            .arg(source)
-            .output(),
-    )
-    .await
-    .map_err(|_| error("检查音轨超时"))??;
-    if !probe.status.success() {
-        return Err(error("无法检查音轨，请检查原文件格式和完整性"));
-    }
-    let info: Value = serde_json::from_slice(&probe.stdout)?;
-    if !info["streams"].is_array() {
-        return Err(error("无法读取音轨信息"));
-    }
-    Ok(info)
+async fn probe_streams_for_speech(source: &Path) -> AppResult<crate::media::probe::StreamProbe> {
+    use crate::media::probe::{probe_streams, StreamProbeError};
+    probe_streams(source).await.map_err(|err| match err {
+        StreamProbeError::ToolsNotReady => error(tools::TOOLS_NOT_READY),
+        StreamProbeError::Timeout => error("检查音轨超时"),
+        StreamProbeError::Failed(_) => error("无法检查音轨，请检查原文件格式和完整性"),
+    })
 }
 
 pub(crate) async fn has_audio_track(source: &Path) -> AppResult<bool> {
-    let info = probe_first_audio(source).await?;
-    Ok(info["streams"][0]["index"].is_u64())
+    Ok(probe_streams_for_speech(source).await?.has_audio)
 }
 
 fn parse_volumedetect_max_db(stderr: &str) -> Option<f64> {
@@ -153,13 +136,9 @@ async fn is_silent_audio(source: &Path) -> bool {
     matches!(audio_max_volume_db(source, 30).await, Ok(Some(db)) if db <= SILENT_AUDIO_MAX_DB)
 }
 
-pub(crate) async fn has_audible_audio(source: &Path) -> AppResult<bool> {
-    Ok(has_audio_track(source).await? && !is_silent_audio(source).await)
-}
-
 pub(crate) async fn audio_source_duration(source: &Path) -> AppResult<f64> {
-    let info = probe_first_audio(source).await?;
-    if !info["streams"][0]["index"].is_u64() {
+    let probe = probe_streams_for_speech(source).await?;
+    if !probe.has_audio {
         return Err(error("音频原件没有可识别的音轨，请检查文件"));
     }
     // FFprobe reports encoded MP3 padding. The waveform and player use playable samples.
@@ -168,9 +147,8 @@ pub(crate) async fn audio_source_duration(source: &Path) -> AppResult<f64> {
             return Ok(duration);
         }
     }
-    info["format"]["duration"]
-        .as_str()
-        .and_then(|value| value.parse().ok())
+    probe
+        .format_duration_seconds
         .ok_or_else(|| error("无法读取音频时长，请检查原文件格式和完整性"))
 }
 
@@ -197,7 +175,6 @@ pub(crate) async fn prepare_full_mp3(
 pub(crate) async fn prepare_full_mp3_with_progress<F: FnMut(u8)>(
     source: &Path, target: &Path, source_duration_seconds: f64, mut on_progress: F,
 ) -> AppResult<Option<FullMp3>> {
-    use tokio::io::{AsyncBufReadExt, BufReader};
     validate_full_duration(source_duration_seconds)?;
     if !has_audio_track(source).await? {
         return Ok(None);
@@ -209,14 +186,24 @@ pub(crate) async fn prepare_full_mp3_with_progress<F: FnMut(u8)>(
     // audio starts at zero even when its container has an encoder or muxing offset.
     let filter = format!("atrim=end={duration},aresample=16000:async=1:first_pts=0");
     let file_cap = MAX_FULL_AUDIO_BYTES.to_string();
+    let indexed_container_audio = source
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "mp4" | "mov" | "m4v"));
     let result = async {
+        // MP4/MOV/M4V seek straight to indexed audio blocks without scanning 4K video data.
+        let _large_io = if indexed_container_audio {
+            None
+        } else {
+            acquire_large_media_io(source).await
+        };
         let _permit = AUDIO_EXTRACTORS.acquire().await.map_err(|_| error("音轨提取队列不可用"))?;
         let mut command = media_command(Tool::Ffmpeg)?;
         command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-xerror", "-y"]);
         if !crate::core::external_files::audio_path(source) {
             command.arg("-copyts");
         }
-        let mut child = command.args(["-progress", "pipe:1", "-nostats", "-i"])
+        let child = command.args(["-progress", "pipe:1", "-nostats", "-i"])
             .arg(source)
             .args([
                 "-map",
@@ -243,44 +230,36 @@ pub(crate) async fn prepare_full_mp3_with_progress<F: FnMut(u8)>(
             ])
             .arg(&temporary)
             .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-        let mut lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
-        let mut stderr = child.stderr.take().expect("piped stderr");
-        let mut sink = tokio::io::sink();
-        let mut last = None;
-        let read_progress = async {
-            let mut has_us = false;
-            while let Some(line) = lines.next_line().await? {
-                let time = if let Some(us) = line.strip_prefix("out_time_us=") {
-                    has_us = true;
-                    Some(us)
-                } else {
-                    line.strip_prefix("out_time_ms=").filter(|_| !has_us)
-                };
-                if let Some(us) = time.and_then(|value| value.parse::<u64>().ok()) {
-                    let percent = (us as f64 / 1_000_000.0 / source_duration_seconds * 100.0).min(99.0) as u8;
-                    if last != Some(percent) {
-                        on_progress(percent);
-                        last = Some(percent);
-                    }
-                }
+        let outcome = match run_ffmpeg_with_progress(
+            child,
+            source_duration_seconds,
+            FFMPEG_STALL_TIMEOUT,
+            FFMPEG_MAX_WALL_TIMEOUT,
+            |pct| on_progress(pct),
+        )
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(FfmpegRunError::Stalled {
+                elapsed_secs,
+                last_out_time_us,
+                stderr_tail,
+            }) => {
+                tracing::warn!(elapsed_secs, last_out_time_us, %stderr_tail, "audio extraction ffmpeg stalled");
+                return Err(error("整段音轨提取超时（长时间无进展），请检查文件或存储连接后重试"));
             }
-            Ok::<(), std::io::Error>(())
-        };
-        let result = tokio::time::timeout(Duration::from_secs(600), async {
-            tokio::try_join!(child.wait(), read_progress, tokio::io::copy(&mut stderr, &mut sink))
-        }).await;
-        let status = match result {
-            Ok(Ok((status, _, _))) => status,
-            Ok(Err(e)) => {
-                let _ = child.kill().await;
-                return Err(e.into());
-            }
-            Err(_) => {
-                let _ = child.kill().await;
+            Err(FfmpegRunError::MaxWallTimeout {
+                elapsed_secs,
+                last_out_time_us,
+                stderr_tail,
+            }) => {
+                tracing::warn!(elapsed_secs, last_out_time_us, %stderr_tail, "audio extraction ffmpeg hit max wall timeout");
                 return Err(error("整段音轨提取超时，请检查文件是否可用后重试"));
             }
+            Err(FfmpegRunError::Io(e)) => return Err(e.into()),
         };
-        if !status.success() {
+        if !outcome.status.success() {
+            tracing::warn!(status = %outcome.status, stderr = %outcome.stderr_tail, "audio extraction ffmpeg failed");
             return Err(error("无法提取整段音轨，请检查原文件和 FFmpeg 后重试"));
         }
         let size_bytes = fs::metadata(&temporary)?.len();
@@ -298,7 +277,7 @@ pub(crate) async fn prepare_full_mp3_with_progress<F: FnMut(u8)>(
         }
         fs::rename(&temporary, target)?;
         // A short -copyts encode may emit only out_time_us=0 and progress=end.
-        if last != Some(99) { on_progress(99); }
+        if outcome.last_percent != Some(99) { on_progress(99); }
         Ok(Some(FullMp3 {
             duration_seconds,
             size_bytes,
@@ -537,7 +516,7 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
             assert!(has_audio_track(&source).await.unwrap());
-            assert_eq!(has_audible_audio(&source).await.unwrap(), audible, "{name}");
+            assert_eq!(is_silent_audio(&source).await, !audible, "{name}");
             assert_eq!(
                 prepare_full_mp3(&source, &target, 1.0)
                     .await

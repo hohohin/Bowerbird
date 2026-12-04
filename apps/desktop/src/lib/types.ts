@@ -3,6 +3,7 @@ import type { AnnotationTool, DrawShape } from "./annotation";
 export interface Asset {
   project_count?: number;
   is_reference?: boolean;
+  has_analysis?: boolean;
   id: string;
   name: string;
   ext?: string | null;

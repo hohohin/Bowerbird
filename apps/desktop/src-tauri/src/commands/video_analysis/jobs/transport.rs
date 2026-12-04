@@ -1,5 +1,12 @@
 use super::{invalid, AppResult, AuthClient, CloudClient, Record, SEGMENT_MS};
-use crate::media::{encode::{h264_args, H264Profile}, tools::{self, Tool}};
+use crate::media::{
+    encode::{h264_args, H264Profile},
+    ffmpeg_progress::{
+        acquire_large_media_io, run_ffmpeg_with_progress, FfmpegRunError, FFMPEG_MAX_WALL_TIMEOUT,
+        FFMPEG_STALL_TIMEOUT,
+    },
+    tools::{self, Tool},
+};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -9,6 +16,8 @@ use tokio::{io::AsyncReadExt, process::Command};
 use uuid::Uuid;
 
 const MAX_BYTES: u64 = 32_000_000;
+const KEYFRAME_PROBE_MIN_BYTES: u64 = 128 * 1024 * 1024;
+const LONG_PROXY_THRESHOLD_MS: u64 = 45 * 60 * 1000;
 const MEDIA_NAME: &str = "visual-input.mp4";
 static PROXY_ENCODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
@@ -263,8 +272,13 @@ impl Service<'_> {
         parse_response(status, value, Some(id))
     }
 
-    pub(super) async fn wait(&self, mut job: Job) -> AppResult<Job> {
+    pub(super) async fn wait_with_progress<F: FnMut(&str)>(
+        &self,
+        mut job: Job,
+        mut on_status: F,
+    ) -> AppResult<Job> {
         let start = tokio::time::Instant::now();
+        on_status(&job.status);
         while matches!(
             job.status.as_str(),
             "queued" | "leased" | "running" | "processing" | "uploading" | "cancel_requested"
@@ -277,6 +291,7 @@ impl Service<'_> {
                 .request(json!({"action":"library-visual-get","job_id":job.job_id}))
                 .await?;
             job = parse_response(status, value, Some(&job.job_id))?;
+            on_status(&job.status);
         }
         Ok(job)
     }
@@ -418,6 +433,103 @@ mod tests {
             duration(&output, false).await.unwrap()
         );
     }
+
+    #[tokio::test]
+    async fn video_analysis_proxy_skip_frame_noref_preserves_duration() {
+        let Ok(ffmpeg) = tools::resolve(Tool::Ffmpeg) else { return };
+        if tools::resolve(Tool::Ffprobe).is_err() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("bframes.mp4");
+        let output = temp.path().join("proxy").join(MEDIA_NAME);
+        let status = media_command(Tool::Ffmpeg)
+            .unwrap()
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=25",
+                "-t",
+                "6.0",
+            ])
+            .args(crate::media::encode::test_h264_args(ffmpeg))
+            .arg(&source)
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+        let ms = duration(&source, true).await.unwrap();
+        let manifest = prepare_proxy(&source, &output, 0, ms, ms).await.unwrap();
+        let out_ms = duration(&output, false).await.unwrap();
+        assert!(out_ms.abs_diff(ms) <= 1000, "expected ~{ms}ms, got {out_ms}ms");
+        assert_eq!(manifest.duration_ms, out_ms);
+    }
+
+    #[test]
+    fn dense_long_gop_parser_distinguishes_dense_gop_from_all_intra_and_sparse_gop() {
+        let mut dense_1s = String::new();
+        for i in 0..125 {
+            let flags = if i % 25 == 0 { "K__" } else { "___" };
+            dense_1s.push_str(&format!("{:.3},{flags}\n", f64::from(i) / 25.0));
+        }
+        assert!(is_dense_long_gop(&dense_1s));
+
+        let mut all_intra = String::new();
+        for i in 0..120 {
+            all_intra.push_str(&format!("{:.3},K__\n", f64::from(i) / 30.0));
+        }
+        assert!(!is_dense_long_gop(&all_intra));
+
+        let mut sparse_5s = String::new();
+        for i in 0..150 {
+            let flags = if i == 0 || i == 125 { "K__" } else { "___" };
+            sparse_5s.push_str(&format!("{:.3},{flags}\n", f64::from(i) / 25.0));
+        }
+        assert!(!is_dense_long_gop(&sparse_5s));
+
+        assert!(!is_dense_long_gop("0.000,K__\n1.000,K__\n"));
+    }
+
+    #[tokio::test]
+    async fn video_analysis_proxy_nokey_preserves_duration_on_dense_gop() {
+        let Ok(ffmpeg) = tools::resolve(Tool::Ffmpeg) else { return };
+        if tools::resolve(Tool::Ffprobe).is_err() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("dense_gop.mp4");
+        let output = temp.path().join("proxy").join(MEDIA_NAME);
+        let status = media_command(Tool::Ffmpeg)
+            .unwrap()
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=25",
+                "-t",
+                "6.0",
+                "-g",
+                "25",
+            ])
+            .args(crate::media::encode::test_h264_args(ffmpeg))
+            .arg(&source)
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+        let ms = duration(&source, true).await.unwrap();
+        tokio::fs::create_dir_all(output.parent().unwrap()).await.unwrap();
+        encode_proxy(&source, &output, 0, ms, false, 2, 480, true, &mut |_, _| {}, &mut |_| {})
+            .await
+            .unwrap();
+        let out_ms = duration(&output, false).await.unwrap();
+        assert!(out_ms.abs_diff(ms) <= 1500, "expected ~{ms}ms with nokey, got {out_ms}ms");
+    }
 }
 
 pub(super) async fn quote_duration(path: &Path) -> AppResult<u64> {
@@ -441,51 +553,40 @@ pub(super) async fn quote_duration(path: &Path) -> AppResult<u64> {
 }
 
 pub(super) async fn duration(path: &Path, source: bool) -> AppResult<u64> {
-    let output = tokio::time::timeout(
-        Duration::from_secs(30),
-        media_command(Tool::Ffprobe).inspect_err(|error| tracing::warn!(%error, "ffprobe unavailable"))
-            .map_err(|_| invalid(tools::TOOLS_NOT_READY))?
-            .args([
-                "-v",
-                "error",
-                "-show_entries",
-                "stream=codec_type,duration:stream_disposition=attached_pic:format=duration",
-                "-of",
-                "json",
-            ])
-            .arg(path)
-            .output(),
-    )
-    .await
-    .map_err(|_| invalid("读取视频时长超时"))??;
-    if !output.status.success() {
-        tracing::warn!(status = %output.status, detail = %String::from_utf8_lossy(&output.stderr).trim(), "ffprobe duration check failed");
-        return Err(invalid("无法读取视频时长"));
-    }
-    parse_duration(&serde_json::from_slice(&output.stdout)?, source)
+    use crate::media::probe::{probe_streams, StreamProbeError};
+    let probe = probe_streams(path).await.map_err(|error| match error {
+        StreamProbeError::ToolsNotReady => invalid(tools::TOOLS_NOT_READY),
+        StreamProbeError::Timeout => invalid("读取视频时长超时"),
+        StreamProbeError::Failed(detail) => {
+            tracing::warn!(%detail, "ffprobe duration check failed");
+            invalid("无法读取视频时长")
+        }
+    })?;
+    duration_from_probe(&probe, source)
 }
 
-fn parse_duration(value: &Value, source: bool) -> AppResult<u64> {
-    let streams = value["streams"]
-        .as_array()
-        .ok_or_else(|| invalid("无法读取视频轨道"))?;
-    let video = streams
-        .iter()
-        .find(|stream| {
-            stream["codec_type"] == "video"
-                && stream["disposition"]["attached_pic"].as_u64() != Some(1)
-        })
-        .ok_or_else(|| invalid("原件没有可分析的视频轨道"))?;
-    if !source && streams.iter().any(|stream| stream["codec_type"] == "audio") {
+fn duration_from_probe(probe: &crate::media::probe::StreamProbe, source: bool) -> AppResult<u64> {
+    if !probe.has_video {
+        return Err(invalid("原件没有可分析的视频轨道"));
+    }
+    if !source && probe.has_audio {
         return Err(invalid("画面代理含有音轨"));
     }
-    let seconds = |field: &Value| field.as_str()
-        .and_then(|value| value.parse::<f64>().ok())
-        .filter(|value| value.is_finite() && *value > 0.0 && *value < u64::MAX as f64 / 1000.0);
-    let seconds = (if source { seconds(&video["duration"]) } else { None })
-        .or_else(|| seconds(&value["format"]["duration"]))
-        .ok_or_else(|| invalid("无法确认视频时长"))?;
+    let seconds = if source {
+        probe.video_duration_seconds
+    } else {
+        None
+    }
+    .or(probe.format_duration_seconds)
+    .ok_or_else(|| invalid("无法确认视频时长"))?;
     Ok((seconds * 1000.0).ceil() as u64)
+}
+
+#[cfg(test)]
+fn parse_duration(value: &Value, source: bool) -> AppResult<u64> {
+    let probe = crate::media::probe::streams::parse_stream_probe(value)
+        .map_err(|_| invalid("无法读取视频轨道"))?;
+    duration_from_probe(&probe, source)
 }
 
 async fn read_proxy(path: &Path) -> AppResult<Vec<u8>> {
@@ -508,7 +609,34 @@ pub(super) async fn prepare_proxy(
     end_ms: u64,
     source_duration_ms: u64,
 ) -> AppResult<Manifest> {
-    prepare_proxy_at_rate(path, output, start_ms, end_ms, source_duration_ms, 2).await
+    prepare_proxy_with_progress(path, output, start_ms, end_ms, source_duration_ms, |_, _| {}, |_| {})
+        .await
+}
+
+pub(super) async fn prepare_proxy_with_progress<FStage, FProgress>(
+    path: &Path,
+    output: &Path,
+    start_ms: u64,
+    end_ms: u64,
+    source_duration_ms: u64,
+    mut on_stage: FStage,
+    mut on_progress: FProgress,
+) -> AppResult<Manifest>
+where
+    FStage: FnMut(&'static str, &str),
+    FProgress: FnMut(u8),
+{
+    prepare_proxy_at_rate(
+        path,
+        output,
+        start_ms,
+        end_ms,
+        source_duration_ms,
+        2,
+        &mut on_stage,
+        &mut on_progress,
+    )
+    .await
 }
 
 pub(crate) async fn prepare_shot_proxy(
@@ -518,32 +646,187 @@ pub(crate) async fn prepare_shot_proxy(
     end_ms: u64,
     source_duration_ms: u64,
 ) -> AppResult<Manifest> {
-    prepare_proxy_at_rate(path, output, start_ms, end_ms, source_duration_ms, 1).await
+    prepare_proxy_at_rate(
+        path,
+        output,
+        start_ms,
+        end_ms,
+        source_duration_ms,
+        1,
+        &mut |_, _| {},
+        &mut |_| {},
+    )
+    .await
 }
 
-async fn prepare_proxy_at_rate(
+fn is_dense_long_gop(csv: &str) -> bool {
+    let mut total = 0usize;
+    let mut keyframes = Vec::new();
+    for line in csv.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split(',');
+        let Some(pts) = parts.next().and_then(|s| s.trim().parse::<f64>().ok()) else {
+            continue;
+        };
+        if !pts.is_finite() {
+            continue;
+        }
+        total += 1;
+        let flags = parts.next().unwrap_or_default().trim();
+        if flags.contains('K') {
+            keyframes.push(pts);
+        }
+    }
+    keyframes.sort_by(f64::total_cmp);
+    total >= 30
+        && keyframes.len() >= 4
+        && keyframes.len() * 4 < total
+        && keyframes.windows(2).all(|w| (w[1] - w[0]) <= 1.25)
+}
+
+async fn has_dense_long_gop_keyframes(path: &Path, start_ms: u64) -> bool {
+    let is_large = tokio::fs::metadata(path)
+        .await
+        .ok()
+        .is_some_and(|meta| meta.len() >= KEYFRAME_PROBE_MIN_BYTES);
+    if !is_large {
+        return false;
+    }
+    let Ok(ffprobe) = tools::resolve(Tool::Ffprobe) else {
+        return false;
+    };
+    let interval = format!("{:.3}%+5", start_ms as f64 / 1000.0);
+    let mut command = Command::from(tools::command(ffprobe));
+    command
+        .kill_on_drop(true)
+        .args([
+            "-v",
+            "error",
+            "-read_intervals",
+            &interval,
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "packet=pts_time,flags",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path);
+    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(5), command.output()).await else {
+        return false;
+    };
+    output.status.success() && is_dense_long_gop(&String::from_utf8_lossy(&output.stdout))
+}
+
+async fn prepare_proxy_at_rate<FStage, FProgress>(
     path: &Path,
     output: &Path,
     start_ms: u64,
     end_ms: u64,
     source_duration_ms: u64,
     fps: u8,
-) -> AppResult<Manifest> {
+    on_stage: &mut FStage,
+    on_progress: &mut FProgress,
+) -> AppResult<Manifest>
+where
+    FStage: FnMut(&'static str, &str),
+    FProgress: FnMut(u8),
+{
     let parent = output.parent().ok_or_else(|| invalid("画面代理路径无效"))?;
     tokio::fs::create_dir_all(parent).await?;
     let requested_ms = end_ms - start_ms;
+    let short_shot = fps == 1 && requested_ms < 1000;
+    let dense_long_gop = if !short_shot && requested_ms >= 15_000 {
+        has_dense_long_gop_keyframes(path, start_ms).await
+    } else {
+        false
+    };
+    let (mut scale_max, mut effective_fps) = if fps == 2 && requested_ms >= LONG_PROXY_THRESHOLD_MS {
+        (360u16, 1u8)
+    } else {
+        (480u16, fps)
+    };
+    let mut use_nokey = dense_long_gop;
+
     let manifest = async {
-        encode_proxy(path, output, start_ms, end_ms, false, fps).await?;
-        let duration_ms = match duration(output, false).await {
+        encode_proxy(
+            path,
+            output,
+            start_ms,
+            end_ms,
+            false,
+            effective_fps,
+            scale_max,
+            use_nokey,
+            on_stage,
+            on_progress,
+        )
+        .await?;
+        let mut duration_ms = match duration(output, false).await {
             Ok(duration_ms) => duration_ms,
             // The requested tail can end between decoded frames. Reuse the last
             // sampled frame immediately before it while retaining exact billing bounds.
             Err(_) if requested_ms < 500 && fps == 2 => {
-                encode_proxy(path, output, start_ms, end_ms, true, fps).await?;
+                encode_proxy(
+                    path,
+                    output,
+                    start_ms,
+                    end_ms,
+                    true,
+                    effective_fps,
+                    scale_max,
+                    false,
+                    on_stage,
+                    on_progress,
+                )
+                .await?;
                 duration(output, false).await?
             }
             Err(error) => return Err(error),
         };
+        if use_nokey && duration_ms.abs_diff(requested_ms) > 2000 {
+            tracing::warn!(requested_ms, duration_ms, "nokey proxy duration mismatch; retrying with noref");
+            use_nokey = false;
+            encode_proxy(
+                path,
+                output,
+                start_ms,
+                end_ms,
+                false,
+                effective_fps,
+                scale_max,
+                false,
+                on_stage,
+                on_progress,
+            )
+            .await?;
+            duration_ms = duration(output, false).await?;
+        }
+        let file_len = tokio::fs::metadata(output).await.map(|m| m.len()).unwrap_or(0);
+        if (file_len >= MAX_BYTES - 512 * 1024 && duration_ms + 2000 < requested_ms)
+            || file_len > MAX_BYTES
+        {
+            scale_max = if effective_fps > 1 { 320 } else { 256 };
+            effective_fps = 1;
+            tracing::warn!(file_len, requested_ms, duration_ms, scale_max, "proxy hit size limit; retrying with compact preset");
+            encode_proxy(
+                path,
+                output,
+                start_ms,
+                end_ms,
+                false,
+                effective_fps,
+                scale_max,
+                use_nokey,
+                on_stage,
+                on_progress,
+            )
+            .await?;
+            duration_ms = duration(output, false).await?;
+        }
         let bytes = read_proxy(output).await?;
         if duration_ms.abs_diff(requested_ms) > 2000 || duration_ms > SEGMENT_MS {
             return Err(invalid("画面代理时长不匹配，未提交云端"));
@@ -566,15 +849,28 @@ async fn prepare_proxy_at_rate(
     manifest
 }
 
-async fn encode_proxy(
+#[allow(clippy::too_many_arguments)]
+async fn encode_proxy<FStage, FProgress>(
     path: &Path,
     output: &Path,
     start_ms: u64,
     end_ms: u64,
     last_frame: bool,
     fps: u8,
-) -> AppResult<()> {
+    scale_max: u16,
+    use_nokey: bool,
+    on_stage: &mut FStage,
+    on_progress: &mut FProgress,
+) -> AppResult<()>
+where
+    FStage: FnMut(&'static str, &str),
+    FProgress: FnMut(u8),
+{
+    on_stage("queued_encode", "排队等待压缩画面…");
+    let _large_io = acquire_large_media_io(path).await;
     let _permit = PROXY_ENCODERS.acquire().await.map_err(|_| invalid("画面代理编码队列不可用"))?;
+    on_stage("encoding", "正在压缩画面代理…");
+    on_progress(0);
     let input_start_ms = if last_frame {
         start_ms.saturating_sub(1000)
     } else {
@@ -582,56 +878,94 @@ async fn encode_proxy(
     };
     let start = format!("{:.3}", input_start_ms as f64 / 1000.0);
     let length = format!("{:.3}", (end_ms - input_start_ms) as f64 / 1000.0);
-    const SCALE: &str = "scale=480:480:force_original_aspect_ratio=decrease:force_divisible_by=2";
+    let scale = format!(
+        "scale={scale_max}:{scale_max}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear"
+    );
     let ffmpeg = tools::resolve(Tool::Ffmpeg)?;
     let mut command = Command::from(tools::command(ffmpeg));
-    command.kill_on_drop(true).args(["-v", "error", "-nostdin", "-y", "-ss", &start]);
+    command
+        .kill_on_drop(true)
+        .args(["-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-nostats"]);
     let short_shot = fps == 1 && end_ms - start_ms < 1000;
+    if !last_frame && !short_shot && end_ms.saturating_sub(input_start_ms) >= 5_000 {
+        command.args([
+            "-skip_frame",
+            if use_nokey { "nokey" } else { "noref" },
+            "-skip_loop_filter",
+            "all",
+        ]);
+    }
+    command.args(["-ss", &start]);
     if last_frame || short_shot {
         command.args(["-t", &length]);
     }
     command.arg("-i").arg(path);
     let filter = if last_frame {
         command.args(["-frames:v", "1"]);
-        format!("fps=4:round=up,{SCALE},reverse,fps=2:round=up")
+        format!("fps=4:round=up,{scale},reverse,fps=2:round=up")
     } else if short_shot {
         command.args(["-frames:v", "1", "-r", "1"]);
-        SCALE.to_owned()
+        scale
     } else {
         command.args(["-t", &length]);
-        format!("fps={fps}:round=up,{SCALE}")
+        format!("fps={fps}:round=up,{scale}")
     };
-    let status = tokio::time::timeout(
-        Duration::from_secs(1800),
-        command
-            .args([
-                "-map",
-                "0:V:0",
-                "-an",
-                "-sn",
-                "-dn",
-                "-map_metadata",
-                "-1",
-                "-map_chapters",
-                "-1",
-                "-vf",
-                &filter,
-            ])
-            .args(h264_args(ffmpeg, H264Profile::AnalysisProxy { maxrate_kbps: 25, bufsize_kbps: 50 })?)
-            .args([
-                "-movflags",
-                "+faststart",
-                "-fs",
-                "32000000",
-            ])
-            .arg(output)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status(),
+    let child = command
+        .args([
+            "-map",
+            "0:V:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-map_metadata",
+            "-1",
+            "-map_chapters",
+            "-1",
+            "-vf",
+            &filter,
+        ])
+        .args(h264_args(ffmpeg, H264Profile::AnalysisProxy { maxrate_kbps: 25, bufsize_kbps: 50 })?)
+        .args([
+            "-movflags",
+            "+faststart",
+            "-fs",
+            "32000000",
+        ])
+        .arg(output)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let expected_seconds = (end_ms.saturating_sub(input_start_ms) as f64 / 1000.0).max(0.1);
+    let outcome = match run_ffmpeg_with_progress(
+        child,
+        expected_seconds,
+        FFMPEG_STALL_TIMEOUT,
+        FFMPEG_MAX_WALL_TIMEOUT,
+        |pct| on_progress(pct),
     )
     .await
-    .map_err(|_| invalid("生成画面代理超时"))??;
-    if !status.success() {
+    {
+        Ok(outcome) => outcome,
+        Err(FfmpegRunError::Stalled {
+            elapsed_secs,
+            last_out_time_us,
+            stderr_tail,
+        }) => {
+            tracing::warn!(elapsed_secs, last_out_time_us, %stderr_tail, "visual proxy ffmpeg stalled");
+            return Err(invalid("生成画面代理超时（编码长时间无进展）"));
+        }
+        Err(FfmpegRunError::MaxWallTimeout {
+            elapsed_secs,
+            last_out_time_us,
+            stderr_tail,
+        }) => {
+            tracing::warn!(elapsed_secs, last_out_time_us, %stderr_tail, "visual proxy ffmpeg hit max wall timeout");
+            return Err(invalid("生成画面代理超时"));
+        }
+        Err(FfmpegRunError::Io(error)) => return Err(error.into()),
+    };
+    if !outcome.status.success() {
+        tracing::warn!(status = %outcome.status, stderr = %outcome.stderr_tail, "visual proxy ffmpeg failed");
         return Err(invalid("无法生成画面代理"));
     }
     Ok(())

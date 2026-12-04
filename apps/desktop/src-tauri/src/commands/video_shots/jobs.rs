@@ -2,6 +2,7 @@ use super::{apply_result_with_facts, checked_plan, current_plan, normalize_facts
 use crate::{
     cloud::{AuthClient, CloudClient},
     commands::video_analysis::jobs::transport::{self, Manifest, Service},
+    commands::video_asset_revision::MediaWorkGuard,
     core::paths::LibraryPaths,
     db::Database,
     error::{AppError, AppResult},
@@ -67,7 +68,7 @@ pub struct Progress {
 
 type Key = (PathBuf, String, String);
 static ACTIVE: LazyLock<Mutex<HashSet<Key>>> = LazyLock::new(Default::default);
-struct Activity(Key);
+struct Activity(Key, MediaWorkGuard);
 impl Drop for Activity {
     fn drop(&mut self) {
         ACTIVE.lock().unwrap().remove(&self.0);
@@ -78,7 +79,7 @@ fn activity(root: &LibraryPaths, asset: &str, hash: &str) -> AppResult<Activity>
     if !ACTIVE.lock().unwrap().insert(k.clone()) {
         return Err(err("镜头任务正在运行"));
     }
-    Ok(Activity(k))
+    Ok(Activity(k, MediaWorkGuard::acquire()))
 }
 fn progress(db: &Database, paths: &LibraryPaths, asset: &str, hash: &str) -> AppResult<Progress> {
     let Some((q, stop)) = store::load(db, asset, hash)? else {

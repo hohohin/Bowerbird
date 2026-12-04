@@ -52,7 +52,8 @@ type TranscriptOutcome =
   | { status: "failed"; message: string; halt: boolean };
 
 export async function runBatchTranscript(assetId: string, owner: string, { quote, credits }: BatchTranscriptQuote,
-  canSubmit: () => boolean, sameAccount: () => boolean, onProgress: (percent: number) => void): Promise<TranscriptOutcome> {
+  canSubmit: () => boolean, sameAccount: () => boolean,
+  onProgress: (percent: number, stage?: VideoTranscript["stage"], stageLabel?: string | null) => void): Promise<TranscriptOutcome> {
   const uncertain = "当前视频的云端任务尚未确认，剩余视频未提交。请在视频预览中恢复原任务。";
   const fallback = "有视频未完成转录，可在视频预览中查看或恢复原任务。";
   let submitted = false;
@@ -70,7 +71,7 @@ export async function runBatchTranscript(assetId: string, owner: string, { quote
       assetId, expectedUserId: owner, expectedCredits: credits, quote: { sourceHash: quote.sourceHash },
     });
     while (result?.status === "running") {
-      onProgress(result.progressPercent ?? 0);
+      onProgress(result.progressPercent ?? 0, result.stage, result.stageLabel);
       await new Promise(resolve => setTimeout(resolve, 1600));
       if (!sameAccount()) return { status: "cancelled", submitted };
       result = await getVideoTranscript(assetId);

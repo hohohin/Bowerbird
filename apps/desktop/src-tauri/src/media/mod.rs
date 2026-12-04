@@ -4,6 +4,7 @@
 pub mod audio;
 pub mod color;
 pub(crate) mod encode;
+pub(crate) mod ffmpeg_progress;
 pub(crate) mod heic;
 pub(crate) mod orientation;
 pub mod phash;

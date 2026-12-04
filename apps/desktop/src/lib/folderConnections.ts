@@ -9,7 +9,7 @@ export interface FolderConnection {
 }
 export interface ConnectionEntry {
   id: string; folder_id: string; asset_id: string; name: string; path: string;
-  is_reference: boolean; available: boolean; version?: string | null; asset: Asset; group?: ConnectionEntry[];
+  is_reference: boolean; available: boolean; has_analysis?: boolean; version?: string | null; asset: Asset; group?: ConnectionEntry[];
 }
 export interface ConnectionFilter { generated?: boolean | null; color?: string | null; grouped?: boolean; query?: string; firstAssetId?: string }
 export type ConnectionMedia = "all" | "images" | "videos" | "audios" | "texts" | null;

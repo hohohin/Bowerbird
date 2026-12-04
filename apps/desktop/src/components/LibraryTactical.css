@@ -234,6 +234,8 @@ html[data-theme="light"] .app-topbar.library-tactical {
 }
 .library-tactical .folder-media-card:focus-visible { outline: 2px solid var(--lt-mark); outline-offset: 2px; }
 .library-tactical .folder-media-generated { border-radius: 0; background: rgb(30 36 39 / .84); }
+.library-tactical .folder-media-analyzed { border-radius: 0; background: rgb(22 27 30 / .88); border-left: 2px solid #8faab8; color: #f2f5f7; }
+.library-tactical .folder-media-analyzed > svg { color: #9ec0d1; }
 /* Directory tiles include a caption: keep their selection around the entire tile. */
 .library-tactical .folder-media-card:has(.is-folder)::after { content: none !important; }
 .library-tactical .folder-media-card:has(.is-folder).is-selected { outline: 2px solid var(--lt-mark); outline-offset: -2px; }
@@ -275,4 +277,6 @@ html[data-theme="light"] .app-topbar.library-tactical {
   .library-tactical :is(.library-view-switch-thumb, .library-media-switch button[aria-pressed="true"]) { background: Highlight; }
   .library-tactical :is(.library-view-switch button[aria-selected="true"], .library-media-switch button[aria-pressed="true"]) { color: HighlightText; }
   .library-tactical .folder-media-card.is-selected { outline: 2px solid Highlight; }
+  .library-tactical .folder-media-analyzed { background: Canvas; color: CanvasText; border: 1px solid Highlight; }
+  .library-tactical .folder-media-analyzed > svg { color: Highlight; }
 }

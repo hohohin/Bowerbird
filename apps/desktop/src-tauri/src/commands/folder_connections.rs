@@ -385,7 +385,11 @@ fn fill_deferred_fingerprints(db: Arc<Database>) {
             after = batch.last().cloned().unwrap_or_default();
             for id in batch {
                 tokio::time::sleep(Duration::from_millis(150)).await;
-                while REFRESH.lock().unwrap().running || mutation_waiting() || GATE.available_permits() == 0 {
+                while REFRESH.lock().unwrap().running
+                    || mutation_waiting()
+                    || GATE.available_permits() == 0
+                    || super::video_asset_revision::has_active_media_work()
+                {
                     tokio::time::sleep(Duration::from_millis(150)).await;
                 }
                 let db = db.clone();

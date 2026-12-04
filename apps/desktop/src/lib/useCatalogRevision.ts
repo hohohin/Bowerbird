@@ -43,6 +43,9 @@ export function observeCatalogChanges() {
   // Keep observing changes even when every library pane is closed.
   listening ??= Promise.all([
     listen<CatalogChange | null>("library://assets-changed", event => publishChange(event.payload)),
+    listen<{ asset_id?: string; kind?: string } | null>("analyses://changed", event => {
+      if (!event.payload?.kind || event.payload.kind === "caption") publishChange();
+    }),
     listen<CatalogPreviewChange>("library://previews-changed", event => {
       if (!event.payload?.assets?.length) return;
       catalogCache.updatePreviews(event.payload);

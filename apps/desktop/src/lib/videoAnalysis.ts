@@ -27,6 +27,9 @@ export type VideoAnalysisProgress = {
   priceChanged?: boolean;
   actualMilli?: number | null;
   error?: unknown;
+  stage?: "checking" | "queued_encode" | "encoding" | "uploading" | "analyzing" | null;
+  stageLabel?: string | null;
+  progressPercent?: number | null;
 };
 
 export function getVideoAnalysisCapabilities() {

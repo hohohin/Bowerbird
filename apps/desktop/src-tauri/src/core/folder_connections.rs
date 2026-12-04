@@ -290,6 +290,8 @@ pub struct ConnectionEntry {
     pub path: String,
     pub is_reference: bool,
     pub available: bool,
+    #[serde(default)]
+    pub has_analysis: bool,
     pub asset: Asset,
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -888,9 +890,11 @@ impl Database {
         let conn = self.browser_connection();
         let lock_wait_us = waiting.elapsed().as_micros() as u64;
         let started = std::time::Instant::now();
+        let has_analysis = super::library::asset_has_analysis_sql();
         let mut stmt = conn.prepare_cached(&format!("WITH requested(id,ordinal) AS (VALUES {requested})
           SELECT a.*,e.id AS entry_id,e.folder_id AS entry_folder_id,e.name AS entry_name,e.path AS entry_path,
           e.is_reference AS entry_reference,e.available AND f.available AND r.available AS entry_available,
+          {has_analysis} AS entry_has_analysis,
           CASE WHEN a.size>33554432 AND a.connected_scan_key IS NOT NULL AND NOT e.is_reference
             THEN 'preview:'||a.connected_scan_key ELSE COALESCE(NULLIF(x.fingerprint,''),c.sha256,e.mtime||':'||e.size) END AS entry_version
           FROM requested q JOIN connected_entries e ON e.id=q.id JOIN assets a ON a.id=e.asset_id
@@ -901,7 +905,8 @@ impl Database {
             let asset = super::library::asset_from_row(r)?;
             Ok(ConnectionEntry { id: r.get("entry_id")?, folder_id: r.get("entry_folder_id")?, asset_id: asset.id.clone(),
                 name: r.get("entry_name")?, path: r.get("entry_path")?, is_reference: r.get("entry_reference")?,
-                available: r.get("entry_available")?, version: r.get("entry_version")?, asset, group: Vec::new() })
+                available: r.get("entry_available")?, has_analysis: r.get("entry_has_analysis")?,
+                version: r.get("entry_version")?, asset, group: Vec::new() })
         })?.collect::<Result<Vec<_>, _>>()?;
         tracing::debug!(target: "library::read", operation = "folder_page_assets", lock_wait_us, sql_us = started.elapsed().as_micros() as u64, rows = rows.len());
         Ok(rows)

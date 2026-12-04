@@ -82,7 +82,7 @@
 .library-keyword-search-panel button:hover { color:var(--bb-blue); background:var(--bb-surface-hover); }
 .library-keyword-search-panel button:focus-visible { outline:1px solid var(--bb-blue); outline-offset:-1px; }
 .library-reference-badge { position:absolute; z-index:2; top:6px; left:6px; display:flex; align-items:center; gap:4px; padding:2px 5px; background:rgb(30 30 30 / 92%); color:#f1f1f1; font-size:11px; pointer-events:none; }
-:is(.catalog-generation-group,.catalog-positioned-card,.connected-media):has(.folder-media-generated) > .library-reference-badge { right:6px; left:auto; }
+:is(.catalog-generation-group,.catalog-positioned-card,.connected-media):has(.folder-media-generated, .folder-media-analyzed) > .library-reference-badge { right:6px; left:auto; }
 .catalog-positioned-card { position:absolute; top:0; left:0; }
 @container library-catalog (max-width:440px) {
   .library-sidebar-icon { flex-basis:25px; }

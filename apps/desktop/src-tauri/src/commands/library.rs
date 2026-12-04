@@ -944,11 +944,22 @@ pub async fn list_analyses_by_asset(
 
 /// 删除单条分析结果（如旧的 caption）。DB 方法已存在，此处仅 Tauri 命令包装。
 #[tauri::command]
-pub async fn delete_analysis(db: State<'_, Arc<Database>>, id: String) -> Result<(), AppError> {
+pub async fn delete_analysis(app: AppHandle, db: State<'_, Arc<Database>>, id: String) -> Result<(), AppError> {
     let db = db.inner().clone();
-    tokio::task::spawn_blocking(move || db.delete_analysis(&id))
-        .await
-        .map_err(|e| AppError::Other(e.to_string()))?
+    let existing = tokio::task::spawn_blocking(move || {
+        let existing = db.get_analysis(&id)?;
+        db.delete_analysis(&id)?;
+        Ok::<_, AppError>(existing)
+    })
+    .await
+    .map_err(|e| AppError::Other(e.to_string()))??;
+    if let Some(analysis) = existing.filter(|analysis| analysis.kind == "caption") {
+        let _ = app.emit(
+            "analyses://changed",
+            serde_json::json!({ "asset_id": analysis.asset_id, "kind": "caption" }),
+        );
+    }
+    Ok(())
 }
 
 /// 编辑反推维度内容：用新 sections 重建 caption payload（text/dimensions/parse_status 同步重算）落库。
@@ -1130,7 +1141,16 @@ pub async fn list_generation_groups(
         for id in &asset_ids {
             let group = db.list_generation_group(id, project_id.as_deref())?;
             if !group.is_empty() {
-                out.insert(id.clone(), group.into_iter().map(|asset| CatalogPageAsset { asset, project_count: 0, is_reference: false }).collect());
+                let items = group
+                    .into_iter()
+                    .map(|asset| CatalogPageAsset {
+                        has_analysis: db.asset_has_analysis(&asset.id).unwrap_or(false),
+                        asset,
+                        project_count: 0,
+                        is_reference: false,
+                    })
+                    .collect();
+                out.insert(id.clone(), items);
             }
         }
         Ok(out)

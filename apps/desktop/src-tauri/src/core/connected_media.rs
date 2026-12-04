@@ -262,7 +262,7 @@ impl Database {
         let path = canonical.as_path();
         let metadata = fs::symlink_metadata(path)?;
         if !metadata.is_file() || preview_key(path, &metadata)? != key { return Err(invalid("文件正在变化，请刷新后重试")); }
-        let hash = fingerprint(path)?;
+        let hash = fingerprint_dedup(path, &key, metadata.len(), &mut |_| {})?;
         self.register_connected_fingerprint(id, path, &key, &hash)
     }
 

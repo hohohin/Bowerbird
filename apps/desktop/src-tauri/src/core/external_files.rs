@@ -8,9 +8,15 @@ use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs,
     io::Read,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        Arc, Condvar, LazyLock, Mutex,
+    },
+    time::Duration,
 };
 
 fn invalid(message: impl Into<String>) -> AppError {
@@ -38,7 +44,7 @@ pub fn fingerprint(path: &Path) -> AppResult<String> {
     let mut file = fs::File::open(path)?;
     // Original identity uses full SHA-256, including for large videos about to be recycled.
     let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut buffer = [0u8; 65536];
+    let mut buffer = vec![0u8; 1024 * 1024];
     loop {
         let count = file.read(&mut buffer)?;
         if count == 0 {
@@ -47,6 +53,196 @@ pub fn fingerprint(path: &Path) -> AppResult<String> {
         hash.update(&buffer[..count]);
     }
     Ok(hash.finish().as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+type HashKey = (PathBuf, String);
+
+struct HashJob {
+    progress: AtomicU8,
+    state: (Mutex<Option<Result<String, String>>>, Condvar),
+}
+
+static INFLIGHT_HASHES: LazyLock<Mutex<HashMap<HashKey, Arc<HashJob>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static LARGE_HASH_GATE: LazyLock<(Mutex<bool>, Condvar)> =
+    LazyLock::new(|| (Mutex::new(false), Condvar::new()));
+
+struct LargeHashPermit(&'static (Mutex<bool>, Condvar));
+
+impl LargeHashPermit {
+    fn acquire(gate: &'static (Mutex<bool>, Condvar)) -> Self {
+        let (lock, cvar) = gate;
+        let mut busy = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while *busy {
+            busy = cvar.wait(busy).unwrap_or_else(|e| e.into_inner());
+        }
+        *busy = true;
+        Self(gate)
+    }
+}
+
+impl Drop for LargeHashPermit {
+    fn drop(&mut self) {
+        let (lock, cvar) = self.0;
+        let mut busy = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *busy = false;
+        cvar.notify_one();
+    }
+}
+
+struct HashLeaderGuard<'a> {
+    inflight: &'a Mutex<HashMap<HashKey, Arc<HashJob>>>,
+    key: HashKey,
+    job: Arc<HashJob>,
+    completed: bool,
+}
+
+impl Drop for HashLeaderGuard<'_> {
+    fn drop(&mut self) {
+        {
+            let mut map = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = map.get(&self.key) {
+                if Arc::ptr_eq(existing, &self.job) {
+                    map.remove(&self.key);
+                }
+            }
+        }
+        if !self.completed {
+            let (lock, cvar) = &self.job.state;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.is_none() {
+                *guard = Some(Err("文件校验已中断，请重试".into()));
+            }
+            cvar.notify_all();
+        }
+    }
+}
+
+fn fingerprint_dedup_with<F>(
+    path: &Path,
+    version_key: &str,
+    size: u64,
+    inflight: &Mutex<HashMap<HashKey, Arc<HashJob>>>,
+    large_gate: &'static (Mutex<bool>, Condvar),
+    on_progress: &mut dyn FnMut(u8),
+    hash_file: F,
+) -> AppResult<String>
+where
+    F: FnOnce(&Path, u64, &mut dyn FnMut(u8)) -> AppResult<String>,
+{
+    let key = (path.to_path_buf(), version_key.to_owned());
+    let (job, is_leader) = {
+        let mut map = inflight.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = map.get(&key) {
+            (existing.clone(), false)
+        } else {
+            let job = Arc::new(HashJob {
+                progress: AtomicU8::new(0),
+                state: (Mutex::new(None), Condvar::new()),
+            });
+            map.insert(key.clone(), job.clone());
+            (job, true)
+        }
+    };
+
+    if is_leader {
+        let mut guard = HashLeaderGuard {
+            inflight,
+            key,
+            job: job.clone(),
+            completed: false,
+        };
+        on_progress(0);
+        let result = (|| {
+            let _permit = (size > DEFERRED_FINGERPRINT_BYTES).then(|| LargeHashPermit::acquire(large_gate));
+            hash_file(path, size, &mut |pct| {
+                job.progress.store(pct, Ordering::Relaxed);
+                on_progress(pct);
+            })
+        })();
+        let outcome = result
+            .as_ref()
+            .map(String::clone)
+            .map_err(ToString::to_string);
+        {
+            let (lock, cvar) = &job.state;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *state = Some(outcome);
+            cvar.notify_all();
+        }
+        guard.completed = true;
+        drop(guard);
+        result
+    } else {
+        let mut last = job.progress.load(Ordering::Relaxed);
+        on_progress(last);
+        let (lock, cvar) = &job.state;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while state.is_none() {
+            let (next, _) = cvar
+                .wait_timeout(state, Duration::from_millis(120))
+                .unwrap_or_else(|e| e.into_inner());
+            state = next;
+            let pct = job.progress.load(Ordering::Relaxed);
+            if pct != last {
+                on_progress(pct);
+                last = pct;
+            }
+        }
+        let pct = job.progress.load(Ordering::Relaxed);
+        if pct != last {
+            on_progress(pct);
+        }
+        match state.as_ref().expect("hash outcome") {
+            Ok(hash) => Ok(hash.clone()),
+            Err(message) => Err(invalid(message.clone())),
+        }
+    }
+}
+
+fn stream_sha256_with_progress(
+    path: &Path,
+    size: u64,
+    on_progress: &mut dyn FnMut(u8),
+) -> AppResult<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = vec![0u8; 1024 * 1024];
+    let mut total = 0u64;
+    let mut last = 0u8;
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+        total += count as u64;
+        let percent = (total.saturating_mul(100) / size.max(1)).min(99) as u8;
+        if percent != last {
+            on_progress(percent);
+            last = percent;
+        }
+    }
+    Ok(hash.finish().as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Share in-flight full-file SHA-256 reads across concurrent callers for the same file version,
+/// and serialize hashing of large (>32 MiB) files to avoid disk I/O thrashing.
+pub(crate) fn fingerprint_dedup(
+    path: &Path,
+    version_key: &str,
+    size: u64,
+    on_progress: &mut dyn FnMut(u8),
+) -> AppResult<String> {
+    fingerprint_dedup_with(
+        path,
+        version_key,
+        size,
+        &INFLIGHT_HASHES,
+        &LARGE_HASH_GATE,
+        on_progress,
+        stream_sha256_with_progress,
+    )
 }
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1270,5 +1466,212 @@ mod tests {
         f.db.remove_canvas_node("reference-node").unwrap();
         assert!(f.db.get_asset(&asset.id).unwrap().unwrap().library_hidden);
         assert!(f.original.is_file());
+    }
+
+    #[test]
+    fn fingerprint_dedup_coalesces_concurrent_reads_and_propagates_errors() {
+        use std::sync::{atomic::AtomicUsize, Barrier};
+
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("video.mp4");
+        fs::write(&file, b"shared-video-payload").unwrap();
+        let expected = fingerprint(&file).unwrap();
+
+        let inflight: &'static Mutex<HashMap<HashKey, Arc<HashJob>>> =
+            Box::leak(Box::new(Mutex::new(HashMap::new())));
+        let gate: &'static (Mutex<bool>, Condvar) =
+            Box::leak(Box::new((Mutex::new(false), Condvar::new())));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(Barrier::new(2));
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let file1 = file.clone();
+        let calls1 = calls.clone();
+        let entered1 = entered.clone();
+        let t1 = std::thread::spawn(move || {
+            let mut progress = vec![];
+            let res = fingerprint_dedup_with(
+                &file1,
+                "k1",
+                100,
+                inflight,
+                gate,
+                &mut |p| progress.push(p),
+                |p, _, cb| {
+                    calls1.fetch_add(1, Ordering::SeqCst);
+                    entered1.wait();
+                    cb(45);
+                    release_rx.recv().unwrap();
+                    cb(99);
+                    fingerprint(p)
+                },
+            );
+            (res, progress)
+        });
+
+        entered.wait();
+        let file2 = file.clone();
+        let calls2 = calls.clone();
+        let release2 = release_tx.clone();
+        let t2 = std::thread::spawn(move || {
+            let mut progress = vec![];
+            let res = fingerprint_dedup_with(
+                &file2,
+                "k1",
+                100,
+                inflight,
+                gate,
+                &mut |p| {
+                    progress.push(p);
+                    if p >= 45 {
+                        let _ = release2.send(());
+                    }
+                },
+                |p, _, _| {
+                    calls2.fetch_add(1, Ordering::SeqCst);
+                    fingerprint(p)
+                },
+            );
+            (res, progress)
+        });
+
+        let (r1, p1) = t1.join().unwrap();
+        let (r2, p2) = t2.join().unwrap();
+        assert_eq!(r1.unwrap(), expected);
+        assert_eq!(r2.unwrap(), expected);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(p1, vec![0, 45, 99]);
+        assert!(p2.contains(&99));
+        assert!(inflight.lock().unwrap().is_empty());
+
+        // Error in leader propagates to follower and cleans inflight map so retries work.
+        let fail_barrier = Arc::new(Barrier::new(2));
+        let (err_tx, err_rx) = std::sync::mpsc::channel::<()>();
+        let fb1 = fail_barrier.clone();
+        let f_err1 = file.clone();
+        let e1 = std::thread::spawn(move || {
+            fingerprint_dedup_with(
+                &f_err1,
+                "k-err",
+                10,
+                inflight,
+                gate,
+                &mut |_| {},
+                |_, _, _| {
+                    fb1.wait();
+                    err_rx.recv().unwrap();
+                    Err(invalid("disk read failed"))
+                },
+            )
+        });
+        fail_barrier.wait();
+        let f_err2 = file.clone();
+        let e2 = std::thread::spawn(move || {
+            fingerprint_dedup_with(
+                &f_err2,
+                "k-err",
+                10,
+                inflight,
+                gate,
+                &mut |_| {
+                    let _ = err_tx.send(());
+                },
+                |_, _, _| panic!("follower must not run hash_file"),
+            )
+        });
+        assert!(e1.join().unwrap().unwrap_err().to_string().contains("disk read failed"));
+        assert!(e2.join().unwrap().unwrap_err().to_string().contains("disk read failed"));
+        assert!(inflight.lock().unwrap().is_empty());
+        let retry = fingerprint_dedup_with(
+            &file,
+            "k-err",
+            10,
+            inflight,
+            gate,
+            &mut |_| {},
+            |p, _, _| fingerprint(p),
+        )
+        .unwrap();
+        assert_eq!(retry, expected);
+    }
+
+    #[test]
+    fn fingerprint_dedup_serializes_large_files_while_small_files_bypass_gate() {
+        let temp = tempfile::tempdir().unwrap();
+        let f1 = temp.path().join("big1.mp4");
+        let f2 = temp.path().join("big2.mp4");
+        let small = temp.path().join("small.mp4");
+        fs::write(&f1, b"1").unwrap();
+        fs::write(&f2, b"2").unwrap();
+        fs::write(&small, b"s").unwrap();
+
+        let inflight: &'static Mutex<HashMap<HashKey, Arc<HashJob>>> =
+            Box::leak(Box::new(Mutex::new(HashMap::new())));
+        let gate: &'static (Mutex<bool>, Condvar) =
+            Box::leak(Box::new((Mutex::new(false), Condvar::new())));
+        let active_large = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let max_large = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let entered_first = Arc::new(std::sync::Barrier::new(2));
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let a1 = active_large.clone();
+        let m1 = max_large.clone();
+        let ef1 = entered_first.clone();
+        let t1 = std::thread::spawn(move || {
+            fingerprint_dedup_with(
+                &f1,
+                "large-1",
+                DEFERRED_FINGERPRINT_BYTES + 1,
+                inflight,
+                gate,
+                &mut |_| {},
+                |p, _, _| {
+                    let cur = a1.fetch_add(1, Ordering::SeqCst) + 1;
+                    m1.fetch_max(cur, Ordering::SeqCst);
+                    ef1.wait();
+                    release_rx.recv().unwrap();
+                    a1.fetch_sub(1, Ordering::SeqCst);
+                    fingerprint(p)
+                },
+            )
+        });
+        entered_first.wait();
+
+        // While big1 holds the large gate, big2 waits, but a small file completes immediately.
+        let a2 = active_large.clone();
+        let m2 = max_large.clone();
+        let t2 = std::thread::spawn(move || {
+            fingerprint_dedup_with(
+                &f2,
+                "large-2",
+                DEFERRED_FINGERPRINT_BYTES + 1,
+                inflight,
+                gate,
+                &mut |_| {},
+                |p, _, _| {
+                    let cur = a2.fetch_add(1, Ordering::SeqCst) + 1;
+                    m2.fetch_max(cur, Ordering::SeqCst);
+                    a2.fetch_sub(1, Ordering::SeqCst);
+                    fingerprint(p)
+                },
+            )
+        });
+        let small_hash = fingerprint_dedup_with(
+            &small,
+            "small-key",
+            1,
+            inflight,
+            gate,
+            &mut |_| {},
+            |p, _, _| fingerprint(p),
+        )
+        .unwrap();
+        assert_eq!(small_hash, fingerprint(&small).unwrap());
+        assert_eq!(active_large.load(Ordering::SeqCst), 1);
+
+        release_tx.send(()).unwrap();
+        t1.join().unwrap().unwrap();
+        t2.join().unwrap().unwrap();
+        assert_eq!(max_large.load(Ordering::SeqCst), 1);
     }
 }

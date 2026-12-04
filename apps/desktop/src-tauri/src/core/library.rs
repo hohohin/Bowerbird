@@ -424,6 +424,26 @@ pub(super) fn media_understanding_keyword_match(pattern: &str) -> String {
             WHEN json_valid(vt.payload) THEN json_extract(vt.payload,'$.text') END) LIKE {pattern} ESCAPE '\\'))")
 }
 
+/// Whether `a` (from `assets a`) currently has at least one usable saved analysis record.
+pub(super) fn asset_has_analysis_sql() -> &'static str {
+    use super::material_catalog::{AUDIO, IMAGE, VIDEO};
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "(({VIDEO} AND EXISTS(SELECT 1 FROM analyses vt
+                WHERE vt.asset_id=a.id AND (
+                    (vt.kind IN ('video_transcript','video_analysis') AND ({CURRENT_MEDIA_ANALYSIS_RECORD}))
+                    OR (vt.kind='video_shots' AND ({CURRENT_VIDEO_SHOTS_RECORD})
+                        AND EXISTS(SELECT 1 FROM video_shot_results sr WHERE sr.plan_id=vt.id AND sr.visible=1))
+                )))
+            OR ({AUDIO} AND EXISTS(SELECT 1 FROM analyses vt
+                WHERE vt.asset_id=a.id AND vt.kind='video_transcript' AND ({CURRENT_MEDIA_ANALYSIS_RECORD})))
+            OR ({IMAGE} AND EXISTS(SELECT 1 FROM analyses vt
+                WHERE vt.asset_id=a.id AND vt.kind='caption')))"
+        )
+    });
+    SQL.as_str()
+}
+
 /// 瀑布流「同流程合并」：列表已 `ORDER BY created_at DESC` → 同 generation_session_id 的首见者
 /// 即最新一张。按 session 去重保首见、丢后续过程图；无 session（非生成图）原样全留。
 /// search_assets 同为 created_at DESC 序，行为一致。泛型：Asset 与 PromptedAsset 各传
@@ -1694,6 +1714,20 @@ impl Database {
             rusqlite::params![asset_id, kind],
             |r| r.get(0),
         )?;
+        Ok(exists)
+    }
+
+    /// 该资产当前是否已有可用的分析数据（按素材类型与原件版本语义判定）。
+    pub fn asset_has_analysis(&self, asset_id: &str) -> AppResult<bool> {
+        let conn = self.conn.lock().unwrap();
+        let exists: bool = conn
+            .query_row(
+                &format!("SELECT {} FROM assets a WHERE a.id = ?1", asset_has_analysis_sql()),
+                rusqlite::params![asset_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
         Ok(exists)
     }
 

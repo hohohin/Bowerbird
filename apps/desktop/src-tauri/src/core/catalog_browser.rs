@@ -1,6 +1,6 @@
 //! Bounded catalog reads. Counts and pages share exactly the same filter contract.
 use super::{
-    library::{asset_from_row, media_understanding_keyword_match, Asset},
+    library::{asset_from_row, asset_has_analysis_sql, media_understanding_keyword_match, Asset},
     material_catalog::{catalog_prompts, CatalogTag, MaterialCatalog, AUDIO, IMAGE, VIDEO, TEXT, catalog_visibility},
 };
 use crate::{
@@ -59,6 +59,8 @@ pub struct CatalogPageAsset {
     pub asset: Asset,
     pub project_count: i64,
     pub is_reference: bool,
+    #[serde(default)]
+    pub has_analysis: bool,
 }
 
 const CATALOG_REFERENCE_COLUMNS: &str = "a.*,
@@ -66,11 +68,19 @@ const CATALOG_REFERENCE_COLUMNS: &str = "a.*,
         WHERE pa.asset_id=a.id AND p.archived_at IS NULL) AS catalog_project_count,
     EXISTS(SELECT 1 FROM connected_entries ce WHERE ce.asset_id=a.id AND ce.is_reference=1 AND ce.available=1) AS catalog_reference";
 
+fn catalog_reference_columns() -> &'static str {
+    static COLUMNS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!("{CATALOG_REFERENCE_COLUMNS}, {} AS catalog_has_analysis", asset_has_analysis_sql())
+    });
+    COLUMNS.as_str()
+}
+
 fn catalog_page_asset_from_row(row: &rusqlite::Row) -> rusqlite::Result<CatalogPageAsset> {
     Ok(CatalogPageAsset {
         asset: asset_from_row(row)?,
         project_count: row.get("catalog_project_count")?,
         is_reference: row.get("catalog_reference")?,
+        has_analysis: row.get("catalog_has_analysis")?,
     })
 }
 
@@ -405,7 +415,7 @@ impl Database {
     pub fn catalog_page_with_references(
         &self, filter: &CatalogFilter, offset: i64, limit: i64,
     ) -> AppResult<Vec<CatalogPageAsset>> {
-        self.catalog_page_rows(filter, offset, limit, CATALOG_REFERENCE_COLUMNS, catalog_page_asset_from_row)
+        self.catalog_page_rows(filter, offset, limit, catalog_reference_columns(), catalog_page_asset_from_row)
     }
 
     pub fn catalog_project_counts(&self, filter: &CatalogFilter) -> AppResult<BTreeMap<String, i64>> {
@@ -467,7 +477,7 @@ impl Database {
     }
 
     pub fn catalog_generation_groups_with_references(&self, filter: &CatalogFilter, asset_ids: &[String]) -> AppResult<HashMap<String, Vec<CatalogPageAsset>>> {
-        self.catalog_generation_group_rows(filter, asset_ids, CATALOG_REFERENCE_COLUMNS, catalog_page_asset_from_row)
+        self.catalog_generation_group_rows(filter, asset_ids, catalog_reference_columns(), catalog_page_asset_from_row)
     }
 
     fn catalog_generation_group_rows<T: Clone>(
@@ -1044,5 +1054,71 @@ mod tests {
         );
         assert!(summary.catalog.tags.is_empty());
         assert!(summary.catalog.tag_asset_ids.is_empty());
+    }
+
+    #[test]
+    fn catalog_page_and_connection_entries_report_current_has_analysis() {
+        let db = fixture();
+        let hash = "a".repeat(64);
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch(&format!(
+                "INSERT INTO assets(id,name,ext,size,file_mtime,created_at) VALUES
+                    ('img-cap','img-cap','png',10,20,100),
+                    ('img-meta','img-meta','png',10,20,101),
+                    ('vid-fast','vid-fast','mp4',10,20,102),
+                    ('vid-tr','vid-tr','mp4',10,20,103),
+                    ('vid-shots-ok','vid-shots-ok','mp4',10,20,104),
+                    ('vid-shots-cuts','vid-shots-cuts','mp4',10,20,105),
+                    ('vid-noaudio','vid-noaudio','mp4',10,20,106),
+                    ('vid-nospeech','vid-nospeech','mp4',10,20,107),
+                    ('vid-running','vid-running','mp4',10,20,108),
+                    ('vid-stale','vid-stale','mp4',99,20,109),
+                    ('aud-tr','aud-tr','mp3',10,20,110),
+                    ('aud-none','aud-none','wav',10,20,111);
+                 INSERT INTO creative_file_fingerprints(asset_id,sha256) VALUES
+                    ('vid-fast','{hash}'),('vid-tr','{hash}'),('vid-shots-ok','{hash}'),
+                    ('vid-shots-cuts','{hash}'),('vid-noaudio','{hash}'),('vid-nospeech','{hash}'),
+                    ('vid-running','{hash}'),('vid-stale','{hash}'),('aud-tr','{hash}');
+                 INSERT INTO analyses(id,asset_id,kind,payload,created_at) VALUES
+                    ('an-cap','img-cap','caption','{{\"text\":\"caption\"}}',1),
+                    ('an-meta','img-meta','generation_meta','{{\"prompt\":\"hi\"}}',1),
+                    ('an-draft','img-meta','draft_workspace','01AN0000000000000000000000',1),
+                    ('an-ann','img-meta','annotation','{{}}',1),
+                    ('an-fast','vid-fast','video_analysis','{{\"schemaVersion\":1,\"current\":true,\"status\":\"completed\",\"sourceHash\":\"{hash}\",\"assetSize\":10,\"assetModified\":20,\"indexedHash\":\"{hash}\",\"stamp\":{{\"size\":10,\"modifiedNanos\":\"1\"}},\"text\":\"scene\"}}',1),
+                    ('an-tr','vid-tr','video_transcript','{{\"current\":true,\"status\":\"completed\",\"sourceHash\":\"{hash}\",\"assetSize\":10,\"assetModified\":20,\"indexedHash\":\"{hash}\",\"text\":\"hello\"}}',1),
+                    ('an-shots-ok','vid-shots-ok','video_shots','{{\"current\":true,\"sourceHash\":\"{hash}\",\"registration\":{{\"assetSize\":10,\"assetModified\":20,\"indexedHash\":\"{hash}\"}}}}',1),
+                    ('an-shots-cuts','vid-shots-cuts','video_shots','{{\"current\":true,\"sourceHash\":\"{hash}\",\"registration\":{{\"assetSize\":10,\"assetModified\":20,\"indexedHash\":\"{hash}\"}}}}',1),
+                    ('an-noaudio','vid-noaudio','video_transcript','{{\"current\":true,\"status\":\"no_audio\",\"sourceHash\":\"{hash}\",\"assetSize\":10,\"assetModified\":20,\"indexedHash\":\"{hash}\",\"text\":\"\"}}',1),
+                    ('an-nospeech','vid-nospeech','video_transcript','{{\"current\":true,\"status\":\"no_speech\",\"sourceHash\":\"{hash}\",\"assetSize\":10,\"assetModified\":20,\"indexedHash\":\"{hash}\",\"text\":\"\"}}',1),
+                    ('an-running','vid-running','video_transcript','{{\"current\":true,\"status\":\"running\",\"sourceHash\":\"{hash}\",\"assetSize\":10,\"assetModified\":20,\"indexedHash\":\"{hash}\",\"text\":\"\"}}',1),
+                    ('an-stale','vid-stale','video_analysis','{{\"schemaVersion\":1,\"current\":true,\"status\":\"completed\",\"sourceHash\":\"{hash}\",\"assetSize\":10,\"assetModified\":20,\"indexedHash\":\"{hash}\",\"stamp\":{{\"size\":10,\"modifiedNanos\":\"1\"}},\"text\":\"stale\"}}',1),
+                    ('an-aud','aud-tr','video_transcript','{{\"current\":true,\"status\":\"completed\",\"sourceHash\":\"{hash}\",\"assetSize\":10,\"assetModified\":20,\"indexedHash\":\"{hash}\",\"text\":\"speech\"}}',1);
+                 INSERT INTO video_shot_results(plan_id,interval_id,texts,visible) VALUES
+                    ('an-shots-ok','0-1000','[\"shot\"]',1),
+                    ('an-shots-cuts','0-1000','[\"hidden\"]',0);
+                 INSERT INTO connected_roots(id,path) VALUES('r-ha','/r-ha');
+                 INSERT INTO connected_folders(id,root_id,path,name) VALUES('f-ha','r-ha','/r-ha','F');
+                 INSERT INTO connected_entries(id,folder_id,asset_id,path,name,is_reference) VALUES
+                    ('ce-fast','f-ha','vid-fast','/r-ha/fast.mp4','fast.mp4',0),
+                    ('ce-cuts','f-ha','vid-shots-cuts','/r-ha/cuts.mp4','cuts.mp4',0);"
+            )).unwrap();
+        }
+
+        let page = db.catalog_page_with_references(
+            &CatalogFilter { kind: "all".into(), media: "all".into(), ..Default::default() },
+            0, 60,
+        ).unwrap();
+        let by_id: HashMap<String, bool> = page.into_iter().map(|row| (row.asset.id, row.has_analysis)).collect();
+        for expected_true in ["img-cap", "vid-fast", "vid-tr", "vid-shots-ok", "aud-tr"] {
+            assert_eq!(by_id.get(expected_true), Some(&true), "{expected_true} should report has_analysis=true");
+        }
+        for expected_false in ["img-meta", "vid-shots-cuts", "vid-noaudio", "vid-nospeech", "vid-running", "vid-stale", "aud-none"] {
+            assert_eq!(by_id.get(expected_false), Some(&false), "{expected_false} should report has_analysis=false");
+        }
+
+        let entries = db.read_connection_entries(&["ce-fast".into(), "ce-cuts".into()]).unwrap();
+        assert!(entries[0].has_analysis);
+        assert!(!entries[1].has_analysis);
     }
 }

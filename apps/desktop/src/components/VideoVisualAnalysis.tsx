@@ -137,13 +137,32 @@ export function VideoVisualAnalysis({ assetId, state, hideUnavailable }: {
     }
   }
 
+  const livePercent = progress?.progressPercent;
+  const subFraction = progress?.stage ? Math.min(0.99, (
+    progress.stage === "checking" ? 0.02 + 0.13 * Math.min(100, Math.max(0, livePercent ?? 0)) / 100
+      : progress.stage === "queued_encode" ? 0.15
+      : progress.stage === "encoding" ? 0.15 + 0.45 * Math.min(100, Math.max(0, livePercent ?? 0)) / 100
+      : progress.stage === "uploading" ? 0.65
+      : progress.stage === "analyzing" ? 0.78
+      : 0
+  )) : 0;
+  const totalSegments = Math.max(1, progress?.segmentCount || 1);
+  const barFraction = progress?.segmentCount
+    ? progress.stage
+      ? Math.min(0.99, (progress.completedSegments + subFraction) / totalSegments)
+      : progress.completedSegments / progress.segmentCount
+    : 0;
+  const runningLabel = progress?.stageLabel
+    ? `${progress.stageLabel}${livePercent != null ? ` ${livePercent}%` : ""}${progress.segmentCount > 1 ? `（已完成 ${progress.completedSegments} / ${progress.segmentCount} 段）` : ""}`
+    : progress?.segmentCount ? `已完成 ${progress.completedSegments} / ${progress.segmentCount} 段` : "正在准备画面分析…";
+
   return <section aria-label="画面描述操作" className="space-y-2">
     <h3 className="font-medium">画面描述</h3>
     {running ? <>
-      <p role="status" className="tabular-nums">{progress?.segmentCount ? `已完成 ${progress.completedSegments} / ${progress.segmentCount} 段` : "正在准备画面分析…"}</p>
+      <p role="status" className="tabular-nums">{runningLabel}</p>
       {progress && progress.segmentCount > 0 && <div className="media-progress-bar" role="progressbar" aria-label="画面分析分段进度"
         aria-valuemin={0} aria-valuemax={progress.segmentCount} aria-valuenow={progress.completedSegments}>
-        <div className="media-progress-bar-fill" style={{ transform: `scaleX(${progress.completedSegments / progress.segmentCount})` }}/>
+        <div className="media-progress-bar-fill" style={{ transform: `scaleX(${barFraction})` }}/>
       </div>}
       {progress && progress.segmentCount - progress.completedSegments > 1 && <button type="button" className="app-button-secondary"
         disabled={pausing} onClick={() => void pause()}>{pausing ? "完成当前段后暂停" : "暂停后续分段"}</button>}

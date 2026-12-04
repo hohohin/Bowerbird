@@ -20,7 +20,7 @@ use tauri::{AppHandle, Emitter, State};
 use super::{
     video_asset_revision::{
         quote_snapshot, registration, save_revision, snapshot_source, snapshot_source_with_progress,
-        source, source_version_token, FileStamp, Registration, RevisionGuard,
+        source, source_version_token, FileStamp, MediaWorkGuard, Registration, RevisionGuard,
         SourceUsage,
     },
     video_replication::{speech, stage_for_owner, stage_recovery, StageRecovery},
@@ -63,7 +63,7 @@ fn report(key: &ActiveKey, stage: &'static str, label: &str, percent: Option<u8>
 }
 static STARTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-struct Activity(ActiveKey);
+struct Activity(ActiveKey, MediaWorkGuard);
 impl Drop for Activity {
     fn drop(&mut self) {
         ACTIVE.lock().unwrap().remove(&self.0);
@@ -446,11 +446,23 @@ async fn check_source_with_progress(
         if let Some(key) = &active_key {
             report(key, "checking", "正在核对原件与音轨…", None);
         }
-        let video_duration = (!audio_path(&path)).then(|| {
-            probe::probe(&path)
-                .map(|media| media.duration)
-                .map_err(|_| invalid("无法读取视频时长，请检查视频格式和完整性"))
-        }).transpose()?;
+        let is_iso_video = !audio_path(&path)
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "mp4" | "mov" | "m4v"
+                    )
+                });
+        let video_duration = is_iso_video
+            .then(|| {
+                probe::probe(&path)
+                    .map(|media| media.duration)
+                    .map_err(|_| invalid("无法读取视频时长，请检查视频格式和完整性"))
+            })
+            .transpose()?;
         Ok::<_, AppError>((path, hash, version, stamp, registration(&db, &asset_id)?, video_duration))
     })
     .await
@@ -458,7 +470,24 @@ async fn check_source_with_progress(
 
     let duration_seconds = match video_duration {
         Some(duration) => duration,
-        None => speech::audio_source_duration(&path).await?,
+        None if audio_path(&path) => speech::audio_source_duration(&path).await?,
+        None => {
+            let probed = probe::probe_streams(&path)
+                .await
+                .ok()
+                .and_then(|info| info.video_duration_seconds.or(info.format_duration_seconds));
+            match probed {
+                Some(duration) => duration,
+                None => {
+                    let fallback_path = path.clone();
+                    tokio::task::spawn_blocking(move || probe::probe(&fallback_path))
+                        .await
+                        .map_err(|_| invalid("无法读取视频时长，请检查视频格式和完整性"))?
+                        .map(|media| media.duration)
+                        .map_err(|_| invalid("无法读取视频时长，请检查视频格式和完整性"))?
+                }
+            }
+        }
     };
     speech::validate_full_duration(duration_seconds)?;
     if FileStamp::read(&path).as_ref().ok() != Some(&stamp) || source_version_token(&path)? != version {
@@ -478,10 +507,11 @@ async fn verify_source(
     let expected = expected.to_owned();
     tokio::task::spawn_blocking(move || {
         let (resolved, current, stamp) = snapshot_source(&db, &asset_id, SourceUsage::Transcript)?;
-        if resolved != input || current != expected {
+        let reg = registration(&db, &asset_id)?;
+        if resolved != input || (current != expected && !expected.starts_with("fast1:")) {
             return Err(invalid("转录期间原件已变化，请转录当前版本"));
         }
-        Ok((stamp, registration(&db, &asset_id)?))
+        Ok((stamp, reg))
     })
     .await
     .map_err(|_| invalid("无法核对原件"))?
@@ -1015,7 +1045,7 @@ async fn refresh_completed_timing(
             return Err(invalid("转录正在处理，请稍后补齐字词时间"));
         }
         active.insert(key.clone(), LiveProgress::checking(service.owner));
-        Activity(key)
+        Activity(key, MediaWorkGuard::acquire())
     };
     let record =
         load(&db, asset_id, None)?.ok_or_else(|| invalid("当前原件没有可补齐的转录文稿"))?;
@@ -1142,6 +1172,7 @@ pub async fn video_transcript_refresh_timing(
 
 type CapabilitiesCache = HashMap<(String, String), (Instant, file_speech::Capabilities)>;
 static CAPABILITIES_CACHE: LazyLock<Mutex<CapabilitiesCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static CAPABILITIES_FETCH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const CAPABILITIES_TTL: Duration = Duration::from_secs(60);
 
 async fn transcript_capabilities(service: file_speech::Service<'_>, refresh: bool) -> AppResult<file_speech::Capabilities> {
@@ -1154,6 +1185,16 @@ async fn transcript_capabilities(service: file_speech::Service<'_>, refresh: boo
             return Ok(caps.clone());
         }
     }
+    let _fetch = if !refresh {
+        let guard = CAPABILITIES_FETCH_LOCK.lock().await;
+        if let Some((_, caps)) = CAPABILITIES_CACHE.lock().unwrap().get(&key)
+            .filter(|(at, _)| at.elapsed() < CAPABILITIES_TTL) {
+            return Ok(caps.clone());
+        }
+        Some(guard)
+    } else {
+        None
+    };
     let caps = service.capabilities().await?;
     let mut cache = CAPABILITIES_CACHE.lock().unwrap();
     cache.retain(|_, (at, _)| at.elapsed() < CAPABILITIES_TTL);
@@ -1184,6 +1225,25 @@ pub async fn video_transcript_capabilities(
     }, true).await
 }
 
+fn load_matching(db: &Database, asset_id: &str, source: &CheckedSource) -> AppResult<Option<Record>> {
+    let matches_version = |record: &Record| {
+        record.stamp == source.stamp
+            && record
+                .source_version
+                .as_ref()
+                .is_none_or(|version| version == &source.version)
+            && record.matches_registration(&source.registration)
+    };
+    if source.hash.starts_with("v1:") {
+        return Ok(load(db, asset_id, None)?.filter(matches_version));
+    }
+    if let Some(exact) = load(db, asset_id, Some(&source.hash))? {
+        return Ok(Some(exact));
+    }
+    Ok(load(db, asset_id, None)?
+        .filter(|record| record.source_hash.starts_with("fast1:") && matches_version(record)))
+}
+
 #[tauri::command]
 pub async fn video_transcript_quote(
     db: State<'_, Arc<Database>>,
@@ -1195,13 +1255,7 @@ pub async fn video_transcript_quote(
     let db = db.inner().clone();
     let root = paths.root.clone();
     let source = check_source_with_progress(db.clone(), asset_id.clone(), None).await?;
-    let saved = if source.hash.starts_with("v1:") {
-        load(&db, &asset_id, None)?.filter(|r| r.stamp == source.stamp
-            && r.source_version.as_ref().is_none_or(|version| version == &source.version)
-            && r.matches_registration(&source.registration))
-    } else {
-        load(&db, &asset_id, Some(&source.hash))?
-    };
+    let saved = load_matching(&db, &asset_id, &source)?;
     let record = saved.unwrap_or_else(|| fresh_record(&source, None));
     let running = ACTIVE
         .lock()
@@ -1211,7 +1265,7 @@ pub async fn video_transcript_quote(
         !running && !record.view.is_complete() && cloud_pending(&root, &asset_id, &record);
     let candidate = !record.view.is_complete() && !pending && !running;
     let no_audio = record.view.status == Status::NoAudio
-        || (candidate && !speech::has_audible_audio(&source.path).await?);
+        || (candidate && !speech::has_audio_track(&source.path).await?);
     let owner = auth.snapshot().user_id;
     let billing = if let Some(owner) = owner.as_deref().filter(|_| candidate && !no_audio) {
         transcript_capabilities(file_speech::Service { cloud: &cloud, auth: &auth, owner }, false).await.ok()
@@ -1268,7 +1322,7 @@ pub async fn video_transcript_start(
         save_check(&db, &key.1, &owner, running.clone())?;
         active.insert(key.clone(), live);
     }
-    let activity = Activity(key);
+    let activity = Activity(key, MediaWorkGuard::acquire());
     let db = db.inner().clone();
     let cloud = cloud.inner().clone();
     let auth = auth.inner().clone();
@@ -1296,7 +1350,7 @@ async fn run_checked_transcript(
 ) -> AppResult<()> {
     let (root, asset_id) = key;
     let checked = check_source_with_progress(db.clone(), asset_id.clone(), Some(key.clone())).await?;
-    let mut record = load(db, asset_id, Some(&checked.hash))?
+    let mut record = load_matching(db, asset_id, &checked)?
         .unwrap_or_else(|| fresh_record(&checked, Some(owner.into())));
     record.stamp = checked.stamp.clone();
     record.registration = checked.registration;
@@ -1314,7 +1368,7 @@ async fn run_checked_transcript(
                 return Err(invalid("此素材有待取回的转录，请登录原账号后继续"));
             }
         } else if quote.as_ref().is_some_and(|q| q.source_hash == record.source_hash || q.source_hash == checked.version)
-            && !speech::has_audible_audio(&checked.path).await?
+            && !speech::has_audio_track(&checked.path).await?
         {
             record.view = VideoTranscript::new(Status::NoAudio);
         } else {
@@ -1769,7 +1823,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         db.migrate().unwrap();
         let key = (dir.path().to_owned(), "vid".to_owned());
-        let guard = Activity(key.clone());
+        let guard = Activity(key.clone(), MediaWorkGuard::acquire());
         ACTIVE.lock().unwrap().insert(key.clone(), LiveProgress::checking("first"));
         report(&key, "checking", "正在校验视频原件…", Some(37));
         let read = |owner| current_view(&db, dir.path(), "vid", owner).unwrap();
@@ -2144,7 +2198,7 @@ mod tests {
         };
         let active = (dir.path().to_owned(), "vid".to_owned());
         ACTIVE.lock().unwrap().insert(active.clone(), LiveProgress::checking("test-user"));
-        let activity = Activity(active);
+        let activity = Activity(active, MediaWorkGuard::acquire());
         assert!(refresh("test-user").await.is_err());
         drop(activity);
         assert!(refresh("another-user").await.is_err());

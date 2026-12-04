@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type DragEventHandler, type PointerEventHandler, type CSSProperties } from "react";
 import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
-import { Folder, Image, Play, Sparkles } from "lucide-react";
+import { Folder, Image, Play, ScanLine, Sparkles } from "lucide-react";
 import { externalFiles, type LocalFileEntry } from "../lib/externalFiles";
 import { createFilePreviewQueue } from "../lib/filePreviewQueue";
 import { isVideoPath } from "../lib/videoGeneration";
@@ -45,6 +45,7 @@ export type FileMediaCardProps = {
   aspectRatio?: number;
   style?: CSSProperties;
   generated?: boolean;
+  analyzed?: boolean;
   duration?: number | null;
   expectedVersion?: string;
   dragAssetIds?: () => string[];
@@ -83,7 +84,7 @@ export function FileMediaCard(props: FileMediaCardProps) {
     ? <AudioFileMediaCard {...props} onPointerDown={hold.onPointerDown} onDragStart={onDragStart}/>
     : <VisualFileMediaCard {...props} onPointerDown={hold.onPointerDown} onDragStart={onDragStart}/>;
 }
-function VisualFileMediaCard({ entry, selected, revision, labels, onSelect, onActivate, onOpen, onContextMenu, aspectRatio, assetId, generated = false, onPointerDown, onDragStart, onDragEnd, style, duration }: FileMediaCardProps) {
+function VisualFileMediaCard({ entry, selected, revision, labels, onSelect, onActivate, onOpen, onContextMenu, aspectRatio, assetId, generated = false, analyzed = false, onPointerDown, onDragStart, onDragEnd, style, duration }: FileMediaCardProps) {
   const ref = useRef<HTMLButtonElement>(null);
   const [hovered, setHovered] = useState(false);
   const clickTimer = useRef<number>();
@@ -160,7 +161,12 @@ function VisualFileMediaCard({ entry, selected, revision, labels, onSelect, onAc
       {video && <VideoHoverPreview path={entry.path} version={entry.version ?? revision} enabled={!!onActivate && !selected}/>}
       {durationLabel && <span className="folder-media-duration">{durationLabel}</span>}
       {video && <span className="folder-media-kind"><Play size={11} />视频</span>}
-      {!entry.directory && generated && <span className="folder-media-generated" title="生成图" aria-label="生成图"><Sparkles size={12} aria-hidden="true"/></span>}
+      {!entry.directory && (generated || analyzed) && (
+        <span className="folder-media-top-badges">
+          {generated && <span className="folder-media-generated" title="生成图" aria-label="生成图"><Sparkles size={12} aria-hidden="true"/></span>}
+          {analyzed && <span className="folder-media-analyzed" title="已有分析数据" aria-label="已有分析数据"><ScanLine size={11} aria-hidden="true"/>已分析</span>}
+        </span>
+      )}
     </span>
     <LibrarySelectionMark selected={selected && !entry.directory} previewKey={preview ?? previewKey}/>
     {hovered && !selected && !entry.directory && <MediaHoverMark previewKey={preview ?? previewKey}/>}

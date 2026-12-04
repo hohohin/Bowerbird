@@ -158,7 +158,8 @@ fn legacy_resolve(db: &Database, ids: &[String]) -> Vec<ConnectionEntry> {
             if let Some(asset) = db.get_asset(&asset_id).unwrap() {
                 let version = db.conn.lock().unwrap().query_row("SELECT COALESCE(e.fingerprint,f.sha256,(SELECT mtime||':'||size FROM connected_entries WHERE id=?2)) FROM assets a LEFT JOIN external_assets e ON e.asset_id=a.id LEFT JOIN creative_file_fingerprints f ON f.asset_id=a.id WHERE a.id=?1", params![asset_id,id], |r| r.get(0)).unwrap();
                 let available = available && asset.store_path.as_deref().is_some_and(|path| Path::new(path).is_file());
-                result.push(ConnectionEntry { id:id.clone(),folder_id,asset_id,name,path,is_reference,available,asset,version,group:Vec::new() });
+                let has_analysis = db.asset_has_analysis(&asset_id).unwrap();
+                result.push(ConnectionEntry { id:id.clone(),folder_id,asset_id,name,path,is_reference,available,has_analysis,asset,version,group:Vec::new() });
             }
         }
     }

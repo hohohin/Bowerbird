@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { Music2 } from "lucide-react";
+import { Music2, ScanLine } from "lucide-react";
 import { AudioWaveform } from "./AudioWaveform";
 import type { FileMediaCardProps } from "./FileMediaCard";
 import { LibrarySelectionMark } from "./LibrarySelectionMark";
 import { videoDurationLabel } from "./VideoHoverPreview";
 import "./AudioFileMediaCard.css";
 
-export function AudioFileMediaCard({ entry, assetId, expectedVersion, selected, revision, onActivate, onSelect, onOpen, onContextMenu, onPointerDown, onDragStart, onDragEnd, style, duration }: FileMediaCardProps) {
+export function AudioFileMediaCard({ entry, assetId, expectedVersion, selected, revision, analyzed = false, onActivate, onSelect, onOpen, onContextMenu, onPointerDown, onDragStart, onDragEnd, style, duration }: FileMediaCardProps) {
   const [seconds, setSeconds] = useState(duration);
   const clickTimer = useRef<number>();
   const cancelClick = () => window.clearTimeout(clickTimer.current);
@@ -38,6 +38,7 @@ export function AudioFileMediaCard({ entry, assetId, expectedVersion, selected, 
     }}>
     {assetId ? <AudioWaveform className="folder-media-preview" assetId={assetId} path={entry.path} name={entry.name} version={entry.version ?? String(revision)} expectedVersion={expectedVersion}
       duration={seconds} onDuration={setSeconds} interactive={!!onActivate && !selected}/> : <div className="folder-media-preview audio-file-placeholder"><Music2 size={28}/></div>}
+    {analyzed && <span className="folder-media-top-badges"><span className="folder-media-analyzed" title="已有分析数据" aria-label="已有分析数据"><ScanLine size={11} aria-hidden="true"/>已分析</span></span>}
     <div className="audio-file-meta"><span title={entry.name}>{entry.name}</span><time>{videoDurationLabel(seconds)}</time></div>
     <LibrarySelectionMark selected={selected} previewKey={`${entry.path}:${entry.version ?? revision}`}/>
   </div>;

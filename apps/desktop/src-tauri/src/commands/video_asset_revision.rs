@@ -9,10 +9,35 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::Read,
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
     time::SystemTime,
 };
+
+const HUGE_FINGERPRINT_BYTES: u64 = 512 * 1024 * 1024;
+const SAMPLE_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+static ACTIVE_MEDIA_WORK: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) struct MediaWorkGuard;
+
+impl MediaWorkGuard {
+    pub(super) fn acquire() -> Self {
+        ACTIVE_MEDIA_WORK.fetch_add(1, Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for MediaWorkGuard {
+    fn drop(&mut self) {
+        ACTIVE_MEDIA_WORK.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+pub(super) fn has_active_media_work() -> bool {
+    ACTIVE_MEDIA_WORK.load(Ordering::Relaxed) > 0
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -55,7 +80,10 @@ impl Registration {
         current.asset_size == self.asset_size
             && current.asset_modified == self.asset_modified
             && (current.indexed_hash == self.indexed_hash
-                || current.indexed_hash.as_deref() == Some(source_hash))
+                || current.indexed_hash.as_deref() == Some(source_hash)
+                || (source_hash.starts_with("fast1:")
+                    && self.indexed_hash.as_deref().unwrap_or("").is_empty()
+                    && current.indexed_hash.as_deref().is_some_and(|h| !h.is_empty())))
     }
 }
 
@@ -124,6 +152,46 @@ pub(super) fn quote_snapshot(
     snapshot(db, asset_id, SourceUsage::Transcript, true, &mut |_| {})
 }
 
+fn read_sample_window(
+    file: &mut fs::File,
+    offset: u64,
+    buffer: &mut [u8],
+    hash: &mut ring::digest::Context,
+) -> AppResult<()> {
+    file.seek(SeekFrom::Start(offset))?;
+    let mut filled = 0;
+    while filled < buffer.len() {
+        let count = file.read(&mut buffer[filled..])?;
+        if count == 0 {
+            break;
+        }
+        filled += count;
+    }
+    hash.update(&buffer[..filled]);
+    Ok(())
+}
+
+fn sampled_content_hash(path: &Path, size: u64, on_progress: &mut dyn FnMut(u8)) -> AppResult<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    hash.update(&size.to_le_bytes());
+    let mut buffer = vec![0u8; SAMPLE_CHUNK_BYTES];
+    let head_offset = 0u64;
+    let mid_offset = (size / 2).saturating_sub(SAMPLE_CHUNK_BYTES as u64 / 2);
+    let tail_offset = size.saturating_sub(SAMPLE_CHUNK_BYTES as u64);
+    for (offset, pct) in [(head_offset, 33u8), (mid_offset, 66u8), (tail_offset, 99u8)] {
+        read_sample_window(&mut file, offset, &mut buffer, &mut hash)?;
+        on_progress(pct);
+    }
+    let hex: String = hash
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(format!("fast1:{hex}"))
+}
+
 fn snapshot(
     db: &Database, asset_id: &str, usage: SourceUsage, defer_large: bool, on_progress: &mut dyn FnMut(u8),
 ) -> AppResult<(PathBuf, String, FileStamp)> {
@@ -149,30 +217,16 @@ fn snapshot(
         hash.to_ascii_lowercase()
     } else if defer_large && metadata.len() > DEFERRED_FINGERPRINT_BYTES {
         version_token(&key)
-    } else {
-        let mut file = fs::File::open(&path)?;
-        let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-        let mut buffer = vec![0; 256 * 1024];
-        let mut total = 0u64;
-        let mut last = 0;
+    } else if metadata.len() >= HUGE_FINGERPRINT_BYTES {
         on_progress(0);
-        loop {
-            let count = file.read(&mut buffer)?;
-            if count == 0 { break; }
-            hash.update(&buffer[..count]);
-            total += count as u64;
-            let percent = (total.saturating_mul(100) / metadata.len().max(1)).min(99) as u8;
-            if percent != last {
-                on_progress(percent);
-                last = percent;
-            }
-        }
-        hash.finish().as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
+        sampled_content_hash(&path, metadata.len(), on_progress)?
+    } else {
+        crate::core::external_files::fingerprint_dedup(&path, &key, metadata.len(), on_progress)?
     };
     if FileStamp::read(&path)? != before || preview_key(&canonical, &fs::metadata(&path)?)? != key {
         return Err(invalid("读取期间原件已变化，请重试"));
     }
-    if !hash.starts_with("v1:") {
+    if !hash.starts_with("v1:") && !hash.starts_with("fast1:") {
         db.register_connected_fingerprint(asset_id, &path, &key, &hash)?;
     }
     Ok((path, hash, before))
@@ -222,6 +276,51 @@ mod tests {
         assert_eq!(changed, crate::core::external_files::fingerprint(&path).unwrap());
         assert_ne!(changed, cached);
         assert_eq!(updates, [0, 99]);
+    }
+
+    #[test]
+    fn sampled_hash_detects_head_mid_tail_changes_and_registration_allows_fast1_backfill() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("huge_sample.mov");
+        let size = (SAMPLE_CHUNK_BYTES as u64) * 3 + 1024;
+        {
+            let file = fs::File::create(&path).unwrap();
+            file.set_len(size).unwrap();
+        }
+        let mut updates = vec![];
+        let base = sampled_content_hash(&path, size, &mut |p| updates.push(p)).unwrap();
+        assert!(base.starts_with("fast1:"));
+        assert_eq!(updates, [33, 66, 99]);
+
+        // Mutating head, middle, and tail windows must each change the sampled hash.
+        for offset in [0u64, size / 2, size - 16] {
+            let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.seek(SeekFrom::Start(offset)).unwrap();
+            std::io::Write::write_all(&mut file, b"MUTATION").unwrap();
+            let next = sampled_content_hash(&path, size, &mut |_| {}).unwrap();
+            assert_ne!(next, base, "expected change at offset {offset}");
+            file.seek(SeekFrom::Start(offset)).unwrap();
+            std::io::Write::write_all(&mut file, &[0u8; 8]).unwrap();
+        }
+
+        let reg_empty = Registration {
+            asset_size: Some(size as i64),
+            asset_modified: Some(12345),
+            indexed_hash: Some(String::new()),
+        };
+        let reg_filled = Registration {
+            asset_size: Some(size as i64),
+            asset_modified: Some(12345),
+            indexed_hash: Some("a".repeat(64)),
+        };
+        assert!(reg_empty.matches(&reg_filled, &base));
+        assert!(!reg_empty.matches(&reg_filled, &"b".repeat(64)));
+        let reg_other = Registration {
+            asset_size: Some(size as i64),
+            asset_modified: Some(12345),
+            indexed_hash: Some("c".repeat(64)),
+        };
+        assert!(!reg_other.matches(&reg_filled, &base));
     }
 }
 

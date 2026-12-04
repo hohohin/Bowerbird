@@ -36,7 +36,7 @@ export function CatalogAssetCard({ asset, group, style, ratio, selected, revisio
   const mediaStyle = grouped || badge ? { width: "100%", height: "100%" } : style;
   const card = renderMedia ? renderMedia(shown, mediaStyle, ratio) : <FileMediaCard style={mediaStyle}
     entry={{ path: shown.store_path ?? "", name: shown.name, directory: false, preview: shown.thumb_path, version: `${shown.id}:${shown.file_mtime ?? 0}:${shown.thumb_path && shown.thumb_path !== shown.store_path ? shown.thumb_path : revision}` }}
-    aspectRatio={ratio} selected={selected.has(shown.id)} revision={revision} labels={[]} assetId={shown.id} generated={!!group?.length || shown.generation_session_id != null || shown.source === "comfy-h3"} duration={shown.duration}
+    aspectRatio={ratio} selected={selected.has(shown.id)} revision={revision} labels={[]} assetId={shown.id} generated={!!group?.length || shown.generation_session_id != null || shown.source === "comfy-h3"} analyzed={!!shown.has_analysis} duration={shown.duration}
     onSelect={(additive, range) => onSelect(shown, additive, range)}
     onActivate={onActivate ? () => onActivate(shown) : undefined} onOpen={() => onOpen(shown)} onContextMenu={(x, y) => onContextMenu(shown, x, y)}
     dragAssetIds={() => selected.has(shown.id) ? [...selected] : [shown.id]} onDragEnd={() => setDragAssets(null)}/>;

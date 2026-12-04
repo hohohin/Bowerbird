@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { selectedVideoBatchScope, videoBatchScopeItems, type VideoBatchScope } from "../lib/videoBatchScope";
 import {
   getVideoAnalysisCapabilities, getVideoAnalysisProgress, hasVideoAnalysisPrice, quoteVideoAnalysis,
-  startVideoAnalysis, type PricedVideoAnalysisQuote,
+  startVideoAnalysis, type PricedVideoAnalysisQuote, type VideoAnalysisProgress,
 } from "../lib/videoAnalysis";
 import {
   cancelVideoShotDetect, detectVideoShots, getVideoShotsPlan, getVideoShotsProgress, quoteVideoShots,
@@ -13,7 +13,7 @@ import {
 import { segments } from "../lib/videoShots";
 import { accountEntitlement } from "../lib/entitlement";
 import { MediaToolsCancelledError, requireMediaTools } from "../lib/mediaTools";
-import { useVideoTranscriptPrice } from "../lib/videoTranscript";
+import { useVideoTranscriptPrice, type VideoTranscript } from "../lib/videoTranscript";
 import { isPendingOriginal } from "../lib/pendingOriginalDeletion";
 import { notify, notifySuccess } from "../lib/notify";
 import type { Asset } from "../lib/types";
@@ -38,15 +38,19 @@ type Plan = {
   visualExclusions: Map<string, number>;
   transcriptExclusions: Map<string, number>;
 };
+type ActivePreflightItem = { assetId: string; name: string };
 type Preparation = {
-  owner: string; scopeKey: string; label: string; selection: Selection; descendants: boolean; currentName?: string;
+  owner: string; scopeKey: string; label: string; folderScope: boolean; selection: Selection; descendants: boolean; active: ActivePreflightItem[];
   total: number; checked: number; running: boolean; plan?: Plan; error?: string;
 };
+type TranscriptLive = { stage?: VideoTranscript["stage"]; stageLabel?: string | null; percent: number };
 type ActiveItem = {
   assetId: string; name: string; visualKind?: VisualMode; hasTranscript: boolean;
   visualFraction: number; transcriptFraction: number; visualDone: boolean; transcriptDone: boolean;
   currentSegments?: { completed: number; total: number };
   currentShots?: { completed: number; total: number };
+  visualLive?: VideoAnalysisProgress;
+  transcriptLive?: TranscriptLive;
 };
 type Task = {
   owner: string; label: string; total: number; done: number; selection: Selection;
@@ -57,6 +61,7 @@ type Task = {
 const useBatch = create<{ task?: Task; preparation?: Preparation }>(() => ({}));
 let preparationQueue = Promise.resolve();
 const BATCH_CONCURRENCY = 3;
+const PREFLIGHT_CONCURRENCY = 4;
 const CUT_THRESHOLD = 0.35;
 const REQUOTE_MESSAGE = "镜头或报价已变化，请重新核对。";
 const ACCOUNT_CHANGED_MESSAGE = "账号已切换，剩余视频未提交。";
@@ -144,21 +149,35 @@ async function prepareFastVisual(assetId: string, isCurrent: () => boolean, prep
 
 function prepareBatch(owner: string, scope: VideoBatchScope, selection: Selection, descendants: boolean,
   price: ReturnType<typeof useVideoTranscriptPrice>) {
+  const previous = useBatch.getState().preparation;
   let current: Preparation = {
-    owner, scopeKey: batchScopeKey(owner, scope), label: scope.label, selection, descendants, total: 0, checked: 0, running: true,
+    owner, scopeKey: batchScopeKey(owner, scope), label: scope.label, folderScope: !!scope.folderId && !scope.assetIds && !scope.assets,
+    selection, descendants, active: [], total: 0, checked: 0, running: true,
   };
   useBatch.setState({ preparation: current });
+  if (previous?.running && previous.selection.visual && previous.selection.visualMode === "shots") {
+    void cancelVideoShotDetect().catch(() => {});
+  }
   const isCurrent = () => useBatch.getState().preparation === current && batchOwner(useStore.getState()) === owner;
   let visualUnavailable: string | null = null;
   let toolsReady = false;
-  async function prepareTools() {
-    await requireMediaTools(selection.visual ? "视频分析" : "视频转录");
-    toolsReady = true;
+  let toolsPromise: Promise<void> | null = null;
+  function prepareTools() {
+    if (toolsReady) return Promise.resolve();
+    if (!toolsPromise) {
+      toolsPromise = requireMediaTools(selection.visual ? "视频分析" : "视频转录")
+        .then(() => { toolsReady = true; })
+        .catch(reason => {
+          toolsPromise = null;
+          throw reason;
+        });
+    }
+    return toolsPromise;
   }
-  async function prepareVisual(assetId: string) {
+  async function prepareVisual(assetId: string, activeCheck: () => boolean) {
     if (visualUnavailable) return visualUnavailable;
-    if (selection.visualMode === "fast") return prepareFastVisual(assetId, isCurrent, toolsReady ? undefined : prepareTools);
-    const result = await prepareVisualQuote(assetId, isCurrent);
+    if (selection.visualMode === "fast") return prepareFastVisual(assetId, activeCheck, toolsReady ? undefined : prepareTools);
+    const result = await prepareVisualQuote(assetId, activeCheck);
     if (result === VISUAL_UNAVAILABLE) visualUnavailable = result;
     return result;
   }
@@ -194,29 +213,92 @@ function prepareBatch(owner: string, scope: VideoBatchScope, selection: Selectio
         }
         if (!isCurrent()) return;
       }
-      const plan: Plan = { videos: [], visualExclusions: new Map(), transcriptExclusions: new Map() };
-      for (const [index, { id: assetId, name }] of items.entries()) {
-        if (!isCurrent()) return;
-        update({ currentName: name });
-        const video: VideoQuote = { assetId, name };
-        if (selection.visual) {
-          const visual = await prepareVisual(assetId);
-          if (!isCurrent()) return;
-          if (typeof visual === "string") addExclusion(plan.visualExclusions, visual);
-          else video.visual = visual;
+
+      type ItemResult = { assetId: string; name: string; visual?: VisualQuote | string; transcript?: BatchTranscriptQuote | string };
+      const results: Array<ItemResult | undefined> = Array.from({ length: items.length });
+      const activeMap = new Map<string, ActivePreflightItem>();
+      let nextIndex = 0;
+      let checkedCount = 0;
+      let fatalError: unknown = null;
+      let progressTimer: ReturnType<typeof setTimeout> | null = null;
+      let dirtyProgress = false;
+      let publishedInitial = false;
+      const hasFatal = () => fatalError !== null;
+      const stillRunning = () => isCurrent() && !hasFatal();
+      const flushProgress = () => {
+        if (progressTimer) {
+          clearTimeout(progressTimer);
+          progressTimer = null;
         }
-        if (selection.transcript) {
-          const transcript = await prepareBatchTranscript(assetId, price, isCurrent);
-          if (!isCurrent()) return;
-          if (typeof transcript === "string") addExclusion(plan.transcriptExclusions, transcript);
-          else video.transcript = transcript;
+        if (!dirtyProgress) return;
+        dirtyProgress = false;
+        if (isCurrent()) update({ checked: checkedCount, active: Array.from(activeMap.values(), item => ({ ...item })) });
+      };
+      const publishProgress = (immediate = false) => {
+        dirtyProgress = true;
+        if (immediate || !publishedInitial || checkedCount >= items.length) {
+          publishedInitial = true;
+          flushProgress();
+          return;
+        }
+        if (!progressTimer) progressTimer = setTimeout(flushProgress, 60);
+      };
+
+      async function worker() {
+        while (nextIndex < items.length) {
+          if (!stillRunning()) break;
+          const index = nextIndex++;
+          const { id: assetId, name } = items[index];
+          activeMap.set(assetId, { assetId, name });
+          publishProgress();
+          try {
+            const [visual, transcript] = await Promise.all([
+              selection.visual ? prepareVisual(assetId, stillRunning) : undefined,
+              selection.transcript ? prepareBatchTranscript(assetId, price, stillRunning) : undefined,
+            ]);
+            if (!stillRunning()) break;
+            results[index] = { assetId, name, visual, transcript };
+            checkedCount++;
+          } catch (reason) {
+            if (!hasFatal()) fatalError = reason;
+            break;
+          } finally {
+            activeMap.delete(assetId);
+            if (isCurrent()) publishProgress(checkedCount >= items.length);
+          }
+        }
+      }
+
+      const poolSize = selection.visual && selection.visualMode === "shots" ? 2 : PREFLIGHT_CONCURRENCY;
+      try {
+        await Promise.all(Array.from({ length: Math.min(poolSize, items.length) }, worker));
+      } finally {
+        if (progressTimer) {
+          clearTimeout(progressTimer);
+          progressTimer = null;
+        }
+      }
+      if (hasFatal()) throw fatalError;
+      if (!isCurrent()) return;
+      flushProgress();
+
+      const plan: Plan = { videos: [], visualExclusions: new Map(), transcriptExclusions: new Map() };
+      for (const entry of results) {
+        if (!entry) continue;
+        const video: VideoQuote = { assetId: entry.assetId, name: entry.name };
+        if (selection.visual && entry.visual !== undefined) {
+          if (typeof entry.visual === "string") addExclusion(plan.visualExclusions, entry.visual);
+          else video.visual = entry.visual;
+        }
+        if (selection.transcript && entry.transcript !== undefined) {
+          if (typeof entry.transcript === "string") addExclusion(plan.transcriptExclusions, entry.transcript);
+          else video.transcript = entry.transcript;
         }
         if (video.visual || video.transcript) plan.videos.push(video);
-        update({ checked: index + 1 });
       }
-      update({ plan });
+      update({ plan, active: [] });
     } catch (reason) {
-      update({ error: userErrorMessage(reason, "无法读取当前范围的视频。") });
+      update({ error: userErrorMessage(reason, "无法读取当前范围的视频。"), active: [] });
     } finally {
       if (useBatch.getState().preparation === current) {
         if (isCurrent() && !useBatchDialog.getState().request) {
@@ -224,7 +306,7 @@ function prepareBatch(owner: string, scope: VideoBatchScope, selection: Selectio
           else if (current.plan?.videos.length) notifySuccess("视频预检已完成，点击「分析」确认费用并开始。");
           else notify("视频预检已完成，当前范围没有需要处理的视频。");
         }
-        useBatch.setState({ preparation: { ...current, running: false,
+        useBatch.setState({ preparation: { ...current, active: [], running: false,
           error: isCurrent() ? current.error : "账号已切换，请重新核对。" } });
       }
     }
@@ -236,9 +318,61 @@ function updateTask(patch: Partial<Task>) {
   if (task) useBatch.setState({ task: { ...task, ...patch } });
 }
 
+function formatVisualLiveStage(progress: VideoAnalysisProgress) {
+  if (!progress.stage) return undefined;
+  const pct = typeof progress.progressPercent === "number" ? ` ${progress.progressPercent}%` : "";
+  const total = Math.max(1, progress.segmentCount || 1);
+  const segments = total > 1 ? `（${progress.completedSegments} / ${total} 段）` : "";
+  switch (progress.stage) {
+    case "checking": return `校验原件${pct}${segments}`;
+    case "queued_encode": return `排队压制画面${segments}`;
+    case "encoding": return `压制画面${pct}${segments}`;
+    case "uploading": return `上传画面代理${segments}`;
+    case "analyzing": return `${progress.stageLabel?.includes("排队") ? "云端排队分析画面" : "云端分析画面"}${segments}`;
+    default: return progress.stageLabel ?? undefined;
+  }
+}
+
+function visualLiveFraction(completed: number, total: number, progress?: VideoAnalysisProgress) {
+  const count = Math.max(1, total);
+  if (!progress?.stage) return Math.min(1, completed / count);
+  const pct = Math.min(100, Math.max(0, progress.progressPercent ?? 0)) / 100;
+  const sub = progress.stage === "checking" ? 0.02 + 0.13 * pct
+    : progress.stage === "queued_encode" ? 0.15
+    : progress.stage === "encoding" ? 0.15 + 0.45 * pct
+    : progress.stage === "uploading" ? 0.65
+    : progress.stage === "analyzing" ? 0.78
+    : 0;
+  return Math.min(0.99, (completed + sub) / count);
+}
+
+function formatTranscriptLiveStage(live?: TranscriptLive) {
+  if (!live?.stage) return undefined;
+  const pct = typeof live.percent === "number" && (live.stage === "checking" || live.stage === "extracting")
+    ? ` ${live.percent}%` : "";
+  switch (live.stage) {
+    case "checking": return `校验原件${pct}`;
+    case "extracting": return `提取音轨${pct}`;
+    case "uploading": return "上传音轨";
+    case "transcribing": return live.stageLabel?.includes("排队") ? "云端排队转录" : "云端转录口播";
+    default: return live.stageLabel ?? undefined;
+  }
+}
+
+function transcriptLiveFraction(percent: number, stage?: VideoTranscript["stage"]) {
+  if (!stage) return Math.min(1, percent / 100);
+  const pct = Math.min(100, Math.max(0, percent)) / 100;
+  return stage === "checking" ? 0.02 + 0.13 * pct
+    : stage === "extracting" ? 0.15 + 0.45 * pct
+    : stage === "uploading" ? 0.65
+    : stage === "transcribing" ? 0.78
+    : pct;
+}
+
 async function runFastVisual(assetId: string, owner: string, quote: PricedVideoAnalysisQuote, canSubmit: () => boolean,
-  sameAccount: () => boolean, onSubmitted: () => void, onProgress: (completed: number, total: number) => void) {
-  const fresh = await quoteVideoAnalysis(assetId).catch(() => undefined);
+  sameAccount: () => boolean, onSubmitted: () => void,
+  onProgress: (completed: number, total: number, progress?: VideoAnalysisProgress) => void) {
+  const fresh = await quoteVideoAnalysis(assetId, { reuseCachedCapabilities: true }).catch(() => undefined);
   if (!canSubmit()) return false;
   if (!hasVideoAnalysisPrice(fresh) || !fresh.chargeRequired || fresh.cloudPending || fresh.sourceHash !== quote.sourceHash ||
       fresh.credits !== quote.credits || fresh.pricingVersion !== quote.pricingVersion) throw new Error(REQUOTE_MESSAGE);
@@ -247,7 +381,7 @@ async function runFastVisual(assetId: string, owner: string, quote: PricedVideoA
     onSubmitted();
   }));
   while (result.status === "running") {
-    onProgress(result.completedSegments, result.segmentCount || 1);
+    onProgress(result.completedSegments, result.segmentCount || 1, result);
     await new Promise(resolve => setTimeout(resolve, 1500));
     if (!sameAccount()) return false;
     const progress = await getVideoAnalysisProgress(assetId);
@@ -350,10 +484,20 @@ async function runBatch(preparation: Preparation) {
     async function analyze() {
       if (!visual) return false;
       const onSubmitted = () => { visualSubmitted = true; };
-      const onProgress = (completed: number, total: number) => {
-        item[visual.kind === "fast" ? "currentSegments" : "currentShots"] = { completed, total };
-        item.visualFraction = Math.max(item.visualFraction, Math.min(1, completed / Math.max(1, total)));
-        publish();
+      const onProgress = (completed: number, total: number, progress?: VideoAnalysisProgress) => {
+        const key = visual.kind === "fast" ? "currentSegments" : "currentShots";
+        const prevCounts = item[key];
+        const nextLive = visual.kind === "fast" && progress?.stage ? progress : undefined;
+        const nextFraction = Math.max(item.visualFraction, visualLiveFraction(completed, total, nextLive));
+        const changed = prevCounts?.completed !== completed || prevCounts?.total !== total
+          || nextFraction !== item.visualFraction
+          || item.visualLive?.stage !== nextLive?.stage
+          || item.visualLive?.stageLabel !== nextLive?.stageLabel
+          || item.visualLive?.progressPercent !== nextLive?.progressPercent;
+        item[key] = { completed, total };
+        item.visualLive = nextLive;
+        item.visualFraction = nextFraction;
+        if (changed) publish();
       };
       try {
         if (visual.kind === "shots") onProgress(0, visual.quote.shotIds.length);
@@ -375,9 +519,16 @@ async function runBatch(preparation: Preparation) {
       if (!transcript) return;
       try {
         const quote = atSubmission(transcript.quote, () => { transcriptSubmitted = true; });
-        const result = await runBatchTranscript(assetId, owner, { ...transcript, quote }, canSubmit, sameAccount, percent => {
-          item.transcriptFraction = Math.max(item.transcriptFraction, Math.min(1, percent / 100));
-          publish();
+        const result = await runBatchTranscript(assetId, owner, { ...transcript, quote }, canSubmit, sameAccount, (percent, stage, stageLabel) => {
+          const nextLive = stage ? { stage, stageLabel, percent } : undefined;
+          const nextFraction = Math.max(item.transcriptFraction, Math.min(1, transcriptLiveFraction(percent, stage)));
+          const changed = nextFraction !== item.transcriptFraction
+            || item.transcriptLive?.stage !== nextLive?.stage
+            || item.transcriptLive?.stageLabel !== nextLive?.stageLabel
+            || item.transcriptLive?.percent !== nextLive?.percent;
+          item.transcriptLive = nextLive;
+          item.transcriptFraction = nextFraction;
+          if (changed) publish();
         });
         if (result.status === "failed" && result.halt) halt(result.message);
         if (result.status === "completed" || (result.status === "skipped" && transcriptSubmitted)) item.transcriptFraction = 1;
@@ -441,6 +592,9 @@ async function runBatch(preparation: Preparation) {
         halt(userErrorMessage(reason, "已取消准备视频处理组件。"));
       }
     }
+    if (!halted && videos.some(video => video.visual?.kind === "fast")) {
+      await getVideoAnalysisCapabilities().catch(() => undefined);
+    }
     await Promise.all(Array.from({ length: Math.min(BATCH_CONCURRENCY, videos.length) }, worker));
   } finally {
     unsubscribe();
@@ -489,9 +643,11 @@ export function useVideoBatchDialogs(enabled = true) {
       if (scope) openVideoBatch(scope);
       else {
         const owner = signedInOwner(useStore.getState());
-        const task = useBatch.getState().task;
+        const { task, preparation } = useBatch.getState();
         if (task?.running && task.owner === owner) openVideoBatch({ projectId, label: task.label });
-        else notify("所选素材中没有视频。");
+        else if (preparation?.owner === owner && (preparation.running || (!preparation.error && preparation.plan?.videos.length))) {
+          openVideoBatch({ projectId, label: preparation.label });
+        } else notify("所选素材中没有视频。");
       }
     },
     videoBatchDialog: request && <VideoAnalysisBatchDialog scope={request.scope} onClose={close}/>,
@@ -509,15 +665,18 @@ function BatchProgress({ label, done, total, fraction = 0 }: { label: string; do
 function activeStage(item: ActiveItem, compact: boolean) {
   const stages = [];
   if (item.visualKind === "fast" && !item.visualDone) {
+    const live = item.visualLive ? formatVisualLiveStage(item.visualLive) : undefined;
     const segments = item.currentSegments;
-    stages.push(segments ? `${compact ? "快速分析画面（" : "正在快速分析画面（已完成 "}${segments.completed} / ${segments.total} 段）`
-      : "正在准备快速画面分析…");
+    stages.push(live ?? (segments ? `${compact ? "快速分析画面（" : "正在快速分析画面（已完成 "}${segments.completed} / ${segments.total} 段）`
+      : "正在准备快速画面分析…"));
   }
   if (item.visualKind === "shots" && !item.visualDone) {
     const shots = item.currentShots;
     stages.push(shots ? `${compact ? "逐镜分析（" : "正在分析画面（当前视频已完成 "}${shots.completed} / ${shots.total} 镜）` : "逐镜分析");
   }
-  if (item.hasTranscript && !item.transcriptDone) stages.push(compact ? "转录口播" : "正在提取口播文稿");
+  if (item.hasTranscript && !item.transcriptDone) {
+    stages.push(formatTranscriptLiveStage(item.transcriptLive) ?? (compact ? "转录口播" : "正在提取口播文稿"));
+  }
   return stages.join(" · ");
 }
 
@@ -584,7 +743,12 @@ function VideoAnalysisBatchDialog({ scope, onClose }: { scope: VideoBatchScope; 
   const task = useBatch(state => state.task?.owner === account ? state.task : undefined);
   const busy = useBatch(state => !!state.task?.running);
   const scopeKey = owner ? batchScopeKey(owner, scope) : null;
-  const current = useBatch(({ preparation }) => preparation?.scopeKey === scopeKey ? preparation : undefined);
+  const current = useBatch(({ preparation }) => {
+    if (!preparation || preparation.owner !== owner) return undefined;
+    if (preparation.scopeKey === scopeKey) return preparation;
+    if (preparation.running || (!preparation.error && preparation.plan?.videos.length)) return preparation;
+    return undefined;
+  });
   const [selection, setSelection] = useState<Selection>(current?.selection ?? { visual: true, visualMode: "fast", transcript: true });
   const [descendants, setDescendants] = useState(current?.descendants ?? true);
   const price = useVideoTranscriptPrice(task || current || !selection.transcript ? null : owner);
@@ -610,7 +774,7 @@ function VideoAnalysisBatchDialog({ scope, onClose }: { scope: VideoBatchScope; 
   const insufficientBalance = balance !== null && requiredMilli > 0 && balance < requiredMilli / 1000;
   const back = () => {
     const preparation = useBatch.getState().preparation;
-    if (preparation?.scopeKey !== scopeKey) return;
+    if (!preparation || preparation !== current) return;
     useBatch.setState({ preparation: undefined });
     if (preparation.running && preparation.selection.visual && preparation.selection.visualMode === "shots") {
       void cancelVideoShotDetect().catch(() => {});
@@ -618,20 +782,19 @@ function VideoAnalysisBatchDialog({ scope, onClose }: { scope: VideoBatchScope; 
   };
   const close = () => {
     if (task && !task.running) useBatch.setState({ task: undefined });
-    if (current) back();
+    if (current && !current.running && (current.error || !current.plan?.videos.length)) {
+      useBatch.setState({ preparation: undefined });
+    }
     onClose();
   };
 
   return <ModalShell title="批量分析" onClose={close} width="md" className="video-batch-dialog" footer={task
-    ? task.running ? <>
-      <button type="button" className="app-button-secondary" disabled={task.stopping} onClick={() => updateTask({ stopping: true })}>
+    ? task.running ? <button type="button" className="app-button-secondary" disabled={task.stopping} onClick={() => updateTask({ stopping: true })}>
         {task.stopping ? "等待已提交的任务结束" : "停止剩余视频"}
       </button>
-      <button type="button" className="app-button-secondary" onClick={onClose}>后台运行</button>
-    </> : <button type="button" className="app-button-secondary" onClick={() => useBatch.setState({ task: undefined })}>选择新的范围</button>
+    : <button type="button" className="app-button-secondary" onClick={() => useBatch.setState({ task: undefined })}>选择新的范围</button>
     : current ? <>
       <button type="button" className="app-button-secondary" onClick={back}>返回选择方式</button>
-      {current.running && <button type="button" className="app-button-secondary" onClick={onClose}>后台核对</button>}
       <button type="button" className="app-button-primary" disabled={current.running || busy || insufficientBalance || !current.plan?.videos.length}
         onClick={() => void runBatch(current)}>{startLabel}</button>
     </> : <button type="button" className="app-button-primary" disabled={!canCheck}
@@ -652,11 +815,21 @@ function VideoAnalysisBatchDialog({ scope, onClose }: { scope: VideoBatchScope; 
         <p className="video-batch-muted">{chosen.visual && chosen.transcript ? "仅在本机读取视频结构与音轨，不会扣费"
           : chosen.visual ? "仅在本机读取视频结构，不会扣费" : "仅在本机检查音轨，不会扣费"}</p>
         <p role="status">{preflightStatus(current.selection)}（{current.checked} / {current.total}）</p>
-        {current.currentName && <p className="video-batch-current" title={current.currentName}>正在处理：{current.currentName}</p>}
+        {current.active.length === 1 && (
+          <p className="video-batch-current" title={current.active[0].name}>正在处理：{current.active[0].name}</p>
+        )}
+        {current.active.length > 1 && <>
+          <p>正在并行预检 {current.active.length} 个素材：</p>
+          <ul className="video-batch-active-list">
+            {current.active.map(item => (
+              <li key={item.assetId} className="video-batch-current" title={item.name}>{item.name}</li>
+            ))}
+          </ul>
+        </>}
         <BatchProgress label="视频预检进度" done={current.checked} total={current.total}/>
       </> : current ? <>
         <h3 ref={heading} tabIndex={-1}>确认分析费用</h3>
-        <p className="video-batch-muted">{label}{folderScope && current.descendants ? " · 包含子文件夹" : ""}
+        <p className="video-batch-muted">{current.label}{current.folderScope && current.descendants ? " · 包含子文件夹" : ""}
           {chosen.visual && ` · ${chosen.visualMode === "fast" ? "快速分析" : "逐镜分析"}`}{chosen.transcript && " · 转录口播"}</p>
         {current.error && <p role="alert">{current.error}</p>}
         {current.plan && <QuoteSummary plan={current.plan} selection={chosen} total={current.total}/>}

@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 mod facts;
 pub(crate) mod jobs;
@@ -151,7 +151,7 @@ pub(super) fn current_plan(db: &Database, asset: &str, hash: &str) -> AppResult<
 }
 pub(super) fn checked_plan(db: &Database, asset: &str, hash: &str) -> AppResult<(PathBuf, Plan)> {
     let (path, actual, _) = snapshot_source(db, asset, SourceUsage::VideoAnalysis)?;
-    if actual != hash {
+    if actual != hash && !hash.starts_with("fast1:") {
         return Err(invalid("原件已变化，请重新打开复刻"));
     }
     let conn = db.conn.lock().unwrap();
@@ -487,6 +487,7 @@ pub async fn video_shots_get(db: State<'_, Arc<Database>>, asset_id: String) -> 
 }
 #[tauri::command]
 pub async fn video_shots_update(
+    app: AppHandle,
     db: State<'_, Arc<Database>>,
     asset_id: String,
     source_hash: String,
@@ -494,9 +495,11 @@ pub async fn video_shots_update(
     change: Change,
 ) -> AppResult<Plan> {
     let db = db.inner().clone();
-    tokio::task::spawn_blocking(move || update(&db, &asset_id, &source_hash, revision, change))
+    let plan = tokio::task::spawn_blocking(move || update(&db, &asset_id, &source_hash, revision, change))
         .await
-        .map_err(|e| invalid(&e.to_string()))?
+        .map_err(|e| invalid(&e.to_string()))??;
+    let _ = app.emit("library://assets-changed", ());
+    Ok(plan)
 }
 
 #[tauri::command]

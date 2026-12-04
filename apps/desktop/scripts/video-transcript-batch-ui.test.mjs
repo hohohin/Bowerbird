@@ -119,12 +119,14 @@ async function installMock({ available = false, loggedIn = true } = {}) {
         if (command === 'video_analysis_get') return null;
         if (command === 'video_analysis_progress') {
           if (!window.fastStarted.has(assetId)) return window.initialFastProgress?.[assetId] ?? null;
+          if (window.liveFastProgress?.[assetId]) return window.liveFastProgress[assetId];
           if (assetId === 'next-video') await window.nextFastRunGate;
           await window.fastRunGate;
           return { status: window.fastInterrupted ? 'interrupted' : 'completed', completedSegments: 2, segmentCount: 2,
             error: window.fastRunError };
         }
         if (command === 'video_analysis_quote') {
+          await window.holdPreflightQuote?.(command, assetId);
           await window.fastQuoteGate;
           if (window.fastNeedsProbe) {
             window.fastNeedsProbe = false;
@@ -140,6 +142,7 @@ async function installMock({ available = false, loggedIn = true } = {}) {
           window.submissions.push([command, assetId]);
           await window.holdPaidStart?.(command, assetId);
           window.fastStarted.add(assetId);
+          if (window.liveFastStart?.[assetId]) return window.liveFastStart[assetId];
           return { status: 'running', completedSegments: 1, segmentCount: 2 };
         }
       }
@@ -202,6 +205,7 @@ async function installMock({ available = false, loggedIn = true } = {}) {
       if (command === 'video_transcript_get') {
         window.transcriptCalls.push({ command, args });
         await window.waitForRecheck?.(command, args.assetId);
+        if (window.liveTranscriptProgress?.[args.assetId]) return window.liveTranscriptProgress[args.assetId];
         if (args.assetId === window.pendingOnRecheck) return record('interrupted', { cloudPending: true });
         if (args.assetId === 'menu-video-p') return record('interrupted', { quoteRequired: true });
         if (args.assetId === 'video-0' && window.savedFolderTranscript) return record('completed', { text: '文件夹视频现有文稿' });
@@ -209,6 +213,7 @@ async function installMock({ available = false, loggedIn = true } = {}) {
       }
       if (command === 'video_transcript_quote') {
         window.transcriptCalls.push({ command, args });
+        await window.holdPreflightQuote?.(command, args.assetId);
         if (args.assetId.endsWith('unavailable')) throw new Error('无法确认视频时长，请检查原件');
         const noAudio = args.assetId.endsWith('noaudio');
         const isLong = args.assetId.endsWith('long');
@@ -220,6 +225,7 @@ async function installMock({ available = false, loggedIn = true } = {}) {
         window.submissions.push([command, args.assetId]);
         window.transcriptCalls.push({ command, args });
         await window.holdPaidStart?.(command, args.assetId);
+        if (window.liveTranscriptStart?.[args.assetId]) return window.liveTranscriptStart[args.assetId]();
         if (args.assetId !== window.ungatedTranscript) await window.transcriptStartGate;
         if (args.assetId === window.transcriptInterruptedOn) return record('interrupted', { error: '转录未完成。' });
         if (args.assetId === window.transcriptPollingOn) return record('running');
@@ -274,6 +280,11 @@ async function closeBatch() {
   await dialog.waitFor({ state: 'hidden' });
 }
 
+async function closeByBackdrop() {
+  await dialog.click({ position: { x: 8, y: 8 } });
+  await dialog.waitFor({ state: 'hidden' });
+}
+
 async function checkSelectedBatches(cards, expectedIds) {
   await page.getByRole('button', { name: '多选', exact: true }).click();
   for (const card of cards) await card.click();
@@ -302,6 +313,7 @@ async function checkSelectedBatches(cards, expectedIds) {
       };
     }, before);
     assert.deepEqual(result, { speech: expectedIds.toSorted(), visual: fromMenu ? [] : expectedIds.toSorted(), scans: [] });
+    await button('返回选择方式').click();
     await closeBatch();
   }
 }
@@ -411,6 +423,107 @@ async function checkConcurrentPool(stop) {
   await closeBatch();
 }
 
+async function checkConcurrentPreflight() {
+  const ids = ['p0', 'p1', 'p2', 'p3', 'p4', 'p5'];
+  const names = ids.map((id, i) => (i === 1 ? id.repeat(60) : id) + '.mp4');
+  await page.evaluate(({ ids, names }) => {
+    window.fastStarted.clear();
+    window.fastInterrupted = false;
+    window.submissions = [];
+    window.batchAssets = ids.map((id, index) => ({ id, name: names[index] }));
+    window.preflightInFlight = new Map();
+    window.preflightPeak = 0;
+    window.holdPreflightQuote = (command, id) => new Promise(resolve => {
+      const parts = window.preflightInFlight.get(id) ?? new Map();
+      parts.set(command, () => {
+        parts.delete(command);
+        if (!parts.size) window.preflightInFlight.delete(id);
+        resolve();
+      });
+      window.preflightInFlight.set(id, parts);
+      window.preflightPeak = Math.max(window.preflightPeak, window.preflightInFlight.size);
+    });
+  }, { ids, names });
+  await openBatch();
+  await checkQuote();
+  const list = dialog.getByRole('list');
+  await dialog.getByText('正在并行预检 4 个素材：', { exact: true }).waitFor();
+  await page.waitForFunction(() => window.preflightInFlight.size === 4
+    && [...window.preflightInFlight.values()].every(parts => parts.has('video_analysis_quote') && parts.has('video_transcript_quote')));
+  assert.deepEqual(await list.locator('[title]').evaluateAll(nodes => nodes.map(node => node.title)), names.slice(0, 4));
+  await page.setViewportSize({ width: 375, height: 700 });
+  const longName = list.getByTitle(names[1], { exact: true });
+  assert.ok(await longName.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'));
+  assert.ok(await list.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.setViewportSize({ width: 1300, height: 900 });
+
+  // Finish slot 1..3 cleanly, leave slot 0 last to verify deterministic ordering on plan.videos.
+  await page.evaluate(() => {
+    for (const id of ['p1', 'p2', 'p3']) {
+      for (const release of window.preflightInFlight.get(id).values()) release();
+    }
+  });
+  await page.waitForFunction(() => window.preflightInFlight.has('p4') && window.preflightInFlight.has('p5'));
+  await page.evaluate(() => {
+    for (const id of ['p4', 'p5', 'p0']) {
+      for (const release of window.preflightInFlight.get(id)?.values() ?? []) release();
+    }
+  });
+  await visualQuote.getByText('6 个视频 · 12 段 · 18 Bcoin', { exact: true }).waitFor();
+  await speechQuote.getByText('6 条音轨 · 30 Bcoin', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.preflightPeak), 4);
+  await page.evaluate(() => {
+    delete window.holdPreflightQuote;
+    window.inFlight = new Map();
+    window.holdPaidStart = (command, id) => new Promise(resolve => {
+      const parts = window.inFlight.get(id) ?? new Map();
+      parts.set(command, () => {
+        parts.delete(command);
+        if (!parts.size) window.inFlight.delete(id);
+        resolve();
+      });
+      window.inFlight.set(id, parts);
+    });
+  });
+  await button('开始分析').click();
+  await dialog.getByText('正在并行处理 3 个素材：', { exact: true }).waitFor();
+  await page.waitForFunction(() => window.inFlight.size === 3 && [...window.inFlight.values()].every(parts =>
+    parts.has('video_analysis_start') && parts.has('video_transcript_start')));
+  assert.deepEqual(await dialog.getByRole('list').locator('[title]').evaluateAll(nodes => nodes.map(node => node.title)), names.slice(0, 3));
+  await page.evaluate(() => {
+    for (const parts of window.inFlight.values()) for (const release of parts.values()) release();
+  });
+  await page.waitForFunction(() => window.inFlight.size === 3 && window.inFlight.has('p3') && window.inFlight.has('p4') && window.inFlight.has('p5')
+    && [...window.inFlight.values()].every(parts => parts.has('video_analysis_start') && parts.has('video_transcript_start')));
+  await page.evaluate(() => {
+    for (const parts of window.inFlight.values()) for (const release of parts.values()) release();
+    delete window.holdPaidStart;
+  });
+  await dialog.getByText('完成 6，跳过 0，未完成 0', { exact: true }).waitFor();
+  await closeBatch();
+
+  // Single video preflight still shows single-item message, and deterministic order stays intact on submit.
+  await page.evaluate(() => {
+    window.batchAssets = [{ id: 'single-preflight', name: 'single-preflight.mp4' }];
+    window.holdPreflightQuote = (command, id) => new Promise(resolve => {
+      const parts = window.preflightInFlight.get(id) ?? new Map();
+      parts.set(command, resolve);
+      window.preflightInFlight.set(id, parts);
+    });
+    window.preflightInFlight.clear();
+  });
+  await openBatch();
+  await checkQuote();
+  await dialog.getByText('正在处理：single-preflight.mp4', { exact: true }).waitFor();
+  await page.evaluate(() => {
+    for (const parts of window.preflightInFlight.values()) for (const release of parts.values()) release();
+    delete window.holdPreflightQuote;
+  });
+  await visualQuote.getByText('1 个视频 · 2 段 · 3 Bcoin', { exact: true }).waitFor();
+  await button('返回选择方式').click();
+  await closeBatch();
+}
+
 async function checkFastBatches() {
   await page.goto(`${base}scripts/fixtures/catalog-paging/preview.html?navigation&home`);
   await page.waitForFunction(() => window.store && window.__TAURI_INTERNALS__?.invoke);
@@ -449,14 +562,14 @@ async function checkFastBatches() {
   assert.ok(await visual.isChecked() && await speech.isChecked() && await fast.isChecked());
   await checkQuote();
   const current = dialog.locator('.video-batch-current');
-  await dialog.getByText(`正在处理：${name}`, { exact: true }).waitFor();
-  assert.equal(await current.getAttribute('title'), name);
+  await dialog.getByText('正在并行预检 2 个素材：', { exact: true }).waitFor();
+  assert.deepEqual(await current.evaluateAll(nodes => nodes.map(node => node.getAttribute('title'))), [name, nextName]);
   assert.equal(await dialog.getByText(/镜头切点/).count(), 0);
   await page.evaluate(() => window.releaseFastQuote());
   await visualQuote.getByText('2 个视频 · 4 段 · 6 Bcoin', { exact: true }).waitFor();
   await visualQuote.getByText('按实际 Token 消耗结算。').waitFor();
   await speechQuote.getByText('2 条音轨 · 10 Bcoin', { exact: true }).waitFor();
-  assert.deepEqual(await page.evaluate(() => window.fastCalls.filter(c => c.command === 'video_analysis_quote').map(c => c.args)),
+  assertStartArgs(await page.evaluate(() => window.fastCalls.filter(c => c.command === 'video_analysis_quote').map(c => c.args)),
     ['first-video', 'next-video'].map(assetId => ({ assetId, reuseCachedCapabilities: true })));
   assert.equal(await page.evaluate(() => window.fastCalls.filter(c => c.command === 'video_analysis_capabilities').length), 1);
   await page.evaluate(() => window.store.setState({ cloudEntitlement: {
@@ -480,7 +593,7 @@ async function checkFastBatches() {
     ['video_analysis_start', 'first-video'], ['video_transcript_start', 'first-video'],
     ['video_analysis_start', 'next-video'], ['video_transcript_start', 'next-video'],
   ]);
-  assert.deepEqual(await page.evaluate(() => window.transcriptCalls.filter(c => c.command === 'video_transcript_quote').map(c => c.args.assetId)),
+  assert.deepEqual(await page.evaluate(() => window.transcriptCalls.filter(c => c.command === 'video_transcript_quote').map(c => c.args.assetId).sort()),
     ['first-video', 'next-video']);
   assertStartArgs(await page.evaluate(() => window.fastCalls.filter(c => c.command === 'video_analysis_start').map(c => c.args)),
     ['first-video', 'next-video'].map(assetId => ({ assetId, expectedUserId: 'test-owner', expectedCredits: 3,
@@ -514,8 +627,7 @@ async function checkFastBatches() {
   await checkQuote();
   await setup.getByRole('button', { name: '取消' }).click();
   await dialog.getByRole('alert').getByText(/已取消准备视频处理组件/).waitFor();
-  assert.deepEqual(await page.evaluate(() => window.fastCalls.filter(c => c.command === 'video_analysis_quote').map(c => c.args.assetId)),
-    ['first-video']);
+  assert.ok(await page.evaluate(() => window.fastCalls.some(c => c.command === 'video_analysis_quote' && c.args.assetId === 'first-video')));
   await page.evaluate(() => {
     window.mediaReady = true;
     window.releaseCapabilities();
@@ -528,8 +640,7 @@ async function checkFastBatches() {
   await checkQuote();
   await visualQuote.getByText('2 个视频 · 4 段 · 6 Bcoin', { exact: true }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.mediaCalls), ['media_tools_status']);
-  assert.deepEqual(await page.evaluate(() => window.fastCalls.filter(c => c.command === 'video_analysis_quote').map(c => c.args.assetId)),
-    ['first-video', 'first-video', 'next-video']);
+  assert.equal(await page.evaluate(() => window.fastCalls.filter(c => c.command === 'video_analysis_quote').length), 3);
   await page.evaluate(() => { window.fastQuoteChange = { pricingVersion: 3 }; });
   await button('开始分析画面').click();
   await dialog.getByText('镜头或报价已变化，请重新核对。').waitFor();
@@ -567,6 +678,7 @@ async function checkFastBatches() {
   await page.evaluate(() => { delete window.initialFastProgress; delete window.fastRunError; });
 
   for (const stop of [false, true]) await checkConcurrentPool(stop);
+  await checkConcurrentPreflight();
   for (const bothFail of [false, true]) {
     await page.evaluate(bothFail => {
       window.batchAssets = [{ id: 'partial', name: 'partial.mp4' }];
@@ -584,9 +696,46 @@ async function checkFastBatches() {
     await assertSubmissions([['video_analysis_start', 'partial'], ['video_transcript_start', 'partial']]);
     await closeBatch();
   }
+  await page.evaluate(() => {
+    window.batchAssets = [{ id: 'live-stage', name: 'live-stage.mp4' }];
+    window.fastStarted.clear();
+    window.fastInterrupted = false;
+    window.submissions = [];
+    window.liveFastStart = {
+      'live-stage': { status: 'running', completedSegments: 0, segmentCount: 2, stage: 'checking', stageLabel: '正在校验视频原件…', progressPercent: 42 },
+    };
+    window.liveFastProgress = {
+      'live-stage': { status: 'running', completedSegments: 0, segmentCount: 2, stage: 'encoding', stageLabel: '正在压缩画面代理…', progressPercent: 65 },
+    };
+    window.liveTranscriptProgress = {};
+    window.liveTranscriptStart = {
+      'live-stage': () => {
+        const running = { status: 'running', text: '', utterances: [], stage: 'extracting', stageLabel: '正在提取音轨…', progressPercent: 50 };
+        window.liveTranscriptProgress['live-stage'] = running;
+        return running;
+      },
+    };
+  });
+  await openBatch();
+  await checkQuote();
+  await button('开始分析').click();
+  await dialog.getByText('校验原件 42%（0 / 2 段） · 提取音轨 50%', { exact: true }).waitFor();
+  const smoothValue = Number(await dialog.getByRole('progressbar', { name: '批量分析进度' }).getAttribute('aria-valuenow'));
+  assert.ok(smoothValue > 0 && smoothValue < 0.5, `expected smooth sub-segment progress, got ${smoothValue}`);
+  await dialog.getByText('压制画面 65%（0 / 2 段） · 提取音轨 50%', { exact: true }).waitFor();
+  await page.evaluate(() => {
+    window.liveFastProgress['live-stage'] = { status: 'completed', completedSegments: 2, segmentCount: 2 };
+    window.liveTranscriptProgress['live-stage'] = { status: 'completed', text: '现场口播', utterances: [] };
+  });
+  await dialog.getByText('完成 1，跳过 0，未完成 0', { exact: true }).waitFor();
   await page.evaluate(([name, nextName]) => {
+    delete window.liveFastStart;
+    delete window.liveFastProgress;
+    delete window.liveTranscriptStart;
+    delete window.liveTranscriptProgress;
     window.batchAssets = [{ id: 'first-video', name }, { id: 'next-video', name: nextName }];
   }, [name, nextName]);
+  await closeBatch();
 
   await page.evaluate(() => { window.fastAvailable = false; window.fastCalls = []; });
   await openBatch();
@@ -596,6 +745,54 @@ async function checkFastBatches() {
   assert.deepEqual(await page.evaluate(() => window.fastCalls.map(c => c.command)), ['video_analysis_capabilities']);
   assert.deepEqual(await page.evaluate(() => window.visualCalls), []);
   await closeBatch();
+}
+
+async function checkAnalyzedCardBadges() {
+  await page.goto(`${base}scripts/fixtures/catalog-paging/preview.html?navigation&home`);
+  await page.waitForFunction(() => window.store && window.__TAURI_INTERNALS__?.invoke);
+  await page.getByRole('button', { name: '全部素材', exact: true }).click();
+  await page.evaluate(() => {
+    const thumb = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160"><rect width="240" height="160" fill="#8ca0b3"/></svg>');
+    const items = [
+      { id: 'img-analyzed', name: '已分析图片.png', ext: 'png', width: 240, height: 160, store_path: '/img-analyzed.png', thumb_path: thumb, has_analysis: true },
+      { id: 'img-plain', name: '未分析图片.png', ext: 'png', width: 240, height: 160, store_path: '/img-plain.png', thumb_path: thumb, has_analysis: false },
+      { id: 'vid-gen-analyzed', name: '生成分析视频.mp4', ext: 'mp4', width: 240, height: 160, store_path: '/vid-gen.mp4', thumb_path: thumb, generation_session_id: 's1', duration: 12, has_analysis: true },
+      { id: 'aud-analyzed', name: '已分析音频.mp3', ext: 'mp3', width: 240, height: 160, store_path: '/aud-analyzed.mp3', duration: 8, has_analysis: true },
+      { id: 'aud-plain', name: '未分析音频.wav', ext: 'wav', width: 240, height: 160, store_path: '/aud-plain.wav', duration: 6, has_analysis: false },
+    ];
+    const prior = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
+      if (command === 'catalog_overview') return { ...await prior(command, args), total: items.length };
+      if (command === 'catalog_page') return items.slice(args.offset, args.offset + args.limit);
+      return prior(command, args);
+    };
+  });
+  await selectMedia('全部类型');
+  const analyzedImg = page.locator('[data-asset-id="img-analyzed"] .folder-media-analyzed');
+  await analyzedImg.waitFor();
+  assert.equal(await analyzedImg.textContent(), '已分析');
+  assert.deepEqual(await analyzedImg.evaluate(el => {
+    const a = el.getBoundingClientRect(), b = el.closest('.folder-media-preview').getBoundingClientRect();
+    return { x: Math.round(a.left - b.left), y: Math.round(a.top - b.top), pointer: getComputedStyle(el).pointerEvents };
+  }), { x: 4, y: 4, pointer: 'none' });
+  assert.equal(await page.locator('[data-asset-id="img-plain"] .folder-media-analyzed').count(), 0);
+  const vidBadges = await page.locator('[data-asset-id="vid-gen-analyzed"]').evaluate(card => {
+    const previewBox = card.querySelector('.folder-media-preview').getBoundingClientRect();
+    const genBox = card.querySelector('.folder-media-generated').getBoundingClientRect();
+    const anBox = card.querySelector('.folder-media-analyzed').getBoundingClientRect();
+    return {
+      genX: Math.round(genBox.left - previewBox.left), genY: Math.round(genBox.top - previewBox.top),
+      anY: Math.round(anBox.top - previewBox.top), nonOverlapping: anBox.left >= genBox.right,
+    };
+  });
+  assert.deepEqual(vidBadges, { genX: 4, genY: 4, anY: 4, nonOverlapping: true });
+  const analyzedAudio = page.locator('[data-asset-id="aud-analyzed"] .folder-media-analyzed');
+  await analyzedAudio.waitFor();
+  assert.deepEqual(await analyzedAudio.evaluate(el => {
+    const a = el.getBoundingClientRect(), b = el.closest('.audio-file-card').getBoundingClientRect();
+    return { x: Math.round(a.left - b.left), y: Math.round(a.top - b.top) };
+  }), { x: 4, y: 4 });
+  assert.equal(await page.locator('[data-asset-id="aud-plain"] .folder-media-analyzed').count(), 0);
 }
 
 try {
@@ -667,9 +864,10 @@ try {
   await button('返回选择方式').click();
   await page.evaluate(() => { window.mediaReady = true; });
   await checkQuote('shots');
-  await visualQuote.getByText('逐镜分析尚未开放。（6 个视频）', { exact: true }).waitFor();
-  assert.deepEqual(await page.evaluate(() => window.visualCalls.filter(c => c.command === 'video_shots_get').map(c => c.args.assetId)),
-    ['global-saved', 'global-unavailable', 'global-noaudio']);
+  await visualQuote.getByText(/^逐镜分析尚未开放。（[56] 个视频）$/).waitFor();
+  const unavailableGets = await page.evaluate(() => window.visualCalls.filter(c => c.command === 'video_shots_get').map(c => c.args.assetId));
+  assert.ok(unavailableGets.includes('global-noaudio'));
+  assert.ok(unavailableGets.length < 8);
   assert.deepEqual(await page.evaluate(() => window.visualCalls.filter(c => c.args.assetId === 'global-noaudio' && c.command === 'video_shots_quote').map(c => c.args.shotIds)), [['0-12000']]);
   assert.equal(await page.evaluate(() => window.visualCalls.some(c => c.command === 'video_shots_detect')), false);
   await speechQuote.getByText('视频转录服务暂不可用。（7 个视频）', { exact: true }).waitFor();
@@ -699,6 +897,7 @@ try {
   await visualQuote.getByText('4 个视频 · 7 个镜头 · 0.378 Bcoin', { exact: true }).waitFor();
   await speechQuote.getByText('0 条音轨 · 0 Bcoin', { exact: true }).waitFor();
   assert.equal(await button('开始分析').isEnabled(), true);
+  await button('返回选择方式').click();
   await closeBatch();
 
   await page.evaluate(() => {
@@ -781,9 +980,11 @@ try {
     delete window.transcriptPriceChangedOn;
     window.visualPlans.clear();
     window.visualScopeGate = new Promise(resolve => { window.releaseVisualScope = resolve; });
+    const restGate = new Promise(resolve => { window.releaseSecondVisualQuote = resolve; });
     window.visualQuoteGates = {
       'global-saved': new Promise(resolve => { window.releaseFirstVisualQuote = resolve; }),
-      'global-unavailable': new Promise(resolve => { window.releaseSecondVisualQuote = resolve; }),
+      'global-unavailable': restGate,
+      'global-noaudio': restGate,
     };
     return window.visualCalls.length;
   });
@@ -801,15 +1002,16 @@ try {
   assert.equal(await quoteProgress.evaluate(element => element.tagName), 'DIV');
   assert.equal(await quoteProgress.locator('.video-batch-progress-fill').evaluate(element => getComputedStyle(element).transitionProperty), 'none');
   assert.equal(await button('开始分析').isEnabled(), false);
-  await button('后台核对').click();
-  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await button('后台核对').count(), 0);
+  assert.equal(await button('后台运行').count(), 0);
+  await closeByBackdrop();
   const badge = toolbar().locator('.library-video-batch-progress');
   await badge.getByText('0/8', { exact: true }).waitFor();
   await page.evaluate(() => window.releaseFirstVisualQuote());
   await badge.getByText('1/8', { exact: true }).waitFor();
   await openBatch();
   assert.equal(await quoteProgress.getAttribute('aria-valuenow'), '1');
-  await button('后台核对').click();
+  await closeByBackdrop();
   await page.evaluate(() => window.releaseSecondVisualQuote());
   await badge.getByText('待确认', { exact: true }).waitFor();
   assert.equal(await toolbar().getAttribute('aria-description'), '预检完成，待确认报价');
@@ -818,6 +1020,10 @@ try {
   await visualQuote.getByText('4 个视频 · 7 个镜头 · 0.378 Bcoin', { exact: true }).waitFor();
   await speechQuote.getByText('4 条音轨 · 20 Bcoin', { exact: true }).waitFor();
   await dialog.getByText('预计合计 20.378 Bcoin', { exact: true }).waitFor();
+  await closeByBackdrop();
+  await badge.getByText('待确认', { exact: true }).waitFor();
+  await openBatch();
+  await dialog.getByRole('heading', { name: '确认分析费用', exact: true }).waitFor();
   await page.evaluate(() => window.store.setState({ cloudEntitlement: {
     user_id: 'test-owner', offline_state: 'fresh', balances: { daily: 1, sub: 9, topup: 10 },
   } }));
@@ -834,8 +1040,8 @@ try {
     await visualQuote.getByText(`${reason}（1 个视频）`, { exact: true }).waitFor();
   }
   const visualPreparation = await page.evaluate(start => window.visualCalls.slice(start), visualCallsBefore);
-  assert.deepEqual(visualPreparation.filter(call => call.command === 'video_shots_get').map(call => call.args.assetId),
-    ['saved', 'unavailable', 'noaudio', 'pending', 'long', 'silent', 'held', 'remaining'].map(suffix => `global-${suffix}`));
+  assert.deepEqual(visualPreparation.filter(call => call.command === 'video_shots_get').map(call => call.args.assetId).sort(),
+    ['saved', 'unavailable', 'noaudio', 'pending', 'long', 'silent', 'held', 'remaining'].map(suffix => `global-${suffix}`).sort());
   const detectedAsset = { assetId: 'global-noaudio', sourceHash: 'visual-global-noaudio', revision: 1 };
   assert.deepEqual(visualPreparation.filter(call => ['video_shots_detect', 'video_shots_update'].includes(call.command)), [
     { command: 'video_shots_detect', args: { ...detectedAsset, threshold: 0.35, background: true } },
@@ -908,8 +1114,8 @@ try {
   });
   await button('开始分析').click();
   await dialog.getByText('逐镜分析（1 / 2 镜） · 转录口播', { exact: true }).waitFor();
-  await button('后台运行').click();
-  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await button('后台运行').count(), 0);
+  await closeByBackdrop();
   await badge.getByText('4/8', { exact: true }).waitFor();
   await openBatch();
   await page.evaluate(() => window.releaseVisualRun());
@@ -928,12 +1134,14 @@ try {
 
   // Returning cancels the remaining preflight reads and does not rescan while selecting.
   const beforeCancel = await page.evaluate(() => {
-    window.visualQuoteGates['p-saved'] = new Promise(resolve => { window.releaseCancelledQuote = resolve; });
+    const cancelGate = new Promise(resolve => { window.releaseCancelledQuote = resolve; });
+    window.visualQuoteGates['p-saved'] = cancelGate;
+    window.visualQuoteGates['p-unavailable'] = cancelGate;
     return window.visualCalls.length;
   });
   await openBatch();
   await checkQuote('shots');
-  await page.waitForFunction(start => window.visualCalls.slice(start).some(call => call.command === 'video_shots_quote'), beforeCancel);
+  await page.waitForFunction(start => window.visualCalls.slice(start).filter(call => call.command === 'video_shots_quote').length >= 2, beforeCancel);
   await button('返回选择方式').click();
   assert.equal(await page.evaluate(start => window.visualCalls.slice(start).filter(c => c.command === 'video_shots_detect_cancel').length, beforeCancel), 1);
   await speech.check();
@@ -944,7 +1152,7 @@ try {
   await checkQuote('shots');
   await visualQuote.getByText('4 个视频 · 7 个镜头 · 0.378 Bcoin', { exact: true }).waitFor();
   assert.deepEqual(await page.evaluate(start => window.visualCalls.slice(start)
-    .filter(call => call.command === 'video_shots_get' && call.args.assetId.startsWith('p-')).map(call => call.args.assetId), beforeCancel), ['p-saved']);
+    .filter(call => call.command === 'video_shots_get' && call.args.assetId.startsWith('p-')).map(call => call.args.assetId).sort(), beforeCancel), ['p-saved', 'p-unavailable']);
   await page.evaluate(() => {
     window.visualRun = { assetId: 'global-noaudio', status: 'completed',
       gate: new Promise(resolve => { window.releaseVisualRun = resolve; }) };
@@ -981,7 +1189,7 @@ try {
   await assertSubmissions([['video_shots_start', 'global-noaudio'], ['video_shots_start', 'global-long']]);
   await closeBatch();
 
-  // Close during an active native detect. Its cancellation must release the preparation queue.
+  // Backdrop close during an active native detect keeps it running in background; returning cancels it and releases the queue.
   const cancelIndex = await page.evaluate(() => {
     window.holdDetect = true;
     window.visualPlans.clear();
@@ -990,8 +1198,13 @@ try {
   await openBatch();
   await checkQuote('shots');
   await page.waitForFunction(() => !!window.cancelDetect);
-  await closeBatch();
+  await closeByBackdrop();
+  await badge.getByText(/^[0-7]\/8$/).waitFor();
+  assert.equal(await page.evaluate(index => window.visualCalls.slice(index).some(c => c.command === 'video_shots_detect_cancel'), cancelIndex), false);
+  await openBatch();
+  await button('返回选择方式').click();
   await page.waitForFunction(index => window.visualCalls.slice(index).some(c => c.command === 'video_shots_detect_cancel'), cancelIndex);
+  await closeBatch();
   await page.evaluate(() => { window.holdDetect = false; });
   await openBatch();
   await page.evaluate(() => {
@@ -1052,10 +1265,11 @@ try {
   assert.equal(await includeChildren.isChecked(), true);
   await checkQuote('shots');
   await dialog.getByText('本次可处理 1 个视频，跳过 0 个。', { exact: true }).waitFor();
-  await closeBatch();
-
+  await closeByBackdrop();
   await page.locator('[data-collection-id="root"]').click();
   await openBatch();
+  await dialog.getByText('文件夹内视频 · 另一目录 · 包含子文件夹 · 逐镜分析 · 转录口播', { exact: true }).waitFor();
+  await button('返回选择方式').click();
   await includeChildren.uncheck();
   await checkQuote('shots');
   await dialog.getByRole('alert').getByText(/当前文件夹没有直属视频/).waitFor();
@@ -1109,12 +1323,13 @@ try {
   await button('开始转录').click();
   await dialog.getByText('正在并行处理 2 个素材：', { exact: true }).waitFor();
   await page.waitForFunction(() => window.submissions.length === 2);
-  await button('后台运行').click();
+  assert.equal(await button('后台运行').count(), 0);
+  await closeByBackdrop();
   const selectionEntry = selectionBar().getByRole('button', { name: '分析', exact: true });
   await selectionEntry.getByText('0/2', { exact: true }).waitFor();
   await selectionEntry.click();
   await dialog.getByText('已选视频（2 个） · 0 / 2', { exact: true }).waitFor();
-  await button('后台运行').click();
+  await closeByBackdrop();
   await selectionBar().getByRole('button', { name: '取消选择', exact: true }).click();
   await openBatch();
   await dialog.getByText('已选视频（2 个） · 0 / 2', { exact: true }).waitFor();
@@ -1123,11 +1338,26 @@ try {
   await dialog.getByText('完成 2，跳过 0，未完成 0', { exact: true }).waitFor();
   await assertSubmissions([['video_transcript_start', 'video-0'], ['video_transcript_start', 'video-1']]);
   await closeBatch();
+  await page.evaluate(() => {
+    window.entries = window.entries.map(entry => entry.id === 'video-ref' || entry.id === 'second-0'
+      ? { ...entry, has_analysis: true, asset: { ...entry.asset, has_analysis: true } } : entry);
+    window.changed();
+  });
+  await page.locator('[data-connection-entry="video-ref"] .folder-media-analyzed').waitFor();
+  const refBadgeLayout = await page.locator('[data-connection-entry="video-ref"]').evaluate(container => {
+    const an = container.querySelector('.folder-media-analyzed').getBoundingClientRect();
+    const ref = container.querySelector('.library-reference-badge').getBoundingClientRect();
+    return { anText: container.querySelector('.folder-media-analyzed').textContent, nonOverlapping: ref.left >= an.right };
+  });
+  assert.deepEqual(refBadgeLayout, { anText: '已分析', nonOverlapping: true });
+  await page.locator('[data-connection-entry="second-0"] .folder-media-analyzed').waitFor();
+  assert.equal(await page.locator('[data-connection-entry="video-0"] .folder-media-analyzed').count(), 0);
   await checkFastBatches();
+  await checkAnalyzedCardBadges();
   console.log('PASS: fast and transcript selections, named preflight and segment progress, media setup, re-quote and stop guards');
   console.log('PASS: one analysis entry, explicit preflight, combined and transcript-only quotes, skipped videos, and background progress');
   console.log('PASS: concurrent paid submissions, three-video limit and immediate refill, re-quote guards, stopped and interrupted tasks, and scope cancellation');
-  console.log('PASS: unified video detail in global, project and folder views, mixed selections and deduplicated references');
+  console.log('PASS: unified video detail in global, project and folder views, mixed selections, deduplicated references, top-left analyzed badges, and backdrop backgrounding');
 } catch (error) {
   console.error(error);
   throw error;

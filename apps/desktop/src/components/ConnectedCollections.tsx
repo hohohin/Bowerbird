@@ -46,7 +46,7 @@ import "./CategorizedLibrary.css";
 import "./ConnectedCollections.css";
 
 type EntryAsset = Asset & { connectionEntry: ConnectionEntry; connectionGroup?: EntryAsset[] };
-const entryAsset = (entry: ConnectionEntry): EntryAsset => ({ ...entry.asset, connectionEntry: entry, connectionGroup: entry.group?.map(entryAsset) });
+const entryAsset = (entry: ConnectionEntry): EntryAsset => ({ ...entry.asset, has_analysis: entry.has_analysis ?? entry.asset.has_analysis, connectionEntry: entry, connectionGroup: entry.group?.map(entryAsset) });
 type Menu = { x: number; y: number; folder: FolderConnection };
 type Operation = { kind: "disconnect" | "trash-folder" | "move-folder"; folder: FolderConnection }
   | { kind: "rename-entry" | "remove-references"; entries: ConnectionEntry[] };
@@ -549,7 +549,7 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
               style={style} ratio={ratio} selected={selected} revision={pageRevision} onBrowseGroup={onBrowseGroup}
               onSelect={(asset, additive, range) => select(asset, additive, range, location)} onOpen={openAsset} onContextMenu={(asset, x, y) => context(asset, x, y, location)}
               renderMedia={(asset, mediaStyle, mediaRatio) => { const entry = entryOf(asset); return <div key={entry.id} data-connection-entry={entry.id} data-reference={entry.is_reference || undefined} className="connected-media" style={mediaStyle}>
-              <FileMediaCard entry={{ path: asset.store_path ?? "", name: entry.name, directory: false, preview: asset.thumb_path, version: entry.version ?? `${asset.id}:${asset.file_mtime}:${asset.thumb_path ?? pageRevision}` }} expectedVersion={entry.version ?? undefined} style={{ width: "100%", height: "100%" }} aspectRatio={mediaRatio} selected={selected.has(entry.id)} revision={pageRevision} labels={[]} assetId={asset.id} generated={!!(head as EntryAsset).connectionGroup?.length || !!asset.generation_session_id || asset.source === "comfy-h3"} duration={asset.duration}
+              <FileMediaCard entry={{ path: asset.store_path ?? "", name: entry.name, directory: false, preview: asset.thumb_path, version: entry.version ?? `${asset.id}:${asset.file_mtime}:${asset.thumb_path ?? pageRevision}` }} expectedVersion={entry.version ?? undefined} style={{ width: "100%", height: "100%" }} aspectRatio={mediaRatio} selected={selected.has(entry.id)} revision={pageRevision} labels={[]} assetId={asset.id} generated={!!(head as EntryAsset).connectionGroup?.length || !!asset.generation_session_id || asset.source === "comfy-h3"} analyzed={!!asset.has_analysis} duration={asset.duration}
                 onSelect={(additive, range) => select(asset, additive, range, location)} onActivate={!multiple && !onPickImages ? () => activate(asset) : undefined} onOpen={() => openAsset(asset)} onContextMenu={(x, y) => context(asset, x, y, location)}
                 dragAssetIds={() => {
                   if (!entry.available || !visibleEntry(entry)) return [];
