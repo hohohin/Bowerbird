@@ -40,7 +40,7 @@
 |---|---|---|
 | 生成与理解 Provider | `codex/mod.rs`（`GenProvider`／`resolve_gen_provider`）、`codex/understand.rs`（`UnderstandProvider`） | 免费仅 Cloud，本机 CLI 受 `FeaturePolicy` 门控；本机 CLI 用独立凭据 |
 | 生成任务队列与恢复 | `core/task_queue.rs`（`GenJob`）、`core/generation_worker.rs`、`codex/progress.rs` | 未知上游结果不自动重发；Agent Run 有独立租约不塞入 `GenJob` |
-| 原件解析、入库与安全删除 | `core/external_files.rs`（`resolve_asset_original`）、`core/ingest.rs`、`core/file_intake.rs`、`core/folder_connections.rs`（`preview_asset_originals`／`trash_asset_original`）、`core/missing_originals.rs` | 物理删除走系统回收站确认协议；断联可见性由 `core/material_catalog.rs` 统一过滤 |
+| 原件解析、入库与安全删除 | `core/external_files.rs`（`resolve_asset_original`）、`core/ingest.rs`、`core/file_intake.rs`、`core/folder_connections.rs`（`preview_asset_originals`／`trash_asset_original`）、`core/volume_identity.rs`、`core/missing_originals.rs` | 物理删除走系统回收站确认协议；断联可见性由 `core/material_catalog.rs` 统一过滤 |
 | 媒体探测、缩略图与 FFmpeg | `media/probe.rs`、`media/thumb.rs`、`media/tools.rs`（`resolve`／`command`／`background_command`） | 禁止裸写字符串 `ffmpeg`/`ffprobe` 绕过统一探测与 Windows 无窗处理。后台媒体任务可用 `background_command`，在 Windows 无窗、低于正常优先级启动，其他平台沿用 `command`。 |
 | H.264 编码 | `media/encode.rs`（`h264_args`／`H264Profile`） | 按 FFmpeg 路径复用编码器探测结果，按导出、裁剪、参考片段或代理规格生成参数 |
 | 托管 FFmpeg 安装 | `commands/ffmpeg_setup.rs`（`media_tools_status`／`media_tools_ensure`／`media_tools_cancel`） | Windows x64 按需安装固定的 LGPL shared 构建，下载、校验、自检完成后由 `media/tools.rs` 解析 |
