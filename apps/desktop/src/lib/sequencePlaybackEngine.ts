@@ -137,6 +137,13 @@ export class SequencePlaybackEngine {
     this.queue();
   }
 
+  setPreset(width: number, height: number) {
+    if (this.disposed || !this.plan || !Number.isFinite(width) || !Number.isFinite(height) || width < 2 || height < 2) return;
+    if (this.plan.preset.width === width && this.plan.preset.height === height) return;
+    this.plan = { ...this.plan, preset: { width, height } };
+    this.resizeSurface();
+  }
+
   resize(width: number, height: number, dpr = window.devicePixelRatio || 1) {
     if (this.disposed || ![width, height, dpr].every(n => Number.isFinite(n) && n > 0)) return;
     this.viewport = { width, height, dpr };

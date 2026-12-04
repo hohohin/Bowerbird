@@ -6,7 +6,7 @@ import { api } from "../lib/api";
 import type { Asset } from "../lib/types";
 import { adjacentSequenceStackMember, sequenceStackMemberStatus, type CanvasVideoSequenceSnapshot, type SequenceEditOp, type SequenceSlot, type SequenceStackInfo, type SequenceVoiceClip } from "../lib/canvasVideoSequence";
 import { SequencePlaybackEngine, type PlaybackPlan, type PlaybackState } from "../lib/sequencePlaybackEngine";
-import { buildExportResolutionOptions, resolveFirstSlotResolution } from "../lib/sequenceExportResolution";
+import { buildExportResolutionOptions, EXPORT_RATIOS, resolveFirstSlotResolution } from "../lib/sequenceExportResolution";
 import { readSequencePlan, sequenceMediaUrl } from "../lib/sequenceSlotMedia";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { isEditableKeyTarget } from "../lib/isEditableKeyTarget";
@@ -107,6 +107,7 @@ export default function SequenceEditorDock(props: Props) {
   const [musicDurationMs, setMusicDuration] = useState<number | null>(null);
   const voiceMedia = JSON.stringify(sequence.voiceClips?.map(c => [c.id, c.state, c.assetId, c.sourceVersion, c.inMs, c.outMs]) ?? []);
   const [job, setJob] = useState<Export | null>(sequence.latestExport), [starting, setStarting] = useState(false);
+  const [ratioId, setRatioId] = useState<string>("source");
   const [resolutionId, setResolutionId] = useState<string>("source");
   const [confirmSample, setConfirmSample] = useState(false), [saving, setSaving] = useState(false);
   const [item, setSelection] = useState<SequenceSelection | null>(selectedSlotId ? { kind: "slot", id: selectedSlotId } : null);
@@ -149,8 +150,10 @@ export default function SequenceEditorDock(props: Props) {
   const resize = useRef<{ pointer: number; y: number; height: number } | null>(null);
   const exportBusy = busy(job), unavailable = sequence.slots.some(s => s.state === "unavailable");
   const defaultResolution = resolveFirstSlotResolution(sequence.slots, assets, plan.current?.preset);
-  const resolutionOptions = buildExportResolutionOptions(defaultResolution);
+  const resolutionOptions = buildExportResolutionOptions(defaultResolution, ratioId);
   const selectedResolution = resolutionOptions.find(option => option.id === resolutionId) ?? resolutionOptions[0];
+  const previewPreset = useRef({ width: selectedResolution.width, height: selectedResolution.height });
+  previewPreset.current = { width: selectedResolution.width, height: selectedResolution.height };
   const pending = sequence.slots.filter(s => s.state === "pending").length;
   const runningSlot = sequence.slots.find(s => s.id === clock.activeSlotId)
     ?? sequence.slots.find(s => s.id === selectedSlotId) ?? sequence.slots[0];
@@ -223,11 +226,11 @@ export default function SequenceEditorDock(props: Props) {
           latest.current.onPlayback(state.activeSlotId, state.isPlaying);
         }
       });
+      measure();
       if (plan.current) {
-        player.load(plan.current);
+        player.load({ ...plan.current, preset: previewPreset.current });
         player.seek(resumeAt);
       }
-      measure();
       if (resumeOnExpand.current && plan.current) {
         resumeOnExpand.current = false;
         player.setPlaybackRate(rate);
@@ -269,7 +272,7 @@ export default function SequenceEditorDock(props: Props) {
     void readSequencePlan(sequence.projectId, sequence.id).then(value => {
       if (!current || value.revision !== sequence.revision) return;
       plan.current = value;
-      if (engine.current && !engine.current.isDisposed) engine.current.load(value);
+      if (engine.current && !engine.current.isDisposed) engine.current.load({ ...value, preset: previewPreset.current });
       setMusicDuration(value.bgm?.durationMs ?? null);
       setReady(true);
       const selected = value.segments.find(s => s.slotId === latest.current.selectedSlotId);
@@ -280,6 +283,10 @@ export default function SequenceEditorDock(props: Props) {
     }).catch(e => { if (current) latest.current.onError(e); });
     return () => { current = false; };
   }, [sequence.projectId, sequence.id, sequence.revision, voiceMedia]);
+
+  useEffect(() => {
+    if (expanded && ready) engine.current?.setPreset(selectedResolution.width, selectedResolution.height);
+  }, [selectedResolution.width, selectedResolution.height, ready, expanded]);
 
   useLayoutEffect(() => {
     setSelection(selectedSlotId ? { kind: "slot", id: selectedSlotId } : null);
@@ -559,6 +566,10 @@ export default function SequenceEditorDock(props: Props) {
           <span className="sequence-dock-spacer"/>
           <button type="button" aria-pressed={props.follow} onClick={() => props.onFollow(!props.follow)}>镜头跟随</button>
           <div className="sequence-export-controls">
+            <select className="sequence-export-ratio" aria-label="导出比例" value={ratioId}
+              disabled={starting || exportBusy || !ready} onChange={e => setRatioId(e.target.value)}>
+              {EXPORT_RATIOS.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+            </select>
             <select className="sequence-export-resolution" aria-label="导出分辨率" value={selectedResolution.id}
               disabled={starting || exportBusy || !ready} onChange={e => setResolutionId(e.target.value)}>
               {resolutionOptions.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}

@@ -1,3 +1,4 @@
+import { RATIOS } from "../components/creation/ratios.ts";
 import type { SequenceSlot } from "./canvasVideoSequence";
 import type { Asset } from "./types";
 
@@ -10,6 +11,21 @@ export interface ExportResolutionOption extends Dimensions {
   id: string;
   label: string;
 }
+
+export interface ExportRatioOption {
+  id: string;
+  label: string;
+  w: number | null;
+  h: number | null;
+}
+
+export const EXPORT_RATIOS: readonly ExportRatioOption[] = [
+  { id: "source", label: "原比例", w: null, h: null },
+  ...["16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3"].flatMap(id => {
+    const ratio = RATIOS.find(option => option.key === id);
+    return ratio ? [{ id, label: id, w: ratio.w, h: ratio.h }] : [];
+  }),
+];
 
 const maxDimension = 8192;
 const levels = [[480, "480p"], [720, "720p"], [1080, "1080p"], [1440, "2K"], [2160, "4K"]] as const;
@@ -35,18 +51,31 @@ export function resolveFirstSlotResolution(
   return normalizeExportDimensions(fallback?.width, fallback?.height) ?? { width: 1280, height: 720 };
 }
 
-export function buildExportResolutionOptions(source: Dimensions): ExportResolutionOption[] {
+export function applyExportAspectRatio(source: Dimensions, ratioId: string): Dimensions {
+  const ratio = EXPORT_RATIOS.find(option => option.id === ratioId);
+  if (!ratio || ratio.w === null || ratio.h === null) return source;
+  const short = Math.min(source.width, source.height);
+  const landscape = ratio.w >= ratio.h;
+  const long = Math.round(short * (landscape ? ratio.w / ratio.h : ratio.h / ratio.w));
+  return normalizeExportDimensions(landscape ? long : short, landscape ? short : long) ?? source;
+}
+
+export function buildExportResolutionOptions(source: Dimensions, ratioId = "source"): ExportResolutionOption[] {
+  const target = applyExportAspectRatio(source, ratioId);
   const sizeLabel = ({ width, height }: Dimensions) => `${width}×${height}`;
-  const options = [{ id: "source", ...source, label: `默认 · ${sizeLabel(source)}` }];
-  const seen = new Set([sizeLabel(source)]);
-  const landscape = source.width >= source.height;
-  const ratio = landscape ? source.width / source.height : source.height / source.width;
+  const options = [{ id: "source", ...target, label: `默认 · ${sizeLabel(target)}` }];
+  const seen = new Set([sizeLabel(target)]);
+  const ratio = EXPORT_RATIOS.find(option => option.id === ratioId);
+  const explicit = ratio && ratio.w !== null && ratio.h !== null;
+  const width = ratio?.w ?? target.width, height = ratio?.h ?? target.height;
+  const landscape = width >= height;
+  const aspect = landscape ? width / height : height / width;
   for (const [short, label] of levels) {
-    const long = Math.round(short * ratio);
+    const long = Math.round(short * aspect);
     const dimensions = landscape ? normalizeExportDimensions(long, short) : normalizeExportDimensions(short, long);
     if (!dimensions) continue;
     const size = sizeLabel(dimensions);
-    if (seen.has(size)) continue;
+    if (!explicit && seen.has(size)) continue;
     seen.add(size);
     options.push({ id: String(short), ...dimensions, label: `${label} · ${size}` });
   }

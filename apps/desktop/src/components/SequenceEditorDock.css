@@ -132,15 +132,16 @@ html[data-theme="light"] :is(.sequence-editor-dock, .sequence-dock-launcher) { -
 .sequence-dock-transport select { max-width: 165px; }
 .sequence-export-controls, .sequence-dock-window-controls { display: inline-flex; align-items: center; gap: 4px; }
 .sequence-export-controls { min-width: 0; max-width: 100%; }
-.sequence-dock-transport .sequence-export-resolution {
+.sequence-dock-transport :is(.sequence-export-ratio, .sequence-export-resolution) {
   min-width: 0;
-  max-width: 165px;
   text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
   transition: border-color 160ms var(--bb-ease, var(--sequence-ease));
 }
-.sequence-export-resolution:hover:not(:disabled) { border-color: var(--bb-blue); }
-.sequence-export-resolution:disabled { opacity: .5; }
+.sequence-dock-transport .sequence-export-ratio { max-width: min(84px, 100%); }
+.sequence-dock-transport .sequence-export-resolution { max-width: min(165px, 100%); }
+.sequence-dock-transport :is(.sequence-export-ratio, .sequence-export-resolution):hover:not(:disabled) { border-color: var(--bb-blue); }
+.sequence-dock-transport :is(.sequence-export-ratio, .sequence-export-resolution):disabled { opacity: .5; }
 .sequence-collapsed-progress { height: 3px; background: var(--sequence-rule); overflow: hidden; }
 .sequence-collapsed-progress > div { width: 100%; height: 100%; transform-origin: left; background: var(--sequence-color); }
 .sequence-dock-job progress { accent-color: var(--bb-blue); }
@@ -549,8 +550,9 @@ html[data-theme="light"] :is(.sequence-editor-dock, .sequence-dock-launcher) { -
   .sequence-timeline { --sequence-track-head: 32px; }
   .sequence-timeline-toolbar > small { display: none; }
   .sequence-dock-transport { gap: 4px; }
+  .sequence-export-controls { flex-wrap: wrap; }
   .sequence-current-slot, .sequence-dock-transport select { max-width: 100px; }
-  .sequence-dock-transport .sequence-export-resolution { max-width: 138px; }
+  .sequence-dock-transport .sequence-export-resolution { max-width: min(138px, 100%); }
   .sequence-dock-window-controls { margin-inline-start: auto; }
 }
 @media (max-width: 640px) {

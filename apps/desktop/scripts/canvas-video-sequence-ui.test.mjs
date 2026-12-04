@@ -389,7 +389,24 @@ try {
     await stackBadge.click();
     await picker.waitFor();
     const narrowDock = page.locator(".sequence-editor-dock");
+    const ratio = narrowDock.getByRole("combobox", {name:"导出比例"});
     const resolution = narrowDock.getByRole("combobox", {name:"导出分辨率"});
+    const defaultSize = size => page.waitForFunction(size => document.querySelector(".sequence-export-resolution")
+      ?.querySelector('option[value="source"]').textContent === "默认 · " + size, size);
+    const monitorAspect = aspect => page.waitForFunction(aspect => {
+      const canvas = document.querySelector(".sequence-dock-monitor");
+      return Math.abs(canvas.width - canvas.height * aspect) <= 2 &&
+        canvas.getContext("2d").getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data[3] === 255;
+    }, aspect);
+    await defaultSize("1920×1080");
+    assert.equal(await ratio.inputValue(), "source");
+    assert.equal(await ratio.locator('option[value="source"]').textContent(), "原比例");
+    assert.equal(await resolution.inputValue(), "source");
+    await monitorAspect(16 / 9);
+    await ratio.selectOption("9:16");
+    await defaultSize("1080×1920");
+    await monitorAspect(9 / 16);
+
     await page.setViewportSize({width:630,height:900});
     await picker.waitFor();
     for (const theme of ["light", "dark"]) {
@@ -407,18 +424,19 @@ try {
     await picker.waitFor({state:"detached"});
     await narrowDock.getByRole("button", {name:"展开播放条"}).click();
     assert.equal(await picker.count(), 0);
+    await monitorAspect(9 / 16);
     await page.setViewportSize({width:1600,height:1000});
 
-    const defaultSize = size => page.waitForFunction(size => document.querySelector(".sequence-export-resolution")
-      ?.querySelector('option[value="source"]').textContent === "默认 · " + size, size);
-    await defaultSize("1920×1080");
-    assert.equal(await resolution.inputValue(), "source");
-    await resolution.selectOption("1440");
+    await resolution.selectOption("720");
     await page.evaluate(() => { qa.failExport = true; });
     await narrowDock.getByRole("button", {name:"导出 MP4"}).click();
     await page.waitForFunction(() => qa.exports.length === 1);
-    assert.deepEqual(await page.evaluate(() => qa.exports[0].preset), {width:2560,height:1440,fps:25,crf:22,includePlaceholderFallback:false});
-    await resolution.selectOption("source");
+    assert.equal(await page.evaluate(() => qa.exports[0].cmd), "canvas_sequence_export_start");
+    assert.deepEqual(await page.evaluate(() => qa.exports[0].preset), {width:720,height:1280,fps:25,crf:22,includePlaceholderFallback:false});
+    await ratio.selectOption("1:1");
+    assert.equal(await resolution.inputValue(), "720");
+    assert.equal(await resolution.locator("option:checked").textContent(), "720p · 720×720");
+    await monitorAspect(1);
     await page.evaluate(() => { qa.failExport = false; });
     await narrowDock.getByRole("button", {name:"重试原版本"}).click();
     await page.waitForFunction(() => qa.exports.length === 2);
@@ -426,13 +444,27 @@ try {
     assert.equal(retry.cmd, "canvas_sequence_export_retry");
     assert.equal(retry.jobId, "qa-export-1");
     assert.equal(retry.preset, undefined);
+    await ratio.selectOption("source");
+    await resolution.selectOption("source");
+    await defaultSize("1920×1080");
+    await monitorAspect(16 / 9);
+
+    await ratio.selectOption("3:2");
+    await resolution.selectOption("480");
+    await monitorAspect(3 / 2);
     const firstClip = await clips.first().boundingBox(), moving = await groupClip.boundingBox();
     assert.ok(firstClip && moving);
     await page.mouse.move(moving.x + moving.width * .3, moving.y + moving.height * .6);
     await page.mouse.down();
     await page.mouse.move(firstClip.x + firstClip.width * .25, firstClip.y + firstClip.height * .6, {steps:12});
     await page.mouse.up();
+    await defaultSize("1080×720");
+    await monitorAspect(3 / 2);
+    assert.equal(await resolution.inputValue(), "480");
+    await ratio.selectOption("source");
+    await resolution.selectOption("source");
     await defaultSize("720×1280");
+    await monitorAspect(9 / 16);
     assert.equal(await resolution.inputValue(), "source");
     assert.equal((await ids())[0], "slot-workflow-video:g4");
 
@@ -453,7 +485,7 @@ try {
     await page.getByRole("button", {name:"关闭播放器"}).click();
     await picker.waitFor({state:"detached"});
     await page.locator(".sequence-dock-launcher").waitFor();
-    console.log("Stack switching, mixed members, narrow themes, export sizing and frozen retry passed.");
+    console.log("Stack switching, mixed members, narrow themes, export ratio and resolution, monitor redraw and frozen retry passed.");
 
     await page.evaluate(() => {
         sessionStorage.removeItem("qa-group-scene");
@@ -655,12 +687,13 @@ try {
     await page.reload();
     await pen.click(); await card("qaA").click(); await card("qaB").click();
     await clips.nth(1).waitFor(); await page.keyboard.press("Escape");
+    await ratio.selectOption("1:1");
     await resolution.selectOption("480");
     await narrowDock.getByRole("button", {name:"导出 MP4"}).click();
     await page.getByRole("button", {name:"按占位画面导出样片"}).click();
     await page.waitForFunction(() => qa.exports.length === 1);
     assert.deepEqual(await page.evaluate(() => qa.exports[0].preset),
-      {width:852,height:480,fps:25,crf:22,includePlaceholderFallback:true});
+      {width:480,height:480,fps:25,crf:22,includePlaceholderFallback:true});
     await page.evaluate(async()=>{
       const {canvasWorkflowController}=await import("/src/lib/canvasWorkflowRuntime.ts");
       const {newWorkflowNode}=await import("/src/lib/canvasWorkflow.ts");
