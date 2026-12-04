@@ -73,6 +73,14 @@ macOS 的双架构回执单独维护。[macOS 全量发布验收](../macOS/RELEA
 
 发布模式本地候选在断网的干净 Windows 11 Sandbox 通过安装及首次启动验证。沙盒先就绪微软独立版 WebView2，Bowerbird 安装器随后自行安装 VC++ x64 14.44.35211，并成功启动加载系统运行库的桌面窗口。[验收回执](../project_logs/2026-11-30-windows-nsis-vcredist.md) · [打包说明](../Windows/README.md#构建安装包)
 
+## Windows 26.12.405 已公开发布（2026-12-04）
+
+冻结源码 `2a4d248a2`，标签 `v26.12.405`，SQLite 0069。本地 Agent 可以读取画板上的卡片，也可以在当前画板中复制选定卡片，方便基于已有内容继续创作。
+
+TypeScript、Vite 生产构建、本机 DSH 界面、画板分区与安装器静态检查通过。Codex 和 DSH 的工具注册、卡片读取、复制、回执重放和撤销由 Rust 专项覆盖。旧版 26.12.404 和本候选均复现强制颜色模式的 Tab 焦点断言，以及工作流模拟的三项失败。Rust 原生累计 1790 项通过，79 项按配置忽略。其中 1 项首轮失败，使用同一测试程序定向复测通过。
+
+官网和 Windows 自动更新已切换，CDN 完整回读及 Tauri 验签通过，安装包 SHA-256 为 `f21aaace69638b8f182eaa2de21570f5a76ad9bd2b86f3b0f00a30cd7b8901d1`。按授权跳过应用安装器 Authenticode。回滚目标为 26.12.404 的官网目录 `/opt/bowerbird/website-releases/20261204-windows-26.12.404`，隐私政策和服务条款两页按线上原文哈希验收。断网 Windows Sandbox 从 26.12.404 通过 NSIS /UPDATE 升级，26.12.405 窗口正常打开，合成 CLI 配置保留。真实账号在旧客户端点击更新仍待实机验证。回执目录 `.tmp/release-windows-26.12.405/`。[Windows 安装包](https://cdn.bowerbird.cn/windows_package/Bowerbird_26.12.405_x64-setup.exe)
+
 ## Windows 26.12.404 已公开发布（2026-12-04）
 
 冻结源码 `fb8f912d7`，标签 `v26.12.404`，SQLite 0069。优化大型素材库和 4K 视频的批量分析，减少核对等待，实时显示处理进度。素材卡片会标记已分析的视频。
