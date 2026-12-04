@@ -98,7 +98,7 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 
 | 范围 | 当前状态与证据 |
 |---|---|
-| Windows | 公开版 **26.12.403**，产品源码 `7eeb599f0`，SQLite **0069**。官网及自动更新公网验证通过。[发布与回滚](dev-doc/DESKTOP-UPDATES.md#windows-2612403-已公开发布2026-12-04) |
+| Windows | 公开版 **26.12.404**，产品源码 `fb8f912d7`，SQLite **0069**。官网及自动更新公网验证通过。[发布与回滚](dev-doc/DESKTOP-UPDATES.md#windows-2612404-已公开发布2026-12-04) |
 | macOS | 公开通道为 Apple Silicon **26.10.801**、Intel **26.10.1501**。Apple Silicon 26.11.2403 本地签名测试包已交付 R2 独立目录。Mac 源码统一至 `dev` 26.11.2403／SQLite 0062。ARM 构建、Rust 全量和隔离 WKWebView 烟测通过，负责人已确认真实登录及线上 DSH · Cloud v2 验收通过。[桌面自动更新](dev-doc/DESKTOP-UPDATES.md) · [Mac 正式验收](macOS/RELEASE-READINESS.md) · [源码收口验证](macOS/DEV-CONVERGENCE-2026-11-24.md) |
 | 浏览器扩展 | Windows 公开桌面包内为 **0.5.3**。新版本合并多标签页心跳和批量连接，桌面能提示扩展更新。更新文件后在浏览器重新加载并刷新采集网页。[版本与验收](apps/extension/README.md) |
 | Cloud 与官网 | Cloud 网关、原请求恢复和 VPS 定时巡检已上线。微信 Native v3 已开放公开购买，注册及 Pro 月度赠币已启用。Seedance 2.5 已开三档，分层已部署。GPT／Flash 未启价，Studio 未新增销售。[部署](apps/cloud/DEPLOY.md) · [微信支付](apps/cloud/WECHATPAY.md) · [官网定价](website/pricing/index.html) |
@@ -124,11 +124,11 @@ Bowerbird 的当前状态、决策和未闭环事项维护在本页。技术契�
 
 ### 近期里程碑
 
+- **2026-12-04｜Windows 26.12.404 已公开发布。** 优化大型素材库和 4K 视频的批量分析，减少核对等待，实时显示处理进度。素材卡片会标记已分析的视频。[发布记录](dev-doc/DESKTOP-UPDATES.md#windows-2612404-已公开发布2026-12-04)
+
 - **2026-12-04｜Windows 26.12.403 已公开发布。** 外接盘更换盘符后支持自动重新连接；修复失联文件夹手动重新定位无反应、状态未恢复及「更多」菜单全部被禁用的问题；修复断开连接后重新建立连接时大视频读取缓慢，并保留重定位视频的缩略图与指纹缓存。[发布记录](dev-doc/DESKTOP-UPDATES.md#windows-2612403-已公开发布2026-12-04)
 
 - **2026-12-04｜Windows 26.12.402 已公开发布。** 画板播放线导出支持调整画幅比例，并与分辨率和审片监视器实时联动。[发布记录](dev-doc/DESKTOP-UPDATES.md#windows-2612402-已公开发布2026-12-04)
-
-- **2026-12-04｜Windows 26.12.401 已公开发布。** 画板播放线导出可选择分辨率。时间轴可直接试看和切换组图里的视频成员，切换支持撤销。[发布记录](dev-doc/DESKTOP-UPDATES.md#windows-2612401-已公开发布2026-12-04)
 
 ## 关键约定
 

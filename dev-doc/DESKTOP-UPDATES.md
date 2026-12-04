@@ -73,6 +73,14 @@ macOS 的双架构回执单独维护。[macOS 全量发布验收](../macOS/RELEA
 
 发布模式本地候选在断网的干净 Windows 11 Sandbox 通过安装及首次启动验证。沙盒先就绪微软独立版 WebView2，Bowerbird 安装器随后自行安装 VC++ x64 14.44.35211，并成功启动加载系统运行库的桌面窗口。[验收回执](../project_logs/2026-11-30-windows-nsis-vcredist.md) · [打包说明](../Windows/README.md#构建安装包)
 
+## Windows 26.12.404 已公开发布（2026-12-04）
+
+冻结源码 `fb8f912d7`，标签 `v26.12.404`，SQLite 0069。优化大型素材库和 4K 视频的批量分析，减少核对等待，实时显示处理进度。素材卡片会标记已分析的视频。
+
+TypeScript、Vite 生产构建、桌面专项回归与安装器静态检查通过。Rust 原生累计 1784 项通过，79 项按配置忽略。其中 1 项首轮失败，使用同一测试程序定向复测通过。
+
+官网和 Windows 自动更新已切换，CDN 完整回读及 Tauri 验签通过，安装包 SHA-256 为 `e664eb4a55cd6a11255947dcf10b6bf44579916cddf471fe87be97410d78d174`。按授权跳过应用安装器 Authenticode。回滚目标为 26.12.403 的官网目录 `/opt/bowerbird/website-releases/20261204-windows-26.12.403`，隐私政策和服务条款两页按线上原文哈希验收。断网 Windows Sandbox 从 26.12.403 通过 NSIS /UPDATE 升级，26.12.404 窗口正常打开，合成 CLI 配置保留。真实账号在旧客户端点击更新仍待实机验证。回执目录 `.tmp/release-windows-26.12.404/`。[Windows 安装包](https://cdn.bowerbird.cn/windows_package/Bowerbird_26.12.404_x64-setup.exe)
+
 ## Windows 26.12.403 已公开发布（2026-12-04）
 
 冻结源码 `7eeb599f0`，标签 `v26.12.403`，SQLite 0069。外接盘更换盘符后支持自动重新连接；修复失联文件夹手动重新定位无反应、状态未恢复及「更多」菜单全部被禁用的问题；修复断开连接后重新建立连接时大视频读取缓慢，并保留重定位视频的缩略图与指纹缓存。
