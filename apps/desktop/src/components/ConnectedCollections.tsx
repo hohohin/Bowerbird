@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { catalogCache, patchConnectionProgress } from "../lib/catalogCache";
 import { openCatalogMenu } from "../lib/openCatalogMenu";
 import { originalDeletionFor, usePendingOriginalDeletion } from "../lib/pendingOriginalDeletion";
-import { invalidateCatalog, observeCatalogChanges, useCatalogRevision, subscribeConnectionProgress, waitingForConnectionScan } from "../lib/useCatalogRevision";
+import { invalidateCatalog, markConnectionAvailable, observeCatalogChanges, useCatalogRevision, subscribeConnectionProgress, waitingForConnectionScan } from "../lib/useCatalogRevision";
 import { ChevronDown, ChevronRight, Folder, MoreHorizontal, Plus, RefreshCw, Unlink } from "lucide-react";
 import { api } from "../lib/api";
 import { connectedRows, connectedSubtreeRows, foldConnectedFolderSections, folderConnections, useConnectedNavigation, type ConnectionEntry, type FolderConnection } from "../lib/folderConnections";
@@ -51,6 +51,9 @@ type Menu = { x: number; y: number; folder: FolderConnection };
 type Operation = { kind: "disconnect" | "trash-folder" | "move-folder"; folder: FolderConnection }
   | { kind: "rename-entry" | "remove-references"; entries: ConnectionEntry[] };
 const disconnectLabel = (folder: FolderConnection) => !folder.available && folder.parent_id ? "移除失效记录" : "断开连接";
+function displayFolderPath(value: string) {
+  return value.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
+}
 const entryOf = (asset: Asset) => (asset as EntryAsset).connectionEntry;
 const entryKey = (asset: Asset) => entryOf(asset).id;
 const assetsOf = (entries: ConnectionEntry[]) => [...new Map(entries.map(entry => [entry.asset_id, entry.asset])).values()];
@@ -87,6 +90,8 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
   const [selected, setSelected] = useState(new Set<string>());
   const [multiple, setMultiple] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [relocatingRoots, setRelocatingRoots] = useState<ReadonlySet<string>>(new Set());
+  const pickingRelocate = useRef(false);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [editor, setEditor] = useState<{ item?: FolderConnection; parentId: string | null } | null>(null);
   const [operation, setOperation] = useState<Operation | null>(null);
@@ -117,6 +122,8 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
   const galleryRows = useMemo(() => selectedFolderId ? compact
     ? rows.filter(({ item }) => item.id === selectedFolderId) : connectedSubtreeRows(folders, selectedFolderId) : rows, [selectedFolderId, rows, folders, compact]);
   const foldersById = useMemo(() => new Map(folders.map(folder => [folder.id, folder])), [folders]);
+  const menuFolder = menu && foldersById.get(menu.folder.id);
+  const menuConnectionBusy = busy || (!!menuFolder && relocatingRoots.has(menuFolder.root_id));
   const canDropInFolder = useCallback((folder: FolderConnection) => folder.available && foldersById.get(folder.root_id)?.available !== false, [foldersById]);
   const emptySection = useCallback((id: string) => {
     const folder = foldersById.get(id);
@@ -141,6 +148,7 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
         ?? (current && canDropInFolder(current) ? current : rows.find(({ item }) => canDropInFolder(item))?.item)
     : selectedFolder && canDropInFolder(selectedFolder) ? selectedFolder : undefined;
   const connectionRoot = current && foldersById.get(current.root_id);
+  const relocatingCurrent = !!current && relocatingRoots.has(current.root_id);
   const scanningFolder = current && folders.find(folder => folder.root_id === current.root_id && folder.scanning);
   const reading = !!current && !error && !current.error
     && (current.scanning || (!scanningFolder && (recoveringRoots.has(current.root_id) || waitingForConnectionScan(current.root_id))));
@@ -445,8 +453,34 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
     event.preventDefault(); event.stopPropagation();
     if (next) [...(sidebarBody?.querySelectorAll<HTMLElement>('[data-collection-id]') ?? [])].find(element => element.dataset.collectionId === next)?.focus();
   }
-  async function relocate(folder: FolderConnection) { const path = await api.pickFolder(folder.path); if (path) await folderConnections.relocate(folder.root_id, path); }
-  const menuButton = (label: string, action: () => void, disabled = false) => <button type="button" role="menuitem" className="app-context-item" disabled={disabled || busy} onClick={() => { setMenu(null); action(); }}>{label}</button>;
+  async function relocate(folder: FolderConnection) {
+    const targetRoot = foldersById.get(folder.root_id) ?? folder;
+    const rootId = folder.root_id;
+    if (pickingRelocate.current || lock.current || relocatingRoots.has(rootId)) return;
+    try {
+      pickingRelocate.current = true;
+      const path = await api.pickFolder(targetRoot.available ? displayFolderPath(targetRoot.path) : undefined,
+        `选择「${targetRoot.name}」的新位置`).finally(() => { pickingRelocate.current = false; });
+      if (!path) return;
+      setRelocatingRoots(previous => new Set(previous).add(rootId));
+      try {
+        await folderConnections.relocate(rootId, path);
+        markConnectionAvailable(rootId);
+        finishSelection();
+        invalidateCatalog();
+        notifySuccess("文件夹已重新定位，正在同步素材");
+      } finally {
+        setRelocatingRoots(previous => {
+          const next = new Set(previous);
+          next.delete(rootId);
+          return next;
+        });
+      }
+    } catch (reason) {
+      notifyError(reason, "重新定位文件夹失败，请确认所选目录与原目录一致后重试");
+    }
+  }
+  const menuButton = (label: string, action: () => void, disabled: boolean) => <button type="button" role="menuitem" className="app-context-item" disabled={disabled} onClick={() => { setMenu(null); action(); }}>{label}</button>;
   const previewPosition = positions.get(positionKey);
   const initialTop = searching ? 0 : searchReturn.current ?? previewPosition?.top;
   const previewTop = captureRevision !== undefined && captureRevision !== previewPosition?.captureRevision ? 0 : initialTop;
@@ -497,12 +531,13 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
       <div ref={pinch} className="catalog-gallery">
         <LibraryTacticalBackdrop/>
         {error && <p className="catalog-error" role="alert">{error}<button onClick={() => invalidateCatalog()}>重试</button></p>}
-        {!searching && current && (connectionRoot?.available === false || reading || syncing || !current.available || current.error) &&
+        {!searching && current && (relocatingCurrent || connectionRoot?.available === false || reading || syncing || !current.available || current.error) &&
           <div className="connected-status" role="status">
-            {connectionRoot?.available !== false && (reading || syncing) ? <><RefreshCw size={14} className="connected-refreshing"/><span>{reading ? `正在读取「${current.name}」…` : `后台正在同步「${syncing?.name}」…`}</span></> :
+            {relocatingCurrent ? <><RefreshCw size={14} className="connected-refreshing" aria-hidden="true"/><span>{`正在重新定位「${connectionRoot?.name ?? current.name}」…`}</span><button disabled>重新定位</button></> :
+              connectionRoot?.available !== false && (reading || syncing) ? <><RefreshCw size={14} className="connected-refreshing"/><span>{reading ? `正在读取「${current.name}」…` : `后台正在同步「${syncing?.name}」…`}</span></> :
               <><Unlink size={14}/><span>{connectionRoot?.available === false ? `「${connectionRoot.name}」已离线，接回原目录后会自动读取。`
                 : current.error ? userErrorMessage(current.error, "文件夹暂时无法读取，请重试。") : "文件夹暂不可用"}</span>
-                {!current.available ? <button onClick={() => void run(() => relocate(current), true)}>重新定位</button> : <button onClick={refresh}>刷新</button>}</>}
+                {!current.available ? <button disabled={busy} onClick={() => void relocate(current)}>重新定位</button> : <button onClick={refresh}>刷新</button>}</>}
           </div>}
         <OverlayScrollArea scrollRef={scroll} className="catalog-scroll" viewportClassName="catalog-scroller library-scroller" viewportStyle={{ paddingBottom: 0, overflowAnchor: "none", scrollPaddingTop: 48 }}>
           {searching && !loading && !error && !searchCount && <p className="catalog-hint catalog-empty">没有匹配的素材。</p>}
@@ -558,8 +593,14 @@ export function ConnectedCollections({ media = "images", projectId = null, posit
           {loading && <p className="catalog-hint" role="status">正在读取文件夹…</p>}
         </div>
       </div>, sidebarBody)}
-    {menu && <ContextMenu x={menu.x} y={menu.y} label="文件夹操作" onClose={() => setMenu(null)}>
-      <>{menuButton("重命名文件夹", () => setEditor({ item: menu.folder, parentId: menu.folder.parent_id }), !menu.folder.available)}{menuButton("移动文件夹", () => setOperation({ kind: "move-folder", folder: menu.folder }), !menu.folder.available)}{menu.folder.available && menuButton("移到回收站", () => setOperation({ kind: "trash-folder", folder: menu.folder }))}{(!menu.folder.available || !menu.folder.parent_id) && menuButton(disconnectLabel(menu.folder), () => setOperation({ kind: "disconnect", folder: menu.folder }))}{!menu.folder.available && menuButton("重新定位", () => void run(() => relocate(menu.folder), true))}</>
+    {menu && menuFolder && <ContextMenu x={menu.x} y={menu.y} label="文件夹操作" onClose={() => setMenu(null)}>
+      <>
+        {menuButton("重命名文件夹", () => setEditor({ item: menuFolder, parentId: menuFolder.parent_id }), !menuFolder.available || busy)}
+        {menuButton("移动文件夹", () => setOperation({ kind: "move-folder", folder: menuFolder }), !menuFolder.available || busy)}
+        {menuFolder.available && menuButton("移到回收站", () => setOperation({ kind: "trash-folder", folder: menuFolder }), busy)}
+        {(!menuFolder.available || !menuFolder.parent_id) && menuButton(disconnectLabel(menuFolder), () => setOperation({ kind: "disconnect", folder: menuFolder }), menuConnectionBusy)}
+        {!menuFolder.available && menuButton("重新定位", () => void relocate(menuFolder), menuConnectionBusy)}
+      </>
     </ContextMenu>}
     {references && <ModalShell title="外部引用" width="lg" onClose={() => setReferences(false)}><LocalFileBrowser initialTab="references" onClose={() => setReferences(false)} onCreateProject={() => void onCreateProject?.()}/></ModalShell>}
     {editor && <CollectionEditorDialog collections={folders} {...editor} projectId={scope} onClose={() => setEditor(null)} onSaved={id => { pendingJump.current = id; invalidateCatalog(); }}/ >}

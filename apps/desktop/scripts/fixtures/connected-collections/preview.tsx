@@ -22,6 +22,7 @@ const w = window as any, listeners = new Map<number, (event: unknown) => void>()
 const eventNames = new Map<number, string>();
 const cold = new URLSearchParams(location.search).has("cold");
 const captureDrop = new URLSearchParams(location.search).has("capture-drop");
+const relocation = new URLSearchParams(location.search).has("relocation");
 let callbackId = 0, nextId = 0;
 const thumb = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="240" height="180"><rect width="240" height="180" fill="#7b9eaa"/><path d="M0 150L90 30l100 140" stroke="#d1d7c8" fill="none" stroke-width="12"/></svg>');
 function folder(id: string, parent_id: string | null, name: string, available = true) {
@@ -84,7 +85,13 @@ w.__TAURI_INTERNALS__ = {
     if (command === "resolve_connection_entries") return args.ids.map((id: string) => w.entries.find((item: any) => item.id === id)).filter(Boolean);
     if (command === "plugin:dialog|open") return w.picker;
     if (command === "file_workspace_status") return { config: { root: null, places: [], projects: {} }, proposed_root: "/fixture/BowerbirdLibrary" };
-    if (command === "connect_folder") { const id = `connected-${++nextId}`; w.folders.push(folder(id, null, "新连接")); return id; }
+    if (command === "connect_folder") {
+      const existing = w.folders.find((item: any) => item.path === args.path);
+      if (existing) return existing.id;
+      const id = `connected-${++nextId}`;
+      w.folders.push(folder(id, null, "新连接"));
+      return id;
+    }
     if (command === "create_connected_collection") { const id = `created-${++nextId}`; w.folders.push(folder(id, args.parentId, args.name)); return id; }
     if (command === "rename_connected_collection") { w.folders.find((item: any) => item.id === args.id).name = args.name; return; }
     if (command === "create_material_references") { for (const id of args.assetIds) w.entries.push(entry(`ref-${++nextId}`, args.folderId, id, true)); return; }
@@ -106,7 +113,12 @@ w.__TAURI_INTERNALS__ = {
     if (command === "list_projects") return [];
     if (command === "move_connection_entries") { for (const item of w.entries) if (args.ids.includes(item.id)) item.folder_id = args.folderId; return; }
     if (command === "disconnect_folder") { w.folders = w.folders.filter((item: any) => item.root_id !== args.id); return; }
-    if (command === "relocate_folder") { w.folders.find((item: any) => item.id === args.id).available = true; return; }
+    if (command === "relocate_folder") {
+      if (w.relocateGate) await w.relocateGate;
+      if (w.relocateError) throw new Error(w.relocateError);
+      Object.assign(w.folders.find((item: any) => item.id === args.id), { available: true, path: args.path });
+      return;
+    }
     if (command === "external_files_preview") {
       w.previewActive++; w.previewPeak = Math.max(w.previewPeak, w.previewActive);
       try {
@@ -138,9 +150,9 @@ function Fixture() {
   return <div style={{ position: "fixed", inset: 0, display: "flex", flexDirection: "column" }}>
   <Toolbar localFilesOpen canvasMode={false} onCanvasModeChange={() => {}} onRefresh={async () => {}} onCreateCreative={() => {}}/>
   <AssetContextMenu/>
+  {(captureDrop || relocation) && <ToastViewport/>}
   {new URLSearchParams(location.search).has("file-tasks") && <FileTaskStatusPanel/>}
   {captureDrop ? <>
-    <ToastViewport/>
     <FileDropImport/>
     <ExploreWorkspace url={null} open onClose={() => {}}>{library}</ExploreWorkspace>
   </> : library}

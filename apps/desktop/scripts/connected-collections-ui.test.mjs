@@ -27,6 +27,115 @@ const captureTargetAt = locator => locator.evaluate(async element => {
 });
 async function navigate(id) { await row(id).click(); await active(id); await page.waitForTimeout(120); }
 async function context(id) { await card(id).click({ button: 'right' }); await page.getByRole('menu').waitFor(); }
+async function checkRelocation() {
+  await page.goto('http://127.0.0.1:17951/scripts/fixtures/connected-collections/preview.html?relocation');
+  await allFolders().click();
+  await navigate('second');
+  const status = page.locator('.catalog-gallery .connected-status');
+  const openMore = async (id = 'second', name = '另一目录') => {
+    await row(id).hover();
+    await row(id).getByRole('button', { name: '「' + name + '」的更多操作' }).click();
+  };
+  const relocate = status.getByRole('button', { name: '重新定位', exact: true });
+  const currentRevision = () => page.evaluate(async () => (await import('/src/lib/catalogCache.ts')).catalogCache.revision());
+  const requestCount = command => page.evaluate(command => window.requests.filter(r => r.command === command).length, command);
+
+  await page.evaluate(() => {
+    Object.assign(window.folders.find(f => f.id === 'second'), { path: '\\\\?\\E:\\fixture\\second', available: false });
+    window.connectionAvailability({ rootId: 'second', available: false });
+    window.picker = new Promise(resolve => { window.cancelPicker = () => resolve(null); });
+  });
+  await status.getByText(/已离线/).waitFor();
+  const beforeCancel = await currentRevision();
+  await openMore();
+  assert.equal(await menu('断开连接').isEnabled(), true);
+  assert.equal(await menu('重新定位').isEnabled(), true);
+  assert.equal(await menu('重命名文件夹').isDisabled(), true);
+  assert.equal(await menu('移动文件夹').isDisabled(), true);
+  assert.equal(await menu('移到回收站').count(), 0);
+  await menu('重新定位').click();
+  await page.waitForFunction(() => window.requests.some(r => r.command === 'plugin:dialog|open'));
+  const options = await page.evaluate(() => window.requests.find(r => r.command === 'plugin:dialog|open').args.options);
+  assert.equal(options.defaultPath, undefined);
+  assert.equal(options.title, '选择「另一目录」的新位置');
+  await openMore();
+  assert.equal(await menu('断开连接').isEnabled(), true);
+  assert.equal(await menu('重新定位').isEnabled(), true);
+  await menu('重新定位').click();
+  assert.equal(await requestCount('plugin:dialog|open'), 1, 'a second click cannot open a second directory picker');
+  await page.evaluate(() => window.cancelPicker());
+  await openMore();
+  assert.equal(await menu('断开连接').isEnabled(), true);
+  assert.equal(await menu('重新定位').isEnabled(), true);
+  assert.equal(await requestCount('relocate_folder'), 0);
+  assert.equal(await currentRevision(), beforeCancel);
+
+  await page.evaluate(() => {
+    window.picker = 'F:\\fixture\\second';
+    window.relocateError = 'native relocation failed';
+    window.relocateGate = new Promise(resolve => { window.finishRelocate = () => { window.relocateGate = null; resolve(); }; });
+  });
+  await menu('重新定位').click();
+  await status.getByText('正在重新定位「另一目录」…', { exact: true }).waitFor();
+  assert.equal(await relocate.isDisabled(), true);
+  await openMore();
+  assert.equal(await menu('断开连接').isDisabled(), true);
+  assert.equal(await menu('重新定位').isDisabled(), true);
+  await page.keyboard.press('Escape');
+  await openMore('offline', '离线目录');
+  assert.equal(await menu('断开连接').isEnabled(), true);
+  assert.equal(await menu('重新定位').isEnabled(), true);
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => window.finishRelocate());
+  await page.getByRole('alert').getByText('重新定位文件夹失败，请确认所选目录与原目录一致后重试', { exact: true }).waitFor();
+  assert.equal(await relocate.isEnabled(), true);
+  await openMore();
+  assert.equal(await menu('断开连接').isEnabled(), true);
+  assert.equal(await menu('重新定位').isEnabled(), true);
+
+  await page.evaluate(() => {
+    window.relocateError = null;
+    window.catalogGate = new Promise(resolve => { window.finishRead = resolve; });
+  });
+  await menu('重新定位').click();
+  await page.getByText('文件夹已重新定位，正在同步素材', { exact: true }).waitFor();
+  const offlineRow = row('second').locator('[aria-label="连接不可用"]');
+  await offlineRow.waitFor({ state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => window.requests.filter(r => r.command === 'relocate_folder').at(-1).args),
+    { id: 'second', path: 'F:\\fixture\\second' });
+  await page.evaluate(() => { window.finishRead(); window.catalogGate = null; });
+  await page.waitForFunction(() => document.querySelector('[data-collection-id="second"]')?.title === 'F:\\fixture\\second');
+  assert.equal(await offlineRow.count(), 0);
+
+  await page.evaluate(() => {
+    window.connectionProgress({ rootId: 'second', scanning: true, error: null });
+    window.connectionAvailability({ rootId: 'second', available: true });
+    window.connectionProgress({ rootId: 'second', scanning: false, error: null });
+  });
+  await status.waitFor({ state: 'detached' });
+
+  await page.evaluate(() => {
+    window.folders.find(f => f.id === 'second').available = false;
+    window.connectionAvailability({ rootId: 'second', available: false });
+    window.catalogGate = new Promise(resolve => { window.finishRead = resolve; });
+  });
+  await offlineRow.waitFor();
+  await page.getByRole('button', { name: '建立连接', exact: true }).click();
+  await offlineRow.waitFor({ state: 'detached' });
+  await active('second');
+  await page.evaluate(() => {
+    window.folders.find(f => f.id === 'second').available = true;
+    window.connectionProgress({ rootId: 'second', scanning: true, error: null });
+    window.connectionProgress({ rootId: 'second', scanning: false, error: null });
+    window.finishRead();
+    window.catalogGate = null;
+  });
+  await status.waitFor({ state: 'detached' });
+  assert.deepEqual(await page.evaluate(async () => {
+    const { userErrorMessage } = await import('/src/lib/userError.ts');
+    return [21, 1167, 55].map(code => userErrorMessage('storage failure (os error ' + code + ')'));
+  }), Array(3).fill('外接盘或存储设备当前不可用，请检查连接后重试'));
+}
 async function scrollToSection(id) {
   await section(id).evaluate(el => { el.closest('.catalog-scroller').scrollTop = el.offsetTop; });
   await section(id).locator('.catalog-section-heading').waitFor();
@@ -456,8 +565,9 @@ try {
   await active('fold-root');
   await row('fold-leaf').waitFor({ state: 'detached' });
   assert.equal(await page.getByText('此文件夹当前不可用。', { exact: true }).count(), 0);
+  await checkRelocation();
   assert.deepEqual(errors, []);
-  console.log('PASS production connected collections: responsive columns, empty dividers, paging, selection, file operations, folded navigation, removal fallback and dock clearance');
+  console.log('PASS production connected collections: responsive columns, empty dividers, paging, selection, file operations, folded navigation, removal fallback, dock clearance and manual reconnect');
 } catch (error) {
   await page.screenshot({ path: '.tmp/connected-collections/failure.png' });
   console.error(await page.evaluate(() => ({ text: document.body.innerText, scroll: document.querySelector('.catalog-scroller')?.scrollTop, headings: [...document.querySelectorAll('.catalog-section-heading')].map(el => ({ text: el.textContent, className: el.className })), requests: window.requests.slice(-8) })), errors);

@@ -9,7 +9,9 @@ import { MediaTypeFilter } from "./MediaTypeFilter";
 import { useStore, type LibraryHomeView } from "../store";
 import { useActiveLibraryModeStore, useActiveLibraryPane } from "../lib/libraryPane";
 import { api } from "../lib/api";
-import { folderConnections, navigateConnectedFolder } from "../lib/folderConnections";
+import { catalogCache } from "../lib/catalogCache";
+import { folderConnections, navigateConnectedFolder, type FolderConnection } from "../lib/folderConnections";
+import { invalidateCatalog, markConnectionAvailable } from "../lib/useCatalogRevision";
 import { prepareMediaImport } from "../lib/mediaImport";
 import { notifyError, notifySuccess } from "../lib/notify";
 import { beginOnboardingOperation, useOnboarding } from "../lib/onboardingStore";
@@ -131,6 +133,10 @@ export function Toolbar({
         await api.importFolder(path, activeProjectId);
       }
       const id = await folderConnections.connect(path, activeProjectId);
+      const knownFolders = catalogCache.entries<FolderConnection[]>("folders:").flatMap(([, { value }]) => value);
+      const rootId = knownFolders.find(folder => folder.id === id)?.root_id ?? id;
+      if (knownFolders.some(folder => folder.id === rootId && !folder.available)) markConnectionAvailable(rootId);
+      else invalidateCatalog();
       const current = useStore.getState();
       if (current.activeProjectId === activeProjectId && current.projectRouteRevision === routeRevision && !current.projectRoutePending) {
         navigateConnectedFolder(id, pane?.id, pane?.mode ?? useLocalFileMode);

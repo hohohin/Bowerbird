@@ -32,6 +32,13 @@ function publishProgress(progress: ConnectionProgress) {
   catalogCache.updateConnectionProgress(progress);
   for (const notify of progressSubscribers) notify(progress);
 }
+export function markConnectionAvailable(rootId: string) {
+  // The command response and the watcher may report the same recovery.
+  if (reconnected.has(rootId)) return;
+  reconnected.set(rootId, "waiting");
+  publishProgress({ rootId, rootAvailable: true, scanning: true, error: null });
+  publishChange({ rootIds: [rootId] });
+}
 export function observeCatalogChanges() {
   // Keep observing changes even when every library pane is closed.
   listening ??= Promise.all([
@@ -56,8 +63,12 @@ export function observeCatalogChanges() {
     listen<{ rootId: string; available: boolean }>("library://connection-availability", event => {
       const change = event.payload;
       if (!change?.rootId || typeof change.available !== "boolean") return;
-      if (change.available) reconnected.set(change.rootId, "waiting"); else reconnected.delete(change.rootId);
-      publishProgress({ rootId: change.rootId, rootAvailable: change.available, scanning: change.available, error: null });
+      if (change.available) {
+        markConnectionAvailable(change.rootId);
+        return;
+      }
+      reconnected.delete(change.rootId);
+      publishProgress({ rootId: change.rootId, rootAvailable: false, scanning: false, error: null });
       publishChange({ rootIds: [change.rootId] });
     }),
   ]).catch(error => {

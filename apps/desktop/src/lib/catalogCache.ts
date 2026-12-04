@@ -66,10 +66,11 @@ type Snapshot<T> = { value: T; revision: number; colorFiltered: boolean; scope?:
 export function createCatalogCache(limit = 128) {
   let globalRevision = 0, aggregateRevision = 0;
   let colorRevision = 0, sequence = 0;
+  let progressSequence = 0;
   const rootRevisions = new Map<string, number>();
   const folderRevisions = new Map<string, number>();
   const previews = new Map<string, { asset: Asset; version?: string }>();
-  const progressByRoot = new Map<string, ConnectionProgress>();
+  const progressByRoot = new Map<string, { progress: ConnectionProgress; revision: number }>();
   const values = new Map<string, Snapshot<unknown>>();
   const folders = new Map<string, Snapshot<unknown>>();
   const pending = new Map<string, { revision: number; promise: Promise<unknown> }>();
@@ -106,7 +107,8 @@ export function createCatalogCache(limit = 128) {
       }
     },
     updateConnectionProgress(progress: ConnectionProgress) {
-      progressByRoot.delete(progress.rootId); progressByRoot.set(progress.rootId, progress);
+      progressByRoot.delete(progress.rootId);
+      progressByRoot.set(progress.rootId, { progress, revision: ++progressSequence });
       while (progressByRoot.size > limit) progressByRoot.delete(progressByRoot.keys().next().value!);
       for (const entry of folders.values()) entry.value = patchConnectionProgress(entry.value as FolderConnection[], progress);
     },
@@ -128,14 +130,34 @@ export function createCatalogCache(limit = 128) {
       if (entry?.revision === requestedRevision) return Promise.resolve(entry.value);
       const existing = pending.get(key);
       if (existing?.revision === requestedRevision) return existing.promise as Promise<T>;
-      const promise = Promise.resolve().then(loader).then(value => {
+      const promise = Promise.resolve().then(async () => {
+        const progressAtReadStart = progressSequence;
+        let value: T = await loader();
         if (key.startsWith("pages:") && previews.size) value = patchCatalogPage(value as CatalogPage, {
           assets: [...previews.values()].map(item => item.asset),
           versions: Object.fromEntries([...previews].flatMap(([id, item]) => item.version ? [[id, item.version]] : [])),
         }) as T;
-        if (key.startsWith("folders:")) for (const progress of progressByRoot.values()) value = patchConnectionProgress(value as FolderConnection[], progress) as T;
+        const isCurrent = this.revision(colorFiltered, scope) === requestedRevision;
+        if (key.startsWith("folders:") && progressByRoot.size) {
+          let snapshot = value as FolderConnection[];
+          const availableRoots = new Set(snapshot.filter(folder => folder.id === folder.root_id && folder.available).map(folder => folder.id));
+          for (const [rootId, { progress, revision }] of progressByRoot) {
+            if (revision > progressAtReadStart) {
+              snapshot = patchConnectionProgress(snapshot, progress);
+            } else if (availableRoots.has(rootId)) {
+              // SQLite owns availability. Only ongoing work can outlive the snapshot.
+              const liveProgress = { ...progress, rootAvailable: undefined };
+              if (progress.scanning) snapshot = patchConnectionProgress(snapshot, liveProgress);
+              if (isCurrent && progress.rootAvailable === false) {
+                if (progress.scanning) progressByRoot.set(rootId, { progress: liveProgress, revision });
+                else progressByRoot.delete(rootId);
+              }
+            }
+          }
+          value = snapshot as T;
+        }
         // An old read must never overwrite a newer snapshot after a mutation.
-        if (this.revision(colorFiltered, scope) === requestedRevision) {
+        if (isCurrent) {
           const pool = poolFor(key);
           pool.delete(key);
           pool.set(key, { value, revision: requestedRevision, colorFiltered, scope });

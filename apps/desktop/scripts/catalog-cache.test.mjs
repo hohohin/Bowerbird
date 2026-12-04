@@ -119,6 +119,7 @@ test('progress patches cached and pending folder snapshots without invalidating 
   const folder = { id: 'child', root_id: 'root', count: 80, scanning: true, error: null };
   await cache.read('folders:cached', async () => [folder]);
   const read = cache.read('folders:pending', () => pending.promise);
+  await Promise.resolve();
   cache.updateConnectionProgress({ rootId: 'root', scanning: false, error: null });
   pending.resolve([folder]);
   assert.deepEqual(await read, [{ ...folder, scanning: false }]);
@@ -134,6 +135,7 @@ test('scoped progress preserves sibling errors and whole-root progress tracks th
   ];
   await cache.read('folders:cached', async () => folders);
   const read = cache.read('folders:pending', () => pending.promise);
+  await Promise.resolve();
   cache.updateConnectionProgress({ rootId: 'root', folderId: 'B', scanning: false, error: null });
   pending.resolve(folders);
   const scoped = [folders[0], { ...folders[1], scanning: false, error: null }];
@@ -144,4 +146,43 @@ test('scoped progress preserves sibling errors and whole-root progress tracks th
   assert.deepEqual(cache.peek('folders:cached').value.map(folder => folder.scanning), [false, true]);
   cache.updateConnectionProgress({ rootId: 'root', activeFolderId: 'A', scanning: true, error: null });
   assert.deepEqual(cache.peek('folders:cached').value.map(folder => folder.scanning), [true, false]);
+});
+
+test('an authoritative folder read clears a stale offline event for a recovered root', async () => {
+  const cache = createCatalogCache();
+  const folders = [
+    { id: 'root', root_id: 'root', available: true, scanning: false, error: null },
+    { id: 'child', root_id: 'root', available: true, scanning: false, error: null },
+  ];
+  await cache.read('folders:all', async () => folders);
+  cache.updateConnectionProgress({ rootId: 'root', rootAvailable: false, scanning: false, error: 'Old device error' });
+  assert.ok(cache.peek('folders:all').value.every(folder => !folder.available));
+
+  cache.invalidate({ rootIds: ['root'] });
+  assert.deepEqual(await cache.read('folders:all', async () => folders), folders);
+  assert.deepEqual(cache.peek('folders:all').value, folders);
+});
+
+test('an offline event during a folder read overrides the older database response', async () => {
+  const cache = createCatalogCache(), pending = deferred(), started = deferred();
+  const folder = { id: 'root', root_id: 'root', available: true, scanning: false, error: null };
+  const read = cache.read('folders:all', () => {
+    started.resolve();
+    return pending.promise;
+  });
+  await started.promise;
+  cache.updateConnectionProgress({ rootId: 'root', rootAvailable: false, scanning: false, error: null });
+  pending.resolve([folder]);
+  assert.deepEqual(await read, [{ ...folder, available: false }]);
+  assert.equal(cache.revision(), 0);
+});
+
+test('an older active scan augments the online snapshot without changing database availability', async () => {
+  const cache = createCatalogCache();
+  const root = { id: 'root', root_id: 'root', available: true, scanning: false, error: null };
+  const child = { ...root, id: 'child' };
+  cache.updateConnectionProgress({ rootId: 'root', activeFolderId: 'child', scanning: true, error: null });
+  assert.deepEqual(await cache.read('folders:online', async () => [root, child]), [root, { ...child, scanning: true }]);
+  const offline = [{ ...root, available: false }, { ...child, available: false }];
+  assert.deepEqual(await cache.read('folders:offline', async () => offline), offline);
 });

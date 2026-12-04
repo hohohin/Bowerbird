@@ -171,6 +171,7 @@ export function userErrorMessage(error: unknown, fallback = DEFAULT_MESSAGE): st
   if (/clipboard.*(empty|not available|image)|剪贴板.*(没有|无图片|不包含)/i.test(message)) return "剪贴板中没有可用图片，请先复制一张图片再试。";
   if (/permission denied|access is denied|os error 5\b|拒绝访问/i.test(message)) return "没有完成操作所需的权限，请检查文件夹或系统权限后重试。";
   if (/disk full|no space left|os error 112\b|磁盘空间不足/i.test(message)) return "磁盘空间不足，请释放空间后重试。";
+  if (/os error (?:21|55|1167)\b/i.test(message)) return "外接盘或存储设备当前不可用，请检查连接后重试";
   if (/no such file|file not found|os error [23]\b|找不到指定的文件/i.test(message)) return "找不到所需文件，可能已被移动或删除。请重新选择文件。";
   if (/being used by another process|sharing violation|os error 32\b/i.test(message)) return "文件正被其他应用使用，请关闭占用它的应用后重试。";
   if (/database is locked|database is busy|SQLITE_BUSY|SQLITE_LOCKED/i.test(message)) return "资料库正忙，请稍候再试。";
