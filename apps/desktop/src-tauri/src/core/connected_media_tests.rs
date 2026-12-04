@@ -104,6 +104,104 @@ fn padded_video(path: &Path, fixture: &str, size: u32) {
     fs::OpenOptions::new().write(true).open(path).unwrap().set_len(size.into()).unwrap();
 }
 
+fn index_large_video_with_cache(f: &Fixture, source: &Path) -> (Asset, String) {
+    padded_video(source, "fragmented.mp4", DEFERRED_FINGERPRINT_BYTES as u32 + 1024);
+    let prepared = Database::prepare_connected_file(source).unwrap();
+    let hash = prepared.hash.clone();
+    assert!(!hash.is_empty());
+    let asset = f.db.index_prepared_connected_file(&f.paths, source, None, prepared).unwrap();
+    let thumb = f.paths.root.join("cached-video.jpg");
+    image::RgbImage::from_pixel(16, 12, image::Rgb([240, 10, 20])).save(&thumb).unwrap();
+    {
+        let conn = f.db.conn.lock().unwrap();
+        // The completed preview can have different metadata from the cheap header probe.
+        conn.execute(
+            "UPDATE assets SET thumb_path=?2,width=1920,height=1080,duration=12.5,phash='0000000000000001',colors='[\"#f00\"]' WHERE id=?1",
+            params![asset.id, thumb.to_str().unwrap()],
+        ).unwrap();
+        conn.execute("INSERT INTO asset_colors(asset_id,bucket) VALUES(?1,'red')", [&asset.id]).unwrap();
+    }
+    (f.db.get_asset(&asset.id).unwrap().unwrap(), hash)
+}
+
+fn video_scan_cache(db: &Database, id: &str) -> (Option<String>, String, Option<String>, bool) {
+    db.conn.lock().unwrap().query_row(
+        "SELECT a.connected_scan_key,e.fingerprint,f.sha256,
+                EXISTS(SELECT 1 FROM asset_colors WHERE asset_id=a.id AND bucket='red')
+         FROM assets a JOIN external_assets e ON e.asset_id=a.id
+         LEFT JOIN creative_file_fingerprints f ON f.asset_id=a.id WHERE a.id=?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    ).unwrap()
+}
+
+#[test]
+fn deferred_rescan_after_video_move_preserves_preview_and_fingerprints() {
+    let f = Fixture::new();
+    let source = f.path.with_extension("mp4");
+    let (cached, hash) = index_large_video_with_cache(&f, &source);
+    let (old_key, ..) = video_scan_cache(&f.db, &cached.id);
+    let moved = source.with_file_name("moved.mp4");
+    fs::rename(&source, &moved).unwrap();
+    // Mirror the path update and key reset performed by record_asset_move.
+    f.db.conn.lock().unwrap().execute(
+        "UPDATE assets SET store_path=?2,origin_path=?2,connected_scan_key=NULL WHERE id=?1",
+        params![cached.id, moved.to_str().unwrap()],
+    ).unwrap();
+
+    let metadata = fs::metadata(&moved).unwrap();
+    assert_eq!(cached.size, Some(metadata.len() as i64));
+    assert_eq!(cached.file_mtime, indexed_mtime(&metadata));
+    let prepared = Database::prepare_connected_path(moved.clone(), metadata, false).unwrap();
+    assert!(prepared.hash.is_empty());
+    let version = prepared.version.clone();
+    assert_ne!(old_key.as_deref(), Some(version.as_str()));
+    let rescanned = f.db.index_prepared_connected_file(&f.paths, &moved, Some(&cached.id), prepared).unwrap();
+    assert_eq!(rescanned.id, cached.id);
+    assert_eq!(rescanned.thumb_path, cached.thumb_path);
+    assert_eq!((rescanned.width, rescanned.height, rescanned.duration), (cached.width, cached.height, cached.duration));
+    assert_eq!((rescanned.phash, rescanned.colors), (cached.phash, cached.colors));
+    assert_eq!(video_scan_cache(&f.db, &cached.id), (Some(version), hash.clone(), Some(hash), true));
+
+    let preview = preview_with_index(&f.paths, Some(&f.db), &moved).unwrap();
+    assert_eq!(fs::read(preview).unwrap(), fs::read(cached.thumb_path.unwrap()).unwrap());
+}
+
+#[test]
+fn deferred_video_rescan_without_scan_key_invalidates_cache_for_size_or_mtime_change() {
+    for change_size in [true, false] {
+        let f = Fixture::new();
+        let source = f.path.with_extension("mp4");
+        let (cached, _) = index_large_video_with_cache(&f, &source);
+        f.db.conn.lock().unwrap().execute(
+            "UPDATE assets SET connected_scan_key=NULL WHERE id=?1", [&cached.id],
+        ).unwrap();
+
+        let file = fs::File::options().write(true).open(&source).unwrap();
+        let original = file.metadata().unwrap();
+        let mtime = original.modified().unwrap();
+        if change_size {
+            file.set_len(original.len() + 1).unwrap();
+            file.set_modified(mtime).unwrap();
+        } else {
+            file.set_modified(mtime + std::time::Duration::from_secs(2)).unwrap();
+        }
+        drop(file);
+        let metadata = fs::metadata(&source).unwrap();
+        assert_eq!(cached.size != Some(metadata.len() as i64), change_size);
+        assert_eq!(cached.file_mtime != indexed_mtime(&metadata), !change_size);
+        let prepared = Database::prepare_connected_path(source.clone(), metadata, false).unwrap();
+        assert!(prepared.hash.is_empty());
+        let version = prepared.version.clone();
+        let rescanned = f.db.index_prepared_connected_file(&f.paths, &source, Some(&cached.id), prepared).unwrap();
+        assert_eq!(rescanned.id, cached.id);
+        assert!(rescanned.thumb_path.is_none());
+        assert!(rescanned.phash.is_none());
+        assert!(rescanned.colors.is_none());
+        assert_eq!(video_scan_cache(&f.db, &cached.id), (Some(version), String::new(), None, false));
+    }
+}
+
 #[test]
 fn large_connection_lists_duration_and_completes_preview_before_fingerprint() {
     let f = Fixture::new();

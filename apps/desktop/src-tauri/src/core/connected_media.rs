@@ -141,16 +141,23 @@ impl Database {
         }
         // Keep a known entry/reference identity; otherwise preserve registration
         // order across query-plan changes when historical path aliases coexist.
-        let existing: Option<(String, Option<String>, bool, Option<String>)> = tx.query_row(
-            "SELECT a.id,COALESCE(e.fingerprint,f.sha256),e.asset_id IS NOT NULL,a.connected_scan_key FROM assets a LEFT JOIN external_assets e ON e.asset_id=a.id LEFT JOIN creative_file_fingerprints f ON f.asset_id=a.id WHERE a.store_path IN (?1,?2,?3) ORDER BY a.id=?4 DESC,a.rowid LIMIT 1",
-            params![names[0],names[1],names[2],preferred_id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).optional()?;
+        let existing: Option<(String, Option<String>, bool, Option<String>, Option<i64>, Option<i64>)> = tx.query_row(
+            "SELECT a.id,COALESCE(e.fingerprint,f.sha256),e.asset_id IS NOT NULL,a.connected_scan_key,a.size,a.file_mtime FROM assets a LEFT JOIN external_assets e ON e.asset_id=a.id LEFT JOIN creative_file_fingerprints f ON f.asset_id=a.id WHERE a.store_path IN (?1,?2,?3) ORDER BY a.id=?4 DESC,a.rowid LIMIT 1",
+            params![names[0],names[1],names[2],preferred_id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).optional()?;
         let mut retain_hash = false;
-        let id = if let Some((id, expected, external, old_key)) = existing {
+        let id = if let Some((id, expected, external, old_key, old_size, old_mtime)) = existing {
             if hash.is_empty() && !external { return Err(invalid("库内原件需要完整校验")); }
             restore_present_original(&tx, &id, &path, Some(&hash))?;
-            let revision_changed = if hash.is_empty() { old_key.as_deref() != Some(version) }
-                else { expected.as_deref().is_some_and(|value| !value.is_empty() && value != hash)
-                    || (video_path(path) && old_key.as_deref().is_some_and(|key| key != version)) };
+            let revision_changed = if hash.is_empty() {
+                match old_key.as_deref() {
+                    Some(key) => key != version,
+                    // Moving the original clears the path-dependent key.
+                    None => old_size != Some(metadata.len() as i64) || old_mtime != mtime,
+                }
+            } else {
+                expected.as_deref().is_some_and(|value| !value.is_empty() && value != hash)
+                    || (video_path(path) && old_key.as_deref().is_some_and(|key| key != version))
+            };
             retain_hash = hash.is_empty() && !revision_changed && expected.as_ref().is_some_and(|value| !value.is_empty());
             if revision_changed {
                 // Creative records belong to the stable asset, not to one content revision.
@@ -161,10 +168,15 @@ impl Database {
                     crate::core::local_classification::data::requeue_changed_connected_asset(&tx, &id)?;
                 }
             }
-            tx.execute(
-                "UPDATE assets SET size=?2,file_mtime=?3,ext=?4,library_hidden=0,connected_scan_key=?5,width=CASE WHEN ?6>0 AND ?7>0 THEN ?6 ELSE width END,height=CASE WHEN ?6>0 AND ?7>0 THEN ?7 ELSE height END,duration=CASE WHEN ?8>0 THEN ?8 ELSE duration END WHERE id=?1",
-                params![id, metadata.len() as i64, mtime, ext, version, width, height, duration],
-            )?;
+            if hash.is_empty() && old_key.is_none() && !revision_changed {
+                // Keep the completed preview's geometry and duration.
+                tx.execute("UPDATE assets SET connected_scan_key=?2 WHERE id=?1", params![id, version])?;
+            } else {
+                tx.execute(
+                    "UPDATE assets SET size=?2,file_mtime=?3,ext=?4,library_hidden=0,connected_scan_key=?5,width=CASE WHEN ?6>0 AND ?7>0 THEN ?6 ELSE width END,height=CASE WHEN ?6>0 AND ?7>0 THEN ?7 ELSE height END,duration=CASE WHEN ?8>0 THEN ?8 ELSE duration END WHERE id=?1",
+                    params![id, metadata.len() as i64, mtime, ext, version, width, height, duration],
+                )?;
+            }
             if external && !retain_hash {
                 tx.execute(
                     "UPDATE external_assets SET fingerprint=?2,library_member=1 WHERE asset_id=?1",
