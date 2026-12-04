@@ -1,5 +1,5 @@
 //! Native filesystem notices are hints; reconciliation remains the existing conservative scan.
-use super::{emit_catalog_scopes, queue_refresh, request_originals_check, RefreshTargets};
+use super::{emit_catalog_scopes, emit_connection_availability, queue_refresh, request_originals_check, RefreshTargets, GATE};
 use crate::core::folder_connections::{connection_root_readable, registered_path_spelling};
 use crate::{core::paths::LibraryPaths, db::Database, error::AppResult};
 use notify::{
@@ -16,25 +16,29 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 #[derive(Clone)]
 struct Root {
     id: String,
     path: PathBuf,
     indexed_available: bool,
+    volume_id: Option<String>,
+    volume_relative_path: Option<String>,
     // A reference may point outside all connected roots. Watch its original's parent too.
     originals: Vec<(PathBuf, String)>,
 }
 fn roots(db: &Database) -> AppResult<Vec<Root>> {
     let conn = db.conn.lock().unwrap();
-    let mut stmt = conn.prepare("SELECT id,path,available FROM connected_roots ORDER BY rowid")?;
+    let mut stmt = conn.prepare("SELECT id,path,available,volume_id,volume_relative_path FROM connected_roots ORDER BY rowid")?;
     let mut roots = stmt
         .query_map([], |row| {
             Ok(Root {
                 id: row.get(0)?,
                 path: PathBuf::from(row.get::<_, String>(1)?),
                 indexed_available: row.get(2)?,
+                volume_id: row.get(3)?,
+                volume_relative_path: row.get(4)?,
                 originals: Vec::new(),
             })
         })?
@@ -185,25 +189,43 @@ fn desired_watches(
     }
     watches
 }
-#[derive(Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ConnectionAvailability {
-    root_id: String,
-    available: bool,
-}
-
 fn reconcile_availability(
     db: &Database,
-    roots: &[Root],
+    roots: &mut [Root],
     observed: &mut HashMap<String, bool>,
-    mut notify: impl FnMut(ConnectionAvailability),
+    mut notify: impl FnMut(&str, bool),
     mut rescan: impl FnMut(String),
-) -> HashSet<PathBuf> {
+) -> (HashSet<PathBuf>, bool) {
     let mut readable = HashSet::new();
-    for root in roots {
+    let mut rebound = false;
+    for root in roots.iter_mut() {
         let online = connection_root_readable(&root.path);
         if online {
             readable.insert(root.path.clone());
+            if root.volume_id.is_none() {
+                if let Err(error) = db.backfill_root_volume(&root.id, &root.path) {
+                    tracing::warn!("connection volume backfill: {error}");
+                }
+            }
+        } else if let Some((volume_id, relative_path)) = root.volume_id.as_deref()
+            .zip(root.volume_relative_path.as_deref())
+        {
+            if let Ok(_permit) = GATE.try_acquire() {
+                match db.try_auto_rebind_offline_root(&root.id, &root.path, volume_id, relative_path) {
+                    Ok(Some(new_path)) => {
+                        root.path = new_path;
+                        root.indexed_available = true;
+                        rebound = true;
+                        readable.insert(root.path.clone());
+                        observed.insert(root.id.clone(), true);
+                        notify(&root.id, true);
+                        rescan(root.id.clone());
+                        continue;
+                    }
+                    Ok(None) => (),
+                    Err(error) => tracing::warn!("automatic connection rebind: {error}"),
+                }
+            }
         }
         let previous = observed.get(&root.id).copied();
         if previous == Some(online) && root.indexed_available == online {
@@ -221,10 +243,7 @@ fn reconcile_availability(
         }
         observed.insert(root.id.clone(), online);
         if previous.is_some() || root.indexed_available != online || !online {
-            notify(ConnectionAvailability {
-                root_id: root.id.clone(),
-                available: online,
-            });
+            notify(&root.id, online);
         }
         // Even after a fresh app launch the indexed entries can reflect an
         // older unavailable disk. Reconcile once on initial attachment too.
@@ -233,7 +252,7 @@ fn reconcile_availability(
         }
     }
     observed.retain(|id, _| roots.iter().any(|r| &r.id == id));
-    readable
+    (readable, rebound)
 }
 #[derive(Default)]
 struct Pending {
@@ -336,17 +355,19 @@ pub fn watch(app: AppHandle, db: Arc<Database>, paths: Arc<LibraryPaths>) {
                     if let Ok(values) = roots(&db) {
                         known_roots = values;
                     }
-                    let readable = reconcile_availability(
+                    let (readable, rebound) = reconcile_availability(
                         &db,
-                        &known_roots,
+                        &mut known_roots,
                         &mut available,
-                        |value| {
-                            let root = value.root_id.clone();
-                            let _ = app.emit("library://connection-availability", value);
-                            emit_catalog_scopes(&app, vec![root], Vec::new());
-                        },
+                        |root_id, available| emit_connection_availability(&app, root_id, available),
                         |root| pending.add(HashSet::from([root]), now),
                     );
+                    if rebound {
+                        // References in other roots can also be watching the old mount.
+                        if let Ok(values) = roots(&db) {
+                            known_roots = values;
+                        }
+                    }
                     let desired = desired_watches(&known_roots, &readable, &watched);
                     if let Some(native) = native.as_mut() {
                         let stale: Vec<_> = watched
@@ -528,9 +549,9 @@ mod tests {
             let mut rescans = Vec::new();
             reconcile_availability(
                 db,
-                &roots(db).unwrap(),
+                &mut roots(db).unwrap(),
                 observed,
-                |v| changes.push((v.root_id, v.available)),
+                |id, available| changes.push((id.to_owned(), available)),
                 |id| rescans.push(id),
             );
             for id in &rescans {

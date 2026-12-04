@@ -120,6 +120,7 @@ pub fn migrations() -> Migrations<'static> {
         M::up(include_str!("../../sql/0066_canvas_video_sequences.sql")),
         M::up(include_str!("../../sql/0067_canvas_sequence_voice_track.sql")),
         M::up(include_str!("../../sql/0068_video_shot_facts.sql")),
+        M::up(include_str!("../../sql/0069_connected_root_volume_identity.sql")),
     ])
 }
 
@@ -289,6 +290,27 @@ fn backfill_asset_reference_counts(tx: &rusqlite::Transaction) -> rusqlite_migra
 #[cfg(test)]
 mod tests {
     #[test]
+    fn connected_root_volume_upgrade_preserves_old_roots_with_null_identity() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        let migrations = super::migrations();
+        migrations.to_version(&mut conn, 68).unwrap();
+        conn.execute("INSERT INTO connected_roots(id,path,available) VALUES('old','/photos',0)", [])
+            .unwrap();
+        migrations.to_version(&mut conn, 69).unwrap();
+        let columns: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('connected_roots')
+             WHERE name IN ('volume_id','volume_relative_path') AND type='TEXT'",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(columns, 2);
+        let row: (String, bool, Option<String>, Option<String>) = conn.query_row(
+            "SELECT path,available,volume_id,volume_relative_path FROM connected_roots WHERE id='old'",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).unwrap();
+        assert_eq!(row, ("/photos".into(), false, None, None));
+    }
+
+    #[test]
     fn shot_facts_upgrade_preserves_existing_results_and_receipts() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
         let migrations = super::migrations();
@@ -406,7 +428,7 @@ mod tests {
         assert_eq!(
             conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
-            68
+            69
         );
         let verify = |conn: &rusqlite::Connection| {
             for (index, (id, document, expected)) in fixtures.iter().enumerate() {

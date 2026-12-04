@@ -911,6 +911,315 @@ impl Fixture {
         .unwrap();
     }
 }
+
+fn mark_connection_offline_for_relocation(f: &Fixture, root: &str) {
+    let conn = f.db.conn.lock().unwrap();
+    conn.execute("UPDATE connected_roots SET available=0,error='disk offline' WHERE id=?1", [root]).unwrap();
+    conn.execute("UPDATE connected_folders SET available=0 WHERE root_id=?1", [root]).unwrap();
+    conn.execute("UPDATE connected_entries SET available=0 WHERE folder_id IN
+        (SELECT id FROM connected_folders WHERE root_id=?1)", [root]).unwrap();
+}
+
+fn save_test_volume(f: &Fixture, root: &str, identity: Option<(&str, &str)>) {
+    let (volume, relative) = identity.unzip();
+    f.db.conn.lock().unwrap().execute(
+        "UPDATE connected_roots SET volume_id=?2,volume_relative_path=?3 WHERE id=?1",
+        params![root, volume, relative],
+    ).unwrap();
+}
+
+fn saved_test_volume(f: &Fixture, root: &str) -> (Option<String>, Option<String>) {
+    f.db.conn.lock().unwrap().query_row(
+        "SELECT volume_id,volume_relative_path FROM connected_roots WHERE id=?1",
+        [root], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap()
+}
+
+fn simulated_external_mounts(f: &Fixture) -> (PathBuf, PathBuf) {
+    let first = f._temp.path().join("mount-e");
+    let second = f._temp.path().join("mount-f");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let old = directory(&first).unwrap().join("Photos");
+    fs::rename(&f.source, &old).unwrap();
+    (old, directory(&second).unwrap())
+}
+
+#[test]
+fn auto_rebind_preserves_tree_assets_references_and_project_on_a_new_mount() {
+    let f = Fixture::new();
+    fs::create_dir(f.source.join("child")).unwrap();
+    fs::rename(f.source.join("one.png"), f.source.join("child/one.png")).unwrap();
+    let (old, mount_root) = simulated_external_mounts(&f);
+    f.db.create_project("p", "p", "p", "p", "project").unwrap();
+    let root = f.db.connect_directory(&old, Some("p")).unwrap();
+    f.db.scan_connection(&f.paths, &root).unwrap();
+    let child = f.db.connection_folders(None, None).unwrap().into_iter()
+        .find(|folder| folder.name == "child").unwrap();
+    let original = f.entries(&child.id).pop().unwrap();
+    f.db.add_material_reference(&original.asset_id, &root).unwrap();
+    let reference = f.entries(&root).pop().unwrap();
+    assert!(reference.is_reference);
+    let stored = "win:guid=disk;serial=12345678";
+    let current = "win:guid=disk;serial=87654321";
+    save_test_volume(&f, &root, Some((stored, "Photos")));
+    mark_connection_offline_for_relocation(&f, &root);
+    let new = mount_root.join("Photos");
+    fs::rename(&old, &new).unwrap();
+    let mounted = [MountedVolume { volume_id: current.into(), mount_root }];
+    assert_eq!(f.db.try_auto_rebind_offline_root_with(&root, &old, stored, "Photos", &mounted).unwrap(),
+        Some(new.clone()));
+
+    let root_state = f.db.connected_folder(&root).unwrap();
+    assert_eq!(root_state.path, string(&new));
+    assert!(root_state.available);
+    assert_eq!(root_state.error, None);
+    let child_state = f.db.connected_folder(&child.id).unwrap();
+    assert_eq!(child_state.path, string(&new.join("child")));
+    assert!(child_state.available);
+    let entries = f.db.read_connection_entries(&[original.id.clone(), reference.id.clone()]).unwrap();
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        assert!(entry.available);
+        assert_eq!(entry.asset_id, original.asset_id);
+        assert_eq!(entry.asset.store_path.as_deref(), new.join("child/one.png").to_str());
+        assert!(Path::new(&entry.path).starts_with(&new));
+    }
+    let descriptor = load_reference(&new.join("one.png.bowerbird")).unwrap();
+    assert_eq!(descriptor.asset_id, original.asset_id);
+    assert_eq!(descriptor.target_path, string(&new.join("child/one.png")));
+    assert_eq!(f.db.connection_entry_ids(Some(&child.id), Some("p"), None, 0, 10).unwrap(), [original.id]);
+    assert_eq!(saved_test_volume(&f, &root), (Some(current.into()), Some("Photos".into())));
+}
+
+#[test]
+fn auto_rebind_rejects_foreign_content_overlap_and_a_stale_old_path() {
+    let f = Fixture::new();
+    let (old, mount_root) = simulated_external_mounts(&f);
+    let root = f.connect(&old);
+    let stored = "win:guid=disk;serial=12345678";
+    save_test_volume(&f, &root, Some((stored, "Photos")));
+    mark_connection_offline_for_relocation(&f, &root);
+    let new = mount_root.join("Photos");
+    fs::rename(&old, &new).unwrap();
+    let original = new.join("one.png");
+    let bytes = fs::read(&original).unwrap();
+    fs::write(&original, vec![0; bytes.len()]).unwrap();
+    let mounted = [MountedVolume { volume_id: stored.into(), mount_root: mount_root.clone() }];
+    let rebind = |path: &Path, relative: &str| {
+        f.db.try_auto_rebind_offline_root_with(&root, path, stored, relative, &mounted).unwrap()
+    };
+    assert_eq!(rebind(&old, "Photos"), None);
+    fs::write(&original, bytes).unwrap();
+    let conflict = f.connect(&mount_root);
+    assert_eq!(rebind(&old, "Photos"), None);
+    assert_eq!(f.db.connected_folder(&root).unwrap().path, string(&old));
+    f.db.disconnect_directory(&f.paths, &conflict).unwrap();
+    assert_eq!(rebind(&old.with_file_name("elsewhere").join("Photos"), "Photos"), None);
+    assert_eq!(rebind(&old, "../target"), None);
+    assert!(!f.db.connected_folder(&root).unwrap().available);
+}
+
+#[test]
+fn auto_rebind_empty_root_requires_a_strong_match_and_same_directory_name() {
+    let f = Fixture::new();
+    let (old, mount_root) = simulated_external_mounts(&f);
+    fs::remove_file(old.join("one.png")).unwrap();
+    let root = f.connect(&old);
+    mark_connection_offline_for_relocation(&f, &root);
+    let destination = mount_root.join("Photos");
+    fs::rename(&old, &destination).unwrap();
+    fs::create_dir(mount_root.join("Wrong")).unwrap();
+    let mounted = [MountedVolume { volume_id: "win:guid=current;serial=12345678".into(), mount_root }];
+    let try_rebind = |id, relative| f.db.try_auto_rebind_offline_root_with(&root, &old, id, relative, &mounted).unwrap();
+    assert_eq!(try_rebind("win:guid=old;serial=12345678", "Photos"), None);
+    assert_eq!(try_rebind("win:guid=current", "Wrong"), None);
+    assert_eq!(try_rebind("win:guid=current", "Photos"), Some(destination));
+}
+
+#[test]
+fn relocate_offline_large_original_with_deferred_fingerprint_by_size() {
+    let f = Fixture::new();
+    fs::remove_file(f.source.join("one.png")).unwrap();
+    let file = f.source.join("large.mp4");
+    fs::File::create(&file).unwrap().set_len(external_files::DEFERRED_FINGERPRINT_BYTES + 1).unwrap();
+    let root = f.connect(&f.source);
+    let asset = f.entries(&root).pop().unwrap().asset_id;
+    let fingerprint = || f.db.conn.lock().unwrap().query_row(
+        "SELECT fingerprint FROM external_assets WHERE asset_id=?1", [&asset], |row| row.get::<_, String>(0),
+    ).unwrap();
+    assert_eq!(fingerprint(), "");
+    let destination = f.target.join("restored");
+    fs::rename(&f.source, &destination).unwrap();
+    mark_connection_offline_for_relocation(&f, &root);
+    f.db.relocate_connected_directory(&root, &destination).unwrap();
+    assert_eq!(fingerprint(), "");
+    assert_eq!(f.entries(&root).pop().unwrap().asset_id, asset);
+    f.db.scan_connection(&f.paths, &root).unwrap();
+    f.db.complete_connected_fingerprint(&asset).unwrap();
+    assert_eq!(fingerprint().len(), 64);
+}
+
+#[test]
+fn relocate_tolerates_missing_and_edited_originals_then_scans_changes() {
+    let f = Fixture::new();
+    fs::create_dir(f.source.join("references")).unwrap();
+    for name in ["two.png", "edited.png", "deleted.png"] {
+        fs::copy(f.source.join("one.png"), f.source.join(name)).unwrap();
+    }
+    let root = f.connect(&f.source);
+    let before: HashMap<_, _> = f.entries(&root).into_iter().map(|entry| (entry.name.clone(), entry)).collect();
+    let reference_root = f.connect(&f.target);
+    let reference_child = f.db.connection_folders(None, None).unwrap().into_iter()
+        .find(|folder| folder.name == "references").unwrap();
+    assert!(f.db.add_material_reference(&before["deleted.png"].asset_id, &reference_root).unwrap());
+    assert!(f.db.add_material_reference(&before["one.png"].asset_id, &reference_child.id).unwrap());
+    let destination = f._temp.path().join("new-location");
+    fs::rename(&f.source, &destination).unwrap();
+    fs::remove_file(destination.join("deleted.png")).unwrap();
+    let deleted_reference = destination.join("references/one.png.bowerbird");
+    fs::remove_file(&deleted_reference).unwrap();
+    let edited = destination.join("edited.png");
+    image::RgbImage::from_pixel(8, 8, image::Rgb([180, 90, 10])).save(&edited).unwrap();
+    fs::copy(&edited, destination.join("added.png")).unwrap();
+    mark_connection_offline_for_relocation(&f, &root);
+    f.db.relocate_connected_directory(&root, &destination).unwrap();
+    assert!(!deleted_reference.exists());
+    assert_eq!(load_reference(&f.target.join("deleted.png.bowerbird")).unwrap().target_path,
+        string(&f.source.join("deleted.png")));
+
+    f.db.scan_connection(&f.paths, &root).unwrap();
+    let after: HashMap<_, _> = f.entries(&root).into_iter().map(|entry| (entry.name.clone(), entry)).collect();
+    assert_eq!(after.len(), 4);
+    for name in ["one.png", "two.png", "edited.png"] {
+        assert_eq!(after[name].id, before[name].id);
+        assert_eq!(after[name].asset_id, before[name].asset_id);
+    }
+    assert!(after.contains_key("added.png"));
+    assert!(!after.contains_key("deleted.png"));
+}
+
+#[test]
+fn relocate_rejects_missing_unrelated_and_overlapping_destinations() {
+    let f = Fixture::new();
+    let root = f.connect(&f.source);
+    assert!(f.db.relocate_connected_directory(&root, &f.target).unwrap_err().to_string()
+        .contains("未找到原已索引的素材"));
+    let bytes = fs::read(f.source.join("one.png")).unwrap();
+    fs::write(f.target.join("one.png"), vec![0; bytes.len()]).unwrap();
+    assert!(f.db.relocate_connected_directory(&root, &f.target).unwrap_err().to_string()
+        .contains("新位置与原文件内容不一致"));
+    let container = f._temp.path().join("container");
+    fs::create_dir_all(container.join("connected/child")).unwrap();
+    let connected = container.join("connected");
+    f.connect(&connected);
+    assert!(f.db.relocate_connected_directory(&root, &connected).unwrap_err().to_string()
+        .contains("已作为另一个连接存在"));
+    for conflict in [&container, &connected.join("child")] {
+        assert!(f.db.relocate_connected_directory(&root, conflict).unwrap_err().to_string()
+            .contains("存在包含关系"));
+    }
+    assert_eq!(f.db.connected_folder(&root).unwrap().path, string(&f.source));
+}
+
+#[test]
+fn reselecting_same_root_restores_entries_and_clears_error_before_scan() {
+    let f = Fixture::new();
+    let root = f.connect(&f.source);
+    let entry = f.entries(&root).pop().unwrap();
+    let mut historical_alias = entry.asset.clone();
+    historical_alias.id = "historical-alias".into();
+    f.db.insert_asset(&historical_alias).unwrap();
+    f.db.conn.lock().unwrap().execute(
+        "INSERT INTO external_asset_paths(asset_id,path) VALUES(?1,?2)",
+        params![historical_alias.id, entry.path],
+    ).unwrap();
+    let assert_online = || {
+        let folder = f.db.connected_folder(&root).unwrap();
+        assert!(folder.available);
+        assert_eq!(folder.error, None);
+        let available: bool = f.db.conn.lock().unwrap().query_row(
+            "SELECT available FROM connected_entries WHERE id=?1", [&entry.id], |row| row.get(0),
+        ).unwrap();
+        assert!(available);
+        assert_eq!(f.entries(&root)[0].asset_id, entry.asset_id);
+    };
+    mark_connection_offline_for_relocation(&f, &root);
+    f.db.relocate_connected_directory(&root, &f.source).unwrap();
+    f.db.relocate_connected_directory(&root, &f.source).unwrap();
+    assert_online();
+
+    mark_connection_offline_for_relocation(&f, &root);
+    save_test_volume(&f, &root, None);
+    let result = f.db.connect_directory_with_recovery(&f.source, None).unwrap();
+    assert!(result.recovered);
+    assert_eq!(result.id, root);
+    assert_online();
+    if let Some(volume) = volume_identity::inspect_path(&f.source) {
+        assert_eq!(saved_test_volume(&f, &root), (Some(volume.volume_id), Some(volume.relative_path)));
+    }
+}
+
+#[test]
+fn connecting_new_mount_reuses_volume_match_or_legacy_fingerprint_match() {
+    for legacy in [false, true] {
+        let f = Fixture::new();
+        let (old, mount) = simulated_external_mounts(&f);
+        let root = f.connect(&old);
+        let original = f.entries(&root).pop().unwrap();
+        let volume = VolumeIdentity { volume_id: "win:guid=disk".into(), relative_path: "Photos".into() };
+        save_test_volume(&f, &root, (!legacy).then_some((&volume.volume_id[..], &volume.relative_path[..])));
+        mark_connection_offline_for_relocation(&f, &root);
+        let new = mount.join("Photos");
+        fs::rename(&old, &new).unwrap();
+        f.db.create_project("attached", "attached", "attached", "attached", "project").unwrap();
+        let result = f.db.connect_directory_at(&new, Some("attached"), Some(&volume)).unwrap();
+        assert!(result.recovered);
+        assert_eq!(result.id, root);
+        assert_eq!(result.root_id, root);
+        assert_eq!(f.db.connected_root_ids().unwrap(), [root.clone()]);
+        assert_eq!(f.db.connected_folder(&root).unwrap().path, string(&new));
+        assert_eq!(f.db.connection_entry_ids(Some(&root), Some("attached"), None, 0, 10).unwrap(), [original.id]);
+        assert_eq!(f.entries(&root)[0].asset_id, original.asset_id);
+    }
+}
+
+#[test]
+fn legacy_reconnect_does_not_match_by_size_alone() {
+    let f = Fixture::new();
+    let (old, mount) = simulated_external_mounts(&f);
+    fs::remove_file(old.join("one.png")).unwrap();
+    fs::File::create(old.join("large.mp4")).unwrap().set_len(external_files::DEFERRED_FINGERPRINT_BYTES + 1).unwrap();
+    let root = f.connect(&old);
+    save_test_volume(&f, &root, None);
+    mark_connection_offline_for_relocation(&f, &root);
+    let new = mount.join("Photos");
+    fs::rename(&old, &new).unwrap();
+    let new_root = f.db.connect_directory(&new, None).unwrap();
+    assert_ne!(new_root, root);
+    assert!(!f.db.connected_folder(&root).unwrap().available);
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[test]
+fn scan_fills_a_legacy_root_and_native_rebind_checks_the_new_mount_path() {
+    let f = Fixture::new();
+    let root = f.connect(&f.source);
+    let original = volume_identity::inspect_path(&f.source).unwrap();
+    assert_eq!(saved_test_volume(&f, &root), (Some(original.volume_id.clone()), Some(original.relative_path)));
+    save_test_volume(&f, &root, None);
+    f.db.scan_connection(&f.paths, &root).unwrap();
+    assert_eq!(saved_test_volume(&f, &root).0.as_deref(), Some(original.volume_id.as_str()));
+
+    let new = f.target.join("Photos");
+    fs::rename(&f.source, &new).unwrap();
+    let current = volume_identity::inspect_path(&new).unwrap();
+    mark_connection_offline_for_relocation(&f, &root);
+    save_test_volume(&f, &root, Some((&current.volume_id, &current.relative_path)));
+    assert_eq!(f.db.try_auto_rebind_offline_root(&root, &f.source, &current.volume_id, &current.relative_path).unwrap(),
+        Some(new));
+}
+
 #[test]
 fn connects_without_copy_and_keeps_identity_on_incremental_refresh() {
     let f = Fixture::new();
@@ -2315,6 +2624,148 @@ fn disconnect_filters_all_catalog_reads_and_retains_metadata_until_reconnected()
     let root = f.connect(&f.source);
     f.db.disconnect_directory(&f.paths, &root).unwrap();
     assert_eq!(f.db.catalog_page(&filter, 0, 50).unwrap().len(), 1, "explicitly collected identity keeps its membership");
+}
+
+#[test]
+fn disconnected_large_video_at_a_new_path_defers_fingerprint() {
+    let f = Fixture::new();
+    let source = f.source.join("large.mp4");
+    write_large_connection_video(&source);
+    let root = f.connect(&f.source);
+    let original = f.entries(&root).into_iter().find(|entry| entry.name == "large.mp4").unwrap();
+    f.db.complete_connected_fingerprint(&original.asset_id).unwrap();
+    assert_eq!(connection_fingerprint(&f.db, &original.asset_id).len(), 64);
+    f.db.disconnect_directory(&f.paths, &root).unwrap();
+
+    let destination = f.target.join("large.mp4");
+    fs::rename(&source, &destination).unwrap();
+    let root = f.connect(&f.target);
+    let entry = f.entries(&root).pop().unwrap();
+    assert_ne!(entry.asset_id, original.asset_id);
+    assert_eq!(connection_fingerprint(&f.db, &entry.asset_id), "");
+    assert!(entry.available);
+    assert_eq!(entry.asset.size, Some(external_files::DEFERRED_FINGERPRINT_BYTES as i64 + 1024));
+    assert!((entry.asset.duration.unwrap() - 0.4).abs() < 0.025);
+    assert_eq!(f.db.resolve_asset_original(&entry.asset_id).unwrap(), destination);
+}
+
+#[test]
+fn historical_missing_asset_with_unknown_size_does_not_force_large_video_hash() {
+    let f = Fixture::new();
+    let missing = f.source.join("missing.mp4");
+    {
+        let conn = f.db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO assets(id,name,ext,store_path,source) VALUES('legacy','missing','mp4',?1,'external')",
+            [string(&missing)],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO external_assets(asset_id,fingerprint) VALUES('legacy','historical-fingerprint')",
+            [],
+        ).unwrap();
+    }
+    assert!(ScanRelocationContext::load(&f.db).unwrap().by_size.is_empty());
+
+    let video = f.target.join("large.mp4");
+    write_large_connection_video(&video);
+    let root = f.connect(&f.target);
+    let entry = f.entries(&root).pop().unwrap();
+    assert!(entry.available);
+    assert_eq!(connection_fingerprint(&f.db, &entry.asset_id), "");
+    assert_eq!(f.db.resolve_asset_original(&entry.asset_id).unwrap(), video);
+    assert_eq!(connection_fingerprint(&f.db, "legacy"), "historical-fingerprint");
+}
+
+#[test]
+fn reconnecting_same_path_spellings_keeps_identity_and_fingerprint_in_batch() {
+    for spelling in [0, 2] {
+        let f = Fixture::new();
+        let video = f.source.join("large.mp4");
+        write_large_connection_video(&video);
+        let missing = f.source.join("missing.png");
+        fs::copy(f.source.join("one.png"), &missing).unwrap();
+        let root = f.connect(&f.source);
+        let originals: Vec<_> = f.entries(&root).into_iter().filter(|entry| entry.name != "missing.png").collect();
+        let video_entry = originals.iter().find(|entry| entry.name == "large.mp4").unwrap();
+        f.db.complete_connected_fingerprint(&video_entry.asset_id).unwrap();
+        f.db.disconnect_directory(&f.paths, &root).unwrap();
+        fs::remove_file(&missing).unwrap();
+
+        let fingerprints: Vec<_> = originals.iter().map(|entry| connection_fingerprint(&f.db, &entry.asset_id)).collect();
+        {
+            let conn = f.db.conn.lock().unwrap();
+            for entry in &originals {
+                let path = Path::new(&entry.path);
+                let names = external_files::connection_path_spellings(path, path);
+                conn.execute("UPDATE assets SET store_path=?2 WHERE id=?1", params![entry.asset_id,names[spelling]]).unwrap();
+                conn.execute("DELETE FROM external_asset_paths WHERE asset_id=?1", [&entry.asset_id]).unwrap();
+                assert!(conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM disconnected_library_assets WHERE asset_id=?1)",
+                    [&entry.asset_id], |row| row.get::<_, bool>(0),
+                ).unwrap());
+            }
+        }
+
+        let input = external_files::connection_path_spellings(&f.source, &f.source);
+        let root = f.db.connect_directory(Path::new(&input[spelling]), None).unwrap();
+        let mut published = Vec::new();
+        f.db.scan_connection_target(
+            &f.paths, &root, ScanTarget::Root { priority: None },
+            |change| {
+                if matches!(change, ScanChange::Folders(folders) if folders.contains(&root)) {
+                    published.push(f.entries(&root).len());
+                }
+            },
+            || false,
+        ).unwrap();
+        assert_eq!(published, [2]);
+        let entries = f.entries(&root);
+        for (original, fingerprint) in originals.iter().zip(fingerprints) {
+            let entry = entries.iter().find(|entry| entry.path == original.path).unwrap();
+            assert_eq!(entry.asset_id, original.asset_id);
+            assert!(!fingerprint.is_empty());
+            assert_eq!(connection_fingerprint(&f.db, &entry.asset_id), fingerprint);
+        }
+        let disconnected: i64 = f.db.conn.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM disconnected_library_assets d JOIN assets a ON a.id=d.asset_id WHERE a.name<>'missing'",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(disconnected, 0);
+    }
+}
+
+#[test]
+fn small_original_moved_outside_app_recovers_its_asset_id_on_scan() {
+    let f = Fixture::new();
+    let source = f.connect(&f.source);
+    let original = f.entries(&source).pop().unwrap();
+    let destination = f.target.join("moved.png");
+    fs::rename(&original.path, &destination).unwrap();
+    f.db.scan_connection(&f.paths, &source).unwrap();
+    assert!(f.entries(&source).is_empty());
+
+    let target = f.connect(&f.target);
+    let entry = f.entries(&target).pop().unwrap();
+    assert!(entry.available);
+    assert_eq!(entry.asset_id, original.asset_id);
+    assert_eq!(f.db.resolve_asset_original(&entry.asset_id).unwrap(), destination);
+}
+
+fn write_large_connection_video(path: &Path) {
+    use std::io::Write;
+    let header = include_bytes!("../../tests/fixtures/media/fragmented.mp4");
+    let size = external_files::DEFERRED_FINGERPRINT_BYTES as u32 + 1024;
+    let mut file = fs::File::create(path).unwrap();
+    file.write_all(header).unwrap();
+    file.write_all(&(size - header.len() as u32).to_be_bytes()).unwrap();
+    file.write_all(b"free").unwrap();
+    file.set_len(u64::from(size)).unwrap();
+}
+
+fn connection_fingerprint(db: &Database, asset_id: &str) -> String {
+    db.conn.lock().unwrap().query_row(
+        "SELECT fingerprint FROM external_assets WHERE asset_id=?1", [asset_id], |row| row.get(0),
+    ).unwrap()
 }
 
 #[test]

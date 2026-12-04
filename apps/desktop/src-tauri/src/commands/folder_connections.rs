@@ -1,6 +1,6 @@
 use crate::{
     core::{
-        folder_connections::{AssetOriginal, ConnectionEntry, ConnectionFilter, FolderConnection, ScanChange, ScanTarget},
+        folder_connections::{connection_root_readable, AssetOriginal, ConnectionEntry, ConnectionFilter, FolderConnection, ScanChange, ScanTarget},
         missing_originals::{MarkedReferenceSweep, MissingOriginalSweep},
         paths::LibraryPaths,
     },
@@ -9,7 +9,7 @@ use crate::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -154,6 +154,19 @@ fn emit_catalog_scopes(app: &AppHandle, roots: Vec<String>, folders: Vec<String>
     if notifications > 0 { let _ = app.emit("external-files://changed", ()); }
     notifications
 }
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectionAvailability<'a> {
+    root_id: &'a str,
+    available: bool,
+}
+
+fn emit_connection_availability(app: &AppHandle, root_id: &str, available: bool) {
+    let _ = app.emit("library://connection-availability", ConnectionAvailability { root_id, available });
+    emit_catalog_scopes(app, vec![root_id.to_owned()], Vec::new());
+}
+
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ConnectionProgress {
@@ -177,9 +190,6 @@ pub(super) async fn mutation<T: Send + 'static>(
         .map_err(|e| AppError::Other(e.to_string()))?;
     changed(&app);
     value
-}
-fn refresh(app: AppHandle, db: Arc<Database>, paths: Arc<LibraryPaths>, folder: Option<String>) {
-    queue_refresh(app, db, paths, None, folder, true);
 }
 fn request_originals_check(
     app: AppHandle,
@@ -488,22 +498,55 @@ pub async fn connect_folder(
 ) -> AppResult<String> {
     let database = db.inner().clone();
     let source = PathBuf::from(path);
-    let (id, root_id) = mutation(app.clone(), move || {
-        let id = database.connect_directory(&source, project_id.as_deref())?;
-        let root = database.connected_folder(&id)?.root_id;
-        Ok((id, root))
-    })
-    .await?;
+    let result = mutation(app.clone(), move || {
+        database.connect_directory_with_recovery(&source, project_id.as_deref())
+    }).await?;
+    if result.recovered {
+        emit_connection_availability(&app, &result.root_id, true);
+    }
     queue_refresh(
         app,
         db.inner().clone(),
         paths.inner().clone(),
-        Some(RefreshTargets::roots(HashSet::from([root_id]))),
-        Some(id.clone()),
+        Some(RefreshTargets::roots(HashSet::from([result.root_id]))),
+        Some(result.id.clone()),
         true,
     );
-    Ok(id)
+    Ok(result.id)
 }
+
+fn rebind_refresh_targets(app: &AppHandle, db: &Database, folder: Option<&str>) -> AppResult<bool> {
+    let roots = {
+        let conn = db.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id,path,volume_id,volume_relative_path FROM connected_roots
+             WHERE volume_id IS NOT NULL AND volume_relative_path IS NOT NULL
+               AND (?1 IS NULL OR id=(SELECT root_id FROM connected_folders WHERE id=?1))",
+        )?;
+        let rows = stmt.query_map([folder], |row| Ok((
+            row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?, row.get::<_, String>(3)?,
+        )))?.collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    let mut rebound = false;
+    for (id, path, volume, relative) in roots {
+        let path = Path::new(&path);
+        if connection_root_readable(path) {
+            continue;
+        }
+        match db.try_auto_rebind_offline_root(&id, path, &volume, &relative) {
+            Ok(Some(_)) => {
+                rebound = true;
+                emit_connection_availability(app, &id, true);
+            }
+            Ok(None) => (),
+            Err(error) => tracing::warn!("refresh connection rebind: {error}"),
+        }
+    }
+    Ok(rebound)
+}
+
 #[tauri::command]
 pub async fn refresh_folder_connections(
     app: AppHandle,
@@ -513,14 +556,18 @@ pub async fn refresh_folder_connections(
     force: Option<bool>,
 ) -> AppResult<()> {
     let force = force.unwrap_or(true);
-    if force {
-        let db = db.inner().clone();
-        let folder = folder_id.clone();
+    let recovered = {
+        let (db, app, folder) = (db.inner().clone(), app.clone(), folder_id.clone());
+        let permit = mutation_permit(&GATE).await.map_err(|error| AppError::Other(error.to_string()))?;
         tauri::async_runtime::spawn_blocking(move || {
-            crate::core::semantic_search::index::request_connection_verification(&db, folder.as_deref())
-        }).await.map_err(|error| AppError::Other(error.to_string()))??;
-    }
-    queue_refresh(app, db.inner().clone(), paths.inner().clone(), None, folder_id, force);
+            let _permit = permit;
+            if force {
+                crate::core::semantic_search::index::request_connection_verification(&db, folder.as_deref())?;
+            }
+            rebind_refresh_targets(&app, &db, folder.as_deref())
+        }).await.map_err(|error| AppError::Other(error.to_string()))??
+    };
+    queue_refresh(app, db.inner().clone(), paths.inner().clone(), None, folder_id, force || recovered);
     Ok(())
 }
 const GRANT_CAPACITY: usize = 16_384;
@@ -725,11 +772,14 @@ pub async fn relocate_folder(
         database.relocate_connected_directory(&id, &PathBuf::from(path))
     })
     .await?;
-    refresh(
+    emit_connection_availability(&app, &scan_id, true);
+    queue_refresh(
         app,
         db.inner().clone(),
         paths.inner().clone(),
+        Some(RefreshTargets::roots(HashSet::from([scan_id.clone()]))),
         Some(scan_id),
+        true,
     );
     Ok(())
 }

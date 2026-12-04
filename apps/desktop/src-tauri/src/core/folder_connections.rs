@@ -1,5 +1,6 @@
 //! Connected directories own entries, never copies of existing originals.
 use super::{external_files, library::Asset, paths::LibraryPaths};
+use super::volume_identity::{self, MountedVolume, VolumeIdentity};
 use crate::{
     db::Database,
     error::{AppError, AppResult},
@@ -109,7 +110,8 @@ fn prepare_scan_files(
         return Some(batch.iter_mut().map(ScanFile::prepare).collect());
     }
     let hash_bytes: u64 = batch.iter().filter(|entry| entry.read_hash).map(|entry| entry.metadata.len()).sum();
-    let workers = if hash_bytes >= PARALLEL_SCAN_HASH_BYTES {
+    let deferred_video = batch.iter().any(|entry| !entry.read_hash && external_files::video_path(&entry.canonical));
+    let workers = if hash_bytes >= PARALLEL_SCAN_HASH_BYTES || deferred_video {
         std::thread::available_parallelism().map_or(1, |count| count.get().min(4).min(batch.len()))
     } else {
         1
@@ -145,6 +147,45 @@ struct IndexedScanEntry {
     verification: Option<i64>,
     scan_key: Option<String>,
     original_path: Option<String>,
+}
+
+struct ScanRelocationContext {
+    offline_roots: Vec<PathBuf>,
+    by_size: HashMap<i64, Vec<String>>,
+}
+
+impl ScanRelocationContext {
+    fn load(db: &Database) -> AppResult<Self> {
+        let (roots, by_size) = {
+            let conn = db.conn.lock().unwrap();
+            let mut roots = conn.prepare_cached("SELECT path FROM connected_roots")?;
+            let roots = roots.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+
+            let mut query = conn.prepare_cached(
+                "SELECT a.size, a.store_path FROM assets a JOIN external_assets e ON e.asset_id=a.id
+                 WHERE a.size IS NOT NULL AND a.size <= ?1 AND a.store_path IS NOT NULL AND e.fingerprint <> ''
+                   AND NOT EXISTS(SELECT 1 FROM removed_missing_asset_originals WHERE asset_id=a.id)
+                   AND NOT EXISTS(SELECT 1 FROM trashed_asset_originals WHERE asset_id=a.id)
+                   AND NOT EXISTS(SELECT 1 FROM connected_entries c WHERE c.asset_id=a.id AND c.is_reference=0 AND c.available=1)",
+            )?;
+            let mut by_size: HashMap<i64, Vec<String>> = HashMap::new();
+            for row in query.query_map([external_files::DEFERRED_FINGERPRINT_BYTES as i64], |row| Ok((row.get(0)?, row.get(1)?)))? {
+                let (size, path) = row?;
+                by_size.entry(size).or_default().push(path);
+            }
+            (roots, by_size)
+        };
+        let offline_roots = roots.iter().map(Path::new)
+            .filter(|root| !connection_root_readable(root))
+            .map(registered_path_spelling)
+            .collect();
+        Ok(Self { offline_roots, by_size })
+    }
+
+    fn under_offline_roots(&self, path: &Path) -> bool {
+        let path = registered_path_spelling(path);
+        self.offline_roots.iter().any(|root| path.starts_with(root))
+    }
 }
 
 pub(crate) enum ScanChange<'a> {
@@ -349,6 +390,89 @@ fn write_reference(path: &Path, asset: &Asset) -> AppResult<()> {
     super::file_workspace::write_json(path, &material_reference(path, asset)?)
 }
 
+fn rewrite_reference_location(path: &Path, asset: &Asset) -> AppResult<()> {
+    let Some(target) = asset.store_path.as_deref().map(Path::new) else { return Ok(()); };
+    if !registered_file(path) || !registered_file(target) {
+        return Ok(());
+    }
+    let mut value = load_reference(path)?;
+    if value.asset_id == asset.id {
+        let target_relative = relative(path.parent().unwrap(), target);
+        if value.target_path != string(target) || value.target_relative != target_relative {
+            // Retain the reference's verified hash until the scan checks the original.
+            value.target_path = string(target);
+            value.target_relative = target_relative;
+            super::file_workspace::write_json(path, &value)?;
+        }
+    }
+    Ok(())
+}
+
+fn registered_file(path: &Path) -> bool {
+    fs::canonicalize(path).is_ok_and(|canonical| canonical == registered_path_spelling(path))
+        && path.is_file()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RelocateCheck {
+    SameVolumePath,
+    General,
+    RequireFingerprint,
+}
+
+#[derive(PartialEq, Eq)]
+enum RelocateIdentity {
+    Empty,
+    Verified,
+    Missing,
+    Mismatch,
+}
+
+enum RootOverlap {
+    Same,
+    Nested,
+}
+
+fn relocation_overlap(
+    conn: &rusqlite::Connection, id: &str, destination: &Path,
+) -> AppResult<Option<RootOverlap>> {
+    let mut stmt = conn.prepare("SELECT path FROM connected_roots WHERE id<>?1")?;
+    let mut overlap = None;
+    for path in stmt.query_map([id], |row| row.get::<_, String>(0))? {
+        let other = registered_path_spelling(Path::new(&path?));
+        if other == destination {
+            return Ok(Some(RootOverlap::Same));
+        }
+        if other.starts_with(destination) || destination.starts_with(&other) {
+            overlap = Some(RootOverlap::Nested);
+        }
+    }
+    Ok(overlap)
+}
+
+fn check_relocation_overlap(
+    conn: &rusqlite::Connection, id: &str, destination: &Path,
+) -> AppResult<()> {
+    match relocation_overlap(conn, id, destination)? {
+        Some(RootOverlap::Same) => Err(invalid("该文件夹已作为另一个连接存在，请先断开重复连接后再重新定位")),
+        Some(RootOverlap::Nested) => Err(invalid("所选目录与现有连接目录存在包含关系，请选择正确目录或先断开冲突连接")),
+        None => Ok(()),
+    }
+}
+
+fn root_still_at(conn: &rusqlite::Connection, id: &str, path: &Path) -> AppResult<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM connected_roots WHERE id=?1 AND path=?2)",
+        params![id, string(path)], |row| row.get(0),
+    )?)
+}
+
+pub(crate) struct ConnectDirectoryResult {
+    pub id: String,
+    pub root_id: String,
+    pub recovered: bool,
+}
+
 impl Database {
     /// Publish the cheap root observation without waiting for a full media walk.
     /// A concurrent explicit relocate/disconnect invalidates an old observation.
@@ -383,10 +507,29 @@ impl Database {
         Ok(rows)
     }
     pub fn connect_directory(&self, path: &Path, project: Option<&str>) -> AppResult<String> {
+        Ok(self.connect_directory_with_recovery(path, project)?.id)
+    }
+
+    pub(crate) fn connect_directory_with_recovery(
+        &self, path: &Path, project: Option<&str>,
+    ) -> AppResult<ConnectDirectoryResult> {
         let path = directory(path)?;
+        let volume = volume_identity::inspect_path(&path);
+        self.connect_directory_at(&path, project, volume.as_ref())
+    }
+
+    fn connect_directory_at(
+        &self, path: &Path, project: Option<&str>, volume: Option<&VolumeIdentity>,
+    ) -> AppResult<ConnectDirectoryResult> {
+        let already_connected: bool = self.conn.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM connected_folders WHERE path=?1)", [string(path)],
+            |row| row.get(0),
+        )?;
+        let offline_match = if already_connected { None } else { self.find_offline_connection(path, volume)? };
         let conn = self.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction()?;
         if let Some(project) = project {
-            if !conn.query_row(
+            if !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
                 [project],
                 |r| r.get::<_, bool>(0),
@@ -394,42 +537,131 @@ impl Database {
                 return Err(invalid("项目已不存在"));
             }
         }
-        let existing: Option<String> = conn
+        let existing: Option<(String, String, String, bool, bool)> = tx
             .query_row(
-                "SELECT id FROM connected_folders WHERE path=?1",
-                [string(&path)],
-                |r| r.get(0),
+                "SELECT f.id,r.id,r.path,f.available AND r.available,r.volume_id IS NULL
+                 FROM connected_folders f JOIN connected_roots r ON r.id=f.root_id WHERE f.path=?1",
+                [string(path)],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        if let Some(existing) = existing {
-            let tx = conn.unchecked_transaction()?;
-            Self::connect_project_in(&tx, &existing, project)?;
-            tx.commit()?;
-            return Ok(existing);
-        }
-        let mut stmt = conn.prepare("SELECT path FROM connected_roots")?;
-        for other in stmt.query_map([], |r| r.get::<_, String>(0))? {
-            let other = other?;
-            if Path::new(&other).starts_with(&path) {
-                return Err(invalid("此目录包含已经连接的目录，请先断开已有连接"));
+        if let Some((id, root_id, root_path, online, needs_volume)) = existing {
+            if !online {
+                tx.execute("UPDATE connected_roots SET available=1,error=NULL WHERE id=?1", [&root_id])?;
+                tx.execute("UPDATE connected_folders SET available=1 WHERE root_id=?1", [&root_id])?;
+                tx.execute("UPDATE connected_entries SET available=1 WHERE folder_id IN
+                    (SELECT id FROM connected_folders WHERE root_id=?1)", [&root_id])?;
             }
-            if path.starts_with(&other) {
-                return Err(invalid("此目录已在连接范围内，请刷新后从文件夹中选择"));
+            if needs_volume {
+                let root_path = Path::new(&root_path);
+                let root_volume = (id != root_id).then(|| volume_identity::inspect_path(root_path)).flatten();
+                if let Some(volume) = if id == root_id { volume } else { root_volume.as_ref() } {
+                    Self::backfill_root_volume_in(&tx, &root_id, root_path, volume)?;
+                }
+            }
+            Self::connect_project_in(&tx, &id, project)?;
+            tx.commit()?;
+            return Ok(ConnectDirectoryResult { id, root_id, recovered: !online });
+        }
+        if let Some((id, old_path)) = offline_match {
+            let unchanged: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM connected_roots WHERE id=?1 AND path=?2 AND available=0)",
+                params![id, old_path], |row| row.get(0),
+            )?;
+            if unchanged {
+                check_relocation_overlap(&tx, &id, path)?;
+                let assets = Self::repoint_tree(&tx, &id, Path::new(&old_path), path, None, volume)?;
+                Self::connect_project_in(&tx, &id, project)?;
+                tx.commit()?;
+                drop(conn);
+                self.rewrite_relocated_references(&assets);
+                return Ok(ConnectDirectoryResult { root_id: id.clone(), id, recovered: true });
+            }
+        }
+        {
+            let mut stmt = tx.prepare("SELECT path FROM connected_roots")?;
+            for other in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                let other = other?;
+                if Path::new(&other).starts_with(path) {
+                    return Err(invalid("此目录包含已经连接的目录，请先断开已有连接"));
+                }
+                if path.starts_with(&other) {
+                    return Err(invalid("此目录已在连接范围内，请刷新后从文件夹中选择"));
+                }
             }
         }
         let id = id();
-        let tx = conn.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO connected_roots(id,path,project_id) VALUES(?1,?2,?3)",
-            params![id, string(&path), project],
+            "INSERT INTO connected_roots(id,path,project_id,volume_id,volume_relative_path) VALUES(?1,?2,?3,?4,?5)",
+            params![id, string(path), project, volume.map(|v| &v.volume_id), volume.map(|v| &v.relative_path)],
         )?;
         tx.execute(
             "INSERT INTO connected_folders(id,root_id,path,name) VALUES(?1,?1,?2,?3)",
-            params![id, string(&path), name(&path)],
+            params![id, string(path), name(path)],
         )?;
         Self::connect_project_in(&tx, &id, project)?;
         tx.commit()?;
-        Ok(id)
+        Ok(ConnectDirectoryResult { root_id: id.clone(), id, recovered: false })
+    }
+
+    fn find_offline_connection(
+        &self, destination: &Path, volume: Option<&VolumeIdentity>,
+    ) -> AppResult<Option<(String, String)>> {
+        let roots = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare(
+                "SELECT id,path,volume_id FROM connected_roots
+                 WHERE available=0 AND (volume_id IS NULL OR volume_relative_path=?1)",
+            )?;
+            let rows = stmt.query_map([volume.map(|v| &v.relative_path)], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?))
+            })?.collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        for legacy in [false, true] {
+            let mut matched = None;
+            for (id, path, stored) in &roots {
+                let mode = match stored {
+                    Some(stored) if !legacy && volume.is_some_and(|v| {
+                        volume_identity::exact_volume_match(stored, &v.volume_id)
+                    }) => RelocateCheck::SameVolumePath,
+                    Some(stored) if !legacy && volume.is_some_and(|v| v.volume_id == *stored) => RelocateCheck::General,
+                    None if legacy && Path::new(path).file_name() == destination.file_name() => RelocateCheck::RequireFingerprint,
+                    _ => continue,
+                };
+                let identity = self.verify_relocate_identity(id, Path::new(path), destination, mode)?;
+                if identity == RelocateIdentity::Verified
+                    || (mode == RelocateCheck::SameVolumePath && identity == RelocateIdentity::Empty)
+                {
+                    if matched.is_some() {
+                        return Ok(None);
+                    }
+                    matched = Some((id.clone(), path.clone()));
+                }
+            }
+            if matched.is_some() {
+                return Ok(matched);
+            }
+        }
+        Ok(None)
+    }
+
+    fn backfill_root_volume_in(
+        conn: &rusqlite::Connection, id: &str, path: &Path, volume: &VolumeIdentity,
+    ) -> AppResult<()> {
+        conn.execute(
+            "UPDATE connected_roots SET volume_id=?3,volume_relative_path=?4
+             WHERE id=?1 AND path=?2 AND volume_id IS NULL",
+            params![id, string(path), volume.volume_id, volume.relative_path],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn backfill_root_volume(&self, id: &str, path: &Path) -> AppResult<()> {
+        if let Some(volume) = volume_identity::inspect_path(path) {
+            Self::backfill_root_volume_in(&self.conn.lock().unwrap(), id, path, &volume)?;
+        }
+        Ok(())
     }
     fn connect_project_in(tx: &rusqlite::Transaction<'_>, folder: &str, project: Option<&str>) -> AppResult<()> {
         let Some(project) = project else {
@@ -698,36 +930,43 @@ impl Database {
         }
         Ok(())
     }
-    fn register_connected_asset(&self, paths: &LibraryPaths, path: &Path, preferred_id: Option<&str>) -> AppResult<Asset> {
+    fn register_connected_asset(
+        &self, paths: &LibraryPaths, path: &Path, preferred_id: Option<&str>,
+        relocation: Option<(&ScanRelocationContext, i64)>,
+    ) -> AppResult<Asset> {
         // Recover a uniquely identifiable original moved outside the app. Never merge two live originals.
         let prepared = Self::prepare_connected_file(path)?;
-        let names = external_files::connection_path_spellings(path, &prepared.path);
-        let known: bool = self.conn.lock().unwrap().query_row(
-            "SELECT EXISTS(SELECT 1 FROM external_asset_paths WHERE path IN (?1,?2,?3)
-                UNION ALL SELECT 1 FROM assets WHERE store_path IN (?1,?2,?3))",
-            names.each_ref(), |row| row.get(0),
-        )?;
-        let candidates: Vec<(String, String)> = {
-            let conn = self.conn.lock().unwrap();
-            let mut stmt=conn.prepare("SELECT a.id,a.store_path FROM assets a JOIN external_assets e ON e.asset_id=a.id WHERE e.fingerprint=?1
-                AND NOT EXISTS(SELECT 1 FROM removed_missing_asset_originals m WHERE m.asset_id=a.id)
-                AND NOT EXISTS(SELECT 1 FROM trashed_asset_originals t WHERE t.asset_id=a.id)")?;
-            let rows = stmt
-                .query_map([&prepared.hash], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<Vec<_>, _>>()?;
-            rows
-        };
-        let missing: Vec<_> = candidates
-            .into_iter()
-            .filter(|(_, p)| !Path::new(p).exists())
-            .collect();
-        if !known && missing.len() == 1 {
-            let (id, old) = &missing[0];
-            if !self.original_under_offline_connection(Path::new(old))? {
-                self.repoint_asset(id, Path::new(old), path)?;
+        if let Some((context, size)) = relocation {
+            let candidates: Vec<(String, String)> = {
+                let conn = self.conn.lock().unwrap();
+                let mut query = conn.prepare_cached(
+                    "SELECT a.id,a.store_path FROM assets a JOIN external_assets e ON e.asset_id=a.id
+                     WHERE e.fingerprint=?1 AND a.size=?2 AND a.store_path IS NOT NULL
+                       AND NOT EXISTS(SELECT 1 FROM removed_missing_asset_originals WHERE asset_id=a.id)
+                       AND NOT EXISTS(SELECT 1 FROM trashed_asset_originals WHERE asset_id=a.id)
+                       AND NOT EXISTS(SELECT 1 FROM connected_entries c WHERE c.asset_id=a.id AND c.is_reference=0 AND c.available=1)",
+                )?;
+                let rows = query.query_map(params![prepared.hash,size], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            let mut missing = candidates.iter().filter(|(_, path)| !Path::new(path).exists());
+            if let Some((asset, old)) = missing.next() {
+                let old = Path::new(old);
+                if missing.next().is_none() && !context.under_offline_roots(old) && !self.scan_path_is_registered(path)? {
+                    self.repoint_asset(asset, old, path)?;
+                }
             }
         }
         self.index_prepared_connected_file(paths, path, preferred_id, prepared)
+    }
+
+    fn scan_path_is_registered(&self, path: &Path) -> AppResult<bool> {
+        let names = external_files::connection_path_spellings(path, path);
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM assets WHERE store_path IN (?1,?2,?3)
+                UNION ALL SELECT 1 FROM external_asset_paths WHERE path IN (?1,?2,?3))",
+            names.each_ref(), |row| row.get(0),
+        )?)
     }
 
     fn scan_path_has_removed_original(&self, path: &Path) -> AppResult<bool> {
@@ -740,22 +979,17 @@ impl Database {
         )?)
     }
 
-    fn scan_relocation_candidate(&self, path: &Path, size: i64) -> AppResult<bool> {
-        let paths = {
-            let conn = self.conn.lock().unwrap();
-            let mut query = conn.prepare_cached("SELECT a.store_path FROM assets a JOIN external_assets e ON e.asset_id=a.id
-                WHERE a.store_path<>?1 AND (a.size=?2 OR a.size IS NULL) AND e.fingerprint<>''
-                AND NOT EXISTS(SELECT 1 FROM removed_missing_asset_originals WHERE asset_id=a.id)
-                AND NOT EXISTS(SELECT 1 FROM trashed_asset_originals WHERE asset_id=a.id)
-                AND NOT EXISTS(SELECT 1 FROM external_asset_paths WHERE path=?1)")?;
-            let rows = query.query_map(params![string(path),size], |r| r.get::<_,String>(0))?;
-            rows.collect::<Result<Vec<_>,_>>()?
-        };
-        for possible in paths {
-            let possible = Path::new(&possible);
-            if !possible.exists() && !self.original_under_offline_connection(possible)? { return Ok(true); }
+    fn scan_relocation_candidate(&self, path: &Path, size: i64, context: &mut Option<ScanRelocationContext>) -> AppResult<bool> {
+        if size > external_files::DEFERRED_FINGERPRINT_BYTES as i64 {
+            return Ok(false);
         }
-        Ok(false)
+        let context = match context {
+            Some(context) => context,
+            None => context.insert(ScanRelocationContext::load(self)?),
+        };
+        let Some(paths) = context.by_size.get(&size) else { return Ok(false); };
+        if self.scan_path_is_registered(path)? { return Ok(false); }
+        Ok(paths.iter().map(Path::new).any(|path| !path.exists() && !context.under_offline_roots(path)))
     }
 
     fn indexed_scan_entries(&self, folder: &str) -> AppResult<HashMap<String, IndexedScanEntry>> {
@@ -1012,9 +1246,10 @@ impl Database {
         let whole_root = matches!(target, ScanTarget::Root { .. });
         let repaired = whole_root && self.repair_connected_folder_paths(root_id)?;
         // Scanners need the registered location, not the catalog's filtered media count.
-        let (root_path, was_available): (String, bool) = self.conn.lock().unwrap().query_row(
-            "SELECT f.path,f.available AND r.available FROM connected_folders f JOIN connected_roots r ON r.id=f.root_id WHERE f.id=?1",
-            [root_id], |row| Ok((row.get(0)?, row.get(1)?)),
+        let (root_path, was_available, needs_volume): (String, bool, bool) = self.conn.lock().unwrap().query_row(
+            "SELECT r.path,f.available AND r.available,r.volume_id IS NULL
+             FROM connected_folders f JOIN connected_roots r ON r.id=f.root_id WHERE f.id=?1",
+            [root_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional()?.ok_or_else(|| invalid("文件夹已不存在，请刷新后重试"))?;
         if !connection_root_readable(Path::new(&root_path)) {
             let changed = self.set_connection_root_available(root_id, Path::new(&root_path), false)?;
@@ -1023,6 +1258,9 @@ impl Database {
             )?;
             progress(if repaired || changed { ScanChange::Root } else { ScanChange::Tick });
             return Err(invalid("连接目录暂不可用，接回原目录后会自动恢复"));
+        }
+        if needs_volume {
+            self.backfill_root_volume(root_id, Path::new(&root_path))?;
         }
         // Only reconciliation of the full connection can finish an offline recovery.
         // The watcher queues it when the registered root becomes readable again.
@@ -1156,6 +1394,7 @@ impl Database {
             if restored > 0 { progress(ScanChange::Folder(&folder_id)); }
             let mut indexed = self.indexed_scan_entries(&folder_id)?;
             let mut video_versions = external_files::ScanVideoVersions::default();
+            let mut relocation_context = None;
             let initial_scan = indexed.is_empty();
             #[cfg(test)]
             let initial_scan = initial_scan && !SCAN_SEQUENTIAL_BASELINE.with(std::cell::Cell::get);
@@ -1180,6 +1419,7 @@ impl Database {
                     // availability, and pending semantic verification for this directory.
                     indexed = self.indexed_scan_entries(&folder_id)?;
                     video_versions = external_files::ScanVideoVersions::default();
+                    relocation_context = None;
                 }
                 let item = match item {
                     Ok(item) => item,
@@ -1265,16 +1505,18 @@ impl Database {
                             return Ok(restored.then(|| folder_id.clone()).into_iter().collect());
                         }
                     }
+                    let mut relocation_candidate = false;
                     if !is_reference {
                         let previous = old.map(|entry| entry.asset_id.clone());
                         let canonical = fs::canonicalize(&file)?;
                         if canonical != file { return Err(invalid("原文件路径已变化，请核对原件位置")); }
+                        relocation_candidate = old.is_none() && self.scan_relocation_candidate(&canonical, size, &mut relocation_context)?;
                         // Recycle/cleanup remove the directory entry but retain the original
                         // in assets. Measure it before any write transaction can restore it.
                         let strict_registry = file.starts_with(&managed_images)
                             || old.is_some_and(|entry| entry.marked_missing)
-                            || (old.is_none() && (self.scan_path_has_removed_original(&canonical)?
-                                || self.scan_relocation_candidate(&file, size)?));
+                            || relocation_candidate
+                            || (old.is_none() && self.scan_path_has_removed_original(&canonical)?);
                         if !strict_registry {
                             let verification = old.and_then(|entry| entry.verification);
                             let needs_hash = size <= external_files::DEFERRED_FINGERPRINT_BYTES as i64 || verification.is_some();
@@ -1299,7 +1541,8 @@ impl Database {
                         };
                         asset
                     } else {
-                        self.register_connected_asset(paths, &file, old.map(|entry| entry.asset_id.as_str()))?
+                        let relocation = relocation_context.as_ref().filter(|_| relocation_candidate).map(|context| (context, size));
+                        self.register_connected_asset(paths, &file, old.map(|entry| entry.asset_id.as_str()), relocation)?
                     };
                     if !is_reference && stamp(&file)? != (size, mtime.clone()) {
                         return Err(invalid("文件正在变化，请稍后刷新"));
@@ -1519,7 +1762,9 @@ impl Database {
         tx.commit()?;
         Ok(())
     }
-    fn rewrite_references_for_assets(&self, asset_ids: &[String]) -> AppResult<()> {
+    fn rewrite_references_for_assets(
+        &self, asset_ids: &[String], rewrite: fn(&Path, &Asset) -> AppResult<()>,
+    ) -> AppResult<()> {
         let mut failed = Vec::new();
         for batch in asset_ids.chunks(2000) {
             let references = {
@@ -1547,7 +1792,7 @@ impl Database {
                 if !asset.store_path.as_deref().is_some_and(|path| Path::new(path).is_file()) {
                     continue;
                 }
-                if let Err(error) = write_reference(Path::new(&path), &asset) {
+                if let Err(error) = rewrite(Path::new(&path), &asset) {
                     tracing::warn!("reference update {id}: {error}");
                     failed.push(name);
                 }
@@ -1562,14 +1807,25 @@ impl Database {
             )))
         }
     }
+
+    fn rewrite_relocated_references(&self, assets: &[String]) {
+        if let Err(error) = self.rewrite_references_for_assets(assets, rewrite_reference_location) {
+            tracing::warn!("relocated reference update: {error}");
+        }
+    }
+
     fn repoint_tree(
-        &self,
-        source: &FolderConnection,
+        tx: &rusqlite::Transaction<'_>,
+        source_id: &str,
+        source_path: &Path,
         destination: &Path,
         target: Option<&FolderConnection>,
+        volume: Option<&VolumeIdentity>,
     ) -> AppResult<Vec<String>> {
-        let conn = self.conn.lock().unwrap();
-        let tx = conn.unchecked_transaction()?;
+        let (root_id, parent_id): (String, Option<String>) = tx.query_row(
+            "SELECT root_id,parent_id FROM connected_folders WHERE id=?1", [source_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
         let folders = {
             let mut stmt = tx.prepare(
                 "WITH RECURSIVE tree(id,path) AS (
@@ -1577,7 +1833,7 @@ impl Database {
                     UNION ALL SELECT f.id,f.path FROM connected_folders f JOIN tree t ON f.parent_id=t.id
                  ) SELECT id,path FROM tree",
             )?;
-            let rows = stmt.query_map([&source.id], |row| {
+            let rows = stmt.query_map([source_id], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?;
             rows.collect::<Result<Vec<_>, _>>()?
@@ -1588,7 +1844,7 @@ impl Database {
         )?;
         for (folder_id, path) in folders {
             let suffix = Path::new(&path)
-                .strip_prefix(&source.path)
+                .strip_prefix(source_path)
                 .map_err(|_| invalid("目录结构已变化"))?;
             let next = if suffix.as_os_str().is_empty() {
                 destination.to_path_buf()
@@ -1607,12 +1863,12 @@ impl Database {
             for (entry_id, asset_id, path, name, is_reference) in rows {
                 let next_file = next.join(name);
                 if !is_reference {
-                    repoint_asset_in(&tx, &asset_id, Path::new(&path), &next_file)?;
+                    repoint_asset_in(tx, &asset_id, Path::new(&path), &next_file)?;
                 }
                 // Moved reference files also need their relative target recalculated.
                 assets.insert(asset_id);
                 tx.execute(
-                    "UPDATE connected_entries SET path=?2 WHERE id=?1",
+                    "UPDATE connected_entries SET path=?2,available=1 WHERE id=?1",
                     params![entry_id, string(&next_file)],
                 )?;
             }
@@ -1623,30 +1879,28 @@ impl Database {
                     string(&next),
                     target
                         .map(|f| f.root_id.as_str())
-                        .unwrap_or(&source.root_id)
+                        .unwrap_or(&root_id)
                 ],
             )?;
         }
         tx.execute(
             "UPDATE connected_folders SET name=?2,parent_id=?3 WHERE id=?1",
             params![
-                source.id,
+                source_id,
                 name(destination),
-                target.map(|f| &f.id).or(source.parent_id.as_ref())
+                target.map(|f| &f.id).or(parent_id.as_ref())
             ],
         )?;
-        if source.parent_id.is_none() {
+        if parent_id.is_none() {
             if target.is_some() {
-                tx.execute("DELETE FROM connected_roots WHERE id=?1", [&source.root_id])?;
+                tx.execute("DELETE FROM connected_roots WHERE id=?1", [&root_id])?;
             } else {
                 tx.execute(
-                    "UPDATE connected_roots SET path=?2,available=1 WHERE id=?1",
-                    params![source.root_id, string(destination)],
+                    "UPDATE connected_roots SET path=?2,available=1,error=NULL,volume_id=?3,volume_relative_path=?4 WHERE id=?1",
+                    params![root_id, string(destination), volume.map(|v| &v.volume_id), volume.map(|v| &v.relative_path)],
                 )?;
             }
         }
-        drop(entries);
-        tx.commit()?;
         Ok(assets.into_iter().collect())
     }
 
@@ -1663,54 +1917,206 @@ impl Database {
         }
         Ok(())
     }
+
+    fn verify_relocate_identity(
+        &self, id: &str, source: &Path, destination: &Path, mode: RelocateCheck,
+    ) -> AppResult<RelocateIdentity> {
+        let originals = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare(
+                "SELECT e.asset_id,e.path,e.size,x.fingerprint
+                 FROM connected_roots r JOIN connected_folders f ON f.root_id=r.id
+                 JOIN connected_entries e ON e.folder_id=f.id
+                 LEFT JOIN external_assets x ON x.asset_id=e.asset_id
+                 WHERE r.id=?1 AND r.path=?2 AND e.is_reference=0",
+            )?;
+            let rows = stmt.query_map(params![id, string(source)], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+                    row.get::<_, Option<i64>>(2)?, row.get::<_, Option<String>>(3)?))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        if originals.is_empty() {
+            return Ok(RelocateIdentity::Empty);
+        }
+        let mut present_with_fp = Vec::new();
+        let mut present_without_fp = Vec::new();
+        for (_, path, size, fingerprint) in originals {
+            let target = destination.join(
+                Path::new(&path).strip_prefix(source).map_err(|_| invalid("目录结构已变化"))?,
+            );
+            let Ok(meta) = fs::symlink_metadata(&target) else { continue; };
+            if !meta.is_file() {
+                continue;
+            }
+            if let Some(fingerprint) = fingerprint.filter(|hash| !hash.is_empty()) {
+                present_with_fp.push((target, meta.len(), size, fingerprint));
+            } else {
+                present_without_fp.push((target, meta.len(), size));
+            }
+        }
+        if present_with_fp.is_empty() {
+            return Ok(if present_without_fp.is_empty() {
+                RelocateIdentity::Missing
+            } else if mode != RelocateCheck::RequireFingerprint
+                && present_without_fp.iter().any(|(target, len, size)| {
+                    i64::try_from(*len).ok().zip(*size).is_some_and(|(len, size)| len == size)
+                        && registered_file(target)
+                })
+            {
+                RelocateIdentity::Verified
+            } else {
+                RelocateIdentity::Mismatch
+            });
+        }
+
+        present_with_fp.sort_unstable_by(|left, right| (left.1, &left.0).cmp(&(right.1, &right.0)));
+        let samples: Vec<_> = if mode == RelocateCheck::SameVolumePath {
+            present_with_fp.iter().take(3).collect()
+        } else {
+            // Prefer distinct directories within each size band, so a lone large
+            // video doesn't run before an abundance of small originals.
+            let small = present_with_fp.partition_point(|(_, len, _, _)| *len <= external_files::DEFERRED_FINGERPRINT_BYTES);
+            let (small, large) = present_with_fp.split_at(small);
+            let mut samples = Vec::new();
+            let mut seen = HashSet::new();
+            for group in [small, large] {
+                let (first, repeats): (Vec<_>, Vec<_>) = group.iter()
+                    .partition(|entry| seen.insert(entry.0.parent()));
+                samples.extend(first.into_iter().chain(repeats).take(16 - samples.len()));
+                if samples.len() == 16 { break; }
+            }
+            samples
+        };
+        let (mut matched, mut mismatched, mut hashed_bytes) = (0, 0, 0u64);
+        for (target, len, size, fingerprint) in samples {
+            if size.is_some_and(|size| Some(size) != i64::try_from(*len).ok()) || !registered_file(target) {
+                mismatched += 1;
+                continue;
+            }
+            match external_files::fingerprint(target) {
+                Ok(actual) => {
+                    hashed_bytes = hashed_bytes.saturating_add(*len);
+                    if actual == *fingerprint { matched += 1; } else { mismatched += 1; }
+                }
+                Err(_) => mismatched += 1,
+            }
+            if matched >= 3 && hashed_bytes >= 64 * 1024 * 1024 && matched > mismatched {
+                break;
+            }
+        }
+        Ok(if matched > mismatched { RelocateIdentity::Verified } else { RelocateIdentity::Mismatch })
+    }
+
+    pub(crate) fn try_auto_rebind_offline_root(
+        &self, id: &str, old_path: &Path, volume_id: &str, relative_path: &str,
+    ) -> AppResult<Option<PathBuf>> {
+        self.try_auto_rebind_offline_root_using(
+            id, old_path, volume_id, relative_path, &volume_identity::mounted_local_volumes(),
+            |path, expected| volume_identity::inspect_path(path).is_some_and(|actual| {
+                actual.volume_id == expected.volume_id && actual.relative_path == expected.relative_path
+            }),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn try_auto_rebind_offline_root_with(
+        &self, id: &str, old_path: &Path, volume_id: &str, relative_path: &str, mounted: &[MountedVolume],
+    ) -> AppResult<Option<PathBuf>> {
+        self.try_auto_rebind_offline_root_using(id, old_path, volume_id, relative_path, mounted, |_, _| true)
+    }
+
+    fn try_auto_rebind_offline_root_using(
+        &self, id: &str, old_path: &Path, volume_id: &str, relative_path: &str,
+        mounted: &[MountedVolume], volume_still_mounted: impl FnOnce(&Path, &VolumeIdentity) -> bool,
+    ) -> AppResult<Option<PathBuf>> {
+        let candidates = volume_identity::match_volume_candidates(volume_id, mounted);
+        let [volume] = candidates.as_slice() else { return Ok(None); };
+        let mut candidate = volume.mount_root.clone();
+        if !relative_path.is_empty() {
+            for part in relative_path.split('/') {
+                let mut components = Path::new(part).components();
+                if !matches!(components.next(), Some(std::path::Component::Normal(name)) if name == part)
+                    || components.next().is_some()
+                {
+                    return Ok(None);
+                }
+                candidate.push(part);
+            }
+        }
+        if !connection_root_readable(&candidate) || connection_root_readable(old_path) {
+            return Ok(None);
+        }
+        let candidate = registered_path_spelling(&candidate);
+        if relocation_overlap(&self.conn.lock().unwrap(), id, &candidate)?.is_some() {
+            return Ok(None);
+        }
+        let exact = volume_identity::exact_volume_match(volume_id, &volume.volume_id);
+        let mode = if exact { RelocateCheck::SameVolumePath } else { RelocateCheck::General };
+        match self.verify_relocate_identity(id, old_path, &candidate, mode)? {
+            RelocateIdentity::Verified => (),
+            RelocateIdentity::Empty if exact
+                && (relative_path.is_empty() || old_path.file_name() == candidate.file_name()) => (),
+            _ => return Ok(None),
+        }
+        let identity = VolumeIdentity { volume_id: volume.volume_id.clone(), relative_path: relative_path.into() };
+        if !volume_still_mounted(&candidate, &identity) || !connection_root_readable(&candidate)
+            || connection_root_readable(old_path)
+        {
+            return Ok(None);
+        }
+        let conn = self.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction()?;
+        if !root_still_at(&tx, id, old_path)? || relocation_overlap(&tx, id, &candidate)?.is_some() {
+            return Ok(None);
+        }
+        let assets = Self::repoint_tree(&tx, id, old_path, &candidate, None, Some(&identity))?;
+        tx.commit()?;
+        drop(conn);
+        self.rewrite_relocated_references(&assets);
+        Ok(Some(candidate))
+    }
+
     pub fn relocate_connected_directory(&self, id: &str, path: &Path) -> AppResult<()> {
         let folder = self.connected_folder(id)?;
         if folder.parent_id.is_some() {
             return Err(invalid("请选择连接的根目录重新定位"));
         }
         let destination = directory(path)?;
-        // Verify every known original before changing identity mappings.
-        let originals = {
+        let old_path = Path::new(&folder.path);
+        let volume = volume_identity::inspect_path(&destination);
+        let mode = {
             let conn = self.conn.lock().unwrap();
-            let mut stmt = conn.prepare(
-                "WITH RECURSIVE tree(id) AS (
-                    SELECT ?1 UNION ALL SELECT f.id FROM connected_folders f JOIN tree t ON f.parent_id=t.id
-                 )
-                 SELECT e.asset_id,e.path FROM tree CROSS JOIN connected_entries e ON e.folder_id=tree.id
-                 WHERE e.is_reference=0",
+            check_relocation_overlap(&conn, id, &destination)?;
+            let (previous_id, previous_relative): (Option<String>, Option<String>) = conn.query_row(
+                "SELECT volume_id,volume_relative_path FROM connected_roots WHERE id=?1", [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            let rows = stmt.query_map([id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?;
-            rows.collect::<Result<Vec<_>, _>>()?
+            if volume.as_ref().is_some_and(|volume| {
+                previous_id.as_deref().is_some_and(|id| volume_identity::exact_volume_match(id, &volume.volume_id))
+                    && previous_relative.as_deref() == Some(volume.relative_path.as_str())
+            }) {
+                RelocateCheck::SameVolumePath
+            } else {
+                RelocateCheck::General
+            }
         };
-        for (asset_id, path) in originals {
-            let path = Path::new(&path);
-            let target = destination.join(
-                path.strip_prefix(&folder.path).map_err(|_| invalid("目录结构已变化"))?,
-            );
-            if path.is_file() {
-                self.complete_connected_fingerprint(&asset_id)?;
-            }
-            let expected: Option<String> = self
-                .conn
-                .lock()
-                .unwrap()
-                .query_row(
-                    "SELECT fingerprint FROM external_assets WHERE asset_id=?1",
-                    [&asset_id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let expected = expected.filter(|hash| !hash.is_empty())
-                .or_else(|| external_files::fingerprint(path).ok())
-                .ok_or_else(|| invalid("原文件缺少校验信息，无法确认新位置"))?;
-            if external_files::fingerprint(&target)? != expected {
-                return Err(invalid("新位置与原文件内容不一致，未重新定位"));
-            }
+        match self.verify_relocate_identity(id, old_path, &destination, mode)? {
+            RelocateIdentity::Missing => return Err(invalid("所选文件夹中未找到原已索引的素材，请确认是否选对了原文件夹")),
+            RelocateIdentity::Mismatch => return Err(invalid("新位置与原文件内容不一致，未重新定位")),
+            RelocateIdentity::Empty | RelocateIdentity::Verified => (),
         }
-        let assets = self.repoint_tree(&folder, &destination, None)?;
-        self.rewrite_references_for_assets(&assets)
+        let conn = self.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction()?;
+        if !root_still_at(&tx, id, old_path)? {
+            return Err(invalid("目录结构已变化"));
+        }
+        check_relocation_overlap(&tx, id, &destination)?;
+        let assets = Self::repoint_tree(&tx, id, old_path, &destination, None, volume.as_ref())?;
+        tx.commit()?;
+        drop(conn);
+        self.rewrite_relocated_references(&assets);
+        Ok(())
     }
     fn move_connected_tree(
         &self,
@@ -1722,10 +2128,18 @@ impl Database {
         self.complete_fingerprints_before_directory_move(path)?;
         let mut assets = Vec::new();
         move_path_with(path, destination, || {
-            assets = self.repoint_tree(source, destination, target)?;
+            let volume = if source.parent_id.is_none() && target.is_none() {
+                volume_identity::inspect_path(destination)
+            } else {
+                None
+            };
+            let conn = self.conn.lock().unwrap();
+            let tx = conn.unchecked_transaction()?;
+            assets = Self::repoint_tree(&tx, &source.id, path, destination, target, volume.as_ref())?;
+            tx.commit()?;
             Ok(())
         })?;
-        self.rewrite_references_for_assets(&assets)
+        self.rewrite_references_for_assets(&assets, write_reference)
     }
     pub fn rename_connected_directory(&self, id: &str, value: &str) -> AppResult<()> {
         let folder = self.writable_connection(id)?;
@@ -2083,7 +2497,7 @@ impl Database {
         if entry.is_reference {
             Ok(())
         } else {
-            self.rewrite_references_for_assets(&[entry.asset_id])
+            self.rewrite_references_for_assets(&[entry.asset_id], write_reference)
         }
     }
     pub fn trash_connection_entries(&self, ids: &[String]) -> AppResult<()> {
@@ -2424,13 +2838,15 @@ fn repoint_asset_in(
     old: &Path,
     new: &Path,
 ) -> AppResult<()> {
-    let conflict: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM external_asset_paths WHERE path=?1 AND asset_id<>?2)",
-        params![string(new), id],
-        |r| r.get(0),
-    )?;
-    if conflict {
-        return Err(invalid("目标路径仍关联另一份素材，请使用其他名称"));
+    if old != new {
+        let conflict: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM external_asset_paths WHERE path=?1 AND asset_id<>?2)",
+            params![string(new), id],
+            |r| r.get(0),
+        )?;
+        if conflict {
+            return Err(invalid("目标路径仍关联另一份素材，请使用其他名称"));
+        }
     }
     record_asset_move(tx, id, old, new)
 }
