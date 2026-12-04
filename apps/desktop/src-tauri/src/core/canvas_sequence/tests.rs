@@ -449,7 +449,7 @@ fn upgrades_populated_0065_database_and_preserves_old_payload_and_workflow() {
     assert_eq!(
         conn.query_row("pragma user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        68
+        69
     );
     assert_eq!(
         conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
