@@ -18,10 +18,7 @@ pub(super) fn specs() -> Vec<Value> {
 }
 
 pub(super) fn supported(name: &str) -> bool {
-    matches!(
-        name,
-        "list_canvas_cards" | "read_canvas_cards" | "clone_canvas_cards"
-    )
+    matches!(name, "read_canvas_cards" | "clone_canvas_cards")
 }
 
 fn encode_canvas_image_preview(db: &Database, asset_id: &str) -> AppResult<String> {
@@ -110,20 +107,6 @@ pub(super) async fn perform_for_codex(
     args: &Value,
 ) -> AppResult<Value> {
     match tool {
-        "list_canvas_cards" => {
-            let db_clone = db.clone();
-            let (c, t, a) = (chat.to_owned(), turn.to_owned(), args.clone());
-            let result = tokio::task::spawn_blocking(move || {
-                let conn = db_clone.conn.lock().unwrap();
-                canvas::list_cards(&conn, &c, &t, &a)
-            })
-            .await
-            .map_err(|e| AppError::Other(format!("读取画布卡片失败：{e}")))??;
-            Ok(json!({
-                "contentItems": [{ "type": "inputText", "text": result.to_string() }],
-                "success": true
-            }))
-        }
         "read_canvas_cards" => {
             let db_clone = db.clone();
             let (c, t, a) = (chat.to_owned(), turn.to_owned(), args.clone());
@@ -187,16 +170,6 @@ pub(super) async fn perform_for_dsh(
     args: &Value,
 ) -> AppResult<Value> {
     match tool {
-        "list_canvas_cards" => {
-            let db_clone = db.clone();
-            let (c, t, a) = (chat.to_owned(), turn.to_owned(), args.clone());
-            tokio::task::spawn_blocking(move || {
-                let conn = db_clone.conn.lock().unwrap();
-                canvas::list_cards(&conn, &c, &t, &a)
-            })
-            .await
-            .map_err(|e| AppError::Other(format!("读取画布卡片失败：{e}")))?
-        }
         "read_canvas_cards" => {
             let db_clone = db.clone();
             let (c, t, a) = (chat.to_owned(), turn.to_owned(), args.clone());

@@ -950,14 +950,15 @@ fn dsh_local_preset_embeds_canvas_tools_independently_of_sequence_endpoint() {
     let dir = tempfile::tempdir().unwrap();
     let handshake = dir.path().join("current.json");
     let source = preset_source(&handshake);
-    for tool in ["create_canvas_cards", "list_canvas_cards", "read_canvas_cards", "clone_canvas_cards"] {
+    for tool in ["create_canvas_cards", "read_canvas_cards", "clone_canvas_cards"] {
         assert!(source.contains(tool), "profile preset missing {tool}");
     }
+    assert!(!source.contains("list_canvas_cards"));
     assert!(source.contains("sequenceNames.has(tool.name)"));
     assert!(source.contains("...canvasTools.map(t => t.name)"));
 
     let legacy = preset_source_for_turn("http://127.0.0.1:9999/cards", "tok", "sess");
-    assert!(legacy.contains("list_canvas_cards"));
+    assert!(!legacy.contains("list_canvas_cards"));
     assert!(legacy.contains("read_canvas_cards"));
     assert!(legacy.contains("clone_canvas_cards"));
 }

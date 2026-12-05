@@ -750,6 +750,26 @@ pub(crate) fn validate(document: &Value) -> AppResult<HashSet<String>> {
                 }
             }
         }
+        if let Some(recipe_cards) = node.get("recipeCardIds") {
+            let invalid = || current.error("recipeCardIds");
+            if current.kind != WorkflowKind::Agent {
+                return Err(invalid());
+            }
+            let items = recipe_cards
+                .as_array()
+                .filter(|items| items.len() <= 24)
+                .ok_or_else(invalid)?;
+            let mut unique = HashSet::new();
+            for item in items {
+                let id = item
+                    .as_str()
+                    .filter(|id| !id.trim().is_empty() && *id != current.id)
+                    .ok_or_else(invalid)?;
+                if !unique.insert(id) {
+                    return Err(invalid());
+                }
+            }
+        }
         let parked_r2v = node
             .get("savedComfyR2V")
             .map(|parked| {
@@ -1198,4 +1218,50 @@ pub(crate) fn validate(document: &Value) -> AppResult<HashSet<String>> {
         }
     }
     Ok(assets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn workflow_node(id: &str, kind: &str) -> Value {
+        json!({
+            "id": id,
+            "kind": kind,
+            "action": "describe",
+            "x": 100.0,
+            "y": 100.0,
+            "prompt": "",
+            "provider": "jimeng",
+            "trigger": false,
+            "inputs": {},
+            "outputs": {},
+            "outputPorts": []
+        })
+    }
+
+    #[test]
+    fn recipe_card_ids_validates_agent_only_unique_bounded_non_self() {
+        let mut agent = workflow_node("agent-1", "agent");
+        agent["recipeCardIds"] = json!(["gen-1", "note-1"]);
+        let gen = workflow_node("gen-1", "generation");
+        assert!(validate(&json!({ "schema_version": 1, "nodes": [agent, gen] })).is_ok());
+
+        let mut bad_kind = workflow_node("gen-2", "generation");
+        bad_kind["recipeCardIds"] = json!(["gen-1"]);
+        assert!(validate(&json!({ "schema_version": 1, "nodes": [bad_kind] })).is_err());
+
+        for bad in [
+            json!("not-array"),
+            json!([""]),
+            json!(["   "]),
+            json!(["agent-1"]),
+            json!(["a", "a"]),
+            json!((0..25).map(|i| format!("c-{i}")).collect::<Vec<_>>()),
+        ] {
+            let mut node = workflow_node("agent-1", "agent");
+            node["recipeCardIds"] = bad;
+            assert!(validate(&json!({ "schema_version": 1, "nodes": [node] })).is_err());
+        }
+    }
 }

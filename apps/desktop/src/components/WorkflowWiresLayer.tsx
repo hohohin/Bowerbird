@@ -53,6 +53,7 @@ interface WireLayerProps {
   cursor: MutableRefObject<{ x: number; y: number; }>;
   automatic: AutomaticGesture | null;
   connectionMenu: ConnectionMenuState | null;
+  highlightedRecipe: { agentId: string; cardIds: string[] } | null;
 }
 
 export const WorkflowWiresLayer = memo(function WorkflowWiresLayer({
@@ -60,7 +61,7 @@ export const WorkflowWiresLayer = memo(function WorkflowWiresLayer({
   graphById, embeddedPoint, visibleGraphNodeIds, materialById, cardPoint, cardMounted, wireSelected,
   hiddenWorkflowSessions, sessionOwners, sessionOutputsBySessionId, outputPath, groupById, renderedNodes, frames, sourcePoint, displayPoint,
   portRect, scopedPoint, nodeDiagnostic, chooseDisconnect, pending, connection, draftElement,
-  toBoardPoint, cursor, automatic, connectionMenu,
+  toBoardPoint, cursor, automatic, connectionMenu, highlightedRecipe,
 }: WireLayerProps) {
   const automaticWires = new Set<string>();
   return (
@@ -143,6 +144,14 @@ export const WorkflowWiresLayer = memo(function WorkflowWiresLayer({
         const from = cardPoint(node.id, "output"), to = id ? scopedPoint(id, "input", target.cellId) : null;
         return from && to && <path key={connectionId} data-auto-connection={connectionId} data-workflow-target={target.nodeId} data-workflow-pending="" className="is-automatic" {...dragWire(from, to)} />;
       })}
+      {highlightedRecipe && (() => {
+        const to = cardPoint(highlightedRecipe.agentId, "input");
+        if (!to) return null;
+        return highlightedRecipe.cardIds.map(id => {
+          const from = cardPoint(id, "output");
+          return from && cardMounted(from.owner) && <path key={`recipe-${id}`} className="is-recipe-preview" d={path(from, to)} />;
+        });
+      })()}
       {connection && (() => { const from = sourcePoint(connection); return from && <path ref={draftElement} className="is-draft" d={path(from, toBoardPoint(cursor.current.x, cursor.current.y))} />; })()}
       {automatic?.dragged && !connectionMenu && (() => { const anchor = automatic.completion?.anchor ?? scopedPoint(automatic.id, automatic.side, automatic.scope) ?? toBoardPoint(automatic.start.x, automatic.start.y), point = toBoardPoint(cursor.current.x, cursor.current.y); return <path ref={draftElement} className="is-draft" data-workflow-completion-draft={automatic.completion ? "" : undefined} d={automatic.side === "output" ? path(anchor, point) : path(point, anchor)} />; })()}
     </svg>

@@ -78,10 +78,11 @@ export type AutomaticTarget = { nodeId?: string; canvasNodeId?: string; cellId?:
 export type PendingConnectionCard = {
   projectId: string; node: WorkflowNode; inputs: WorkflowNode["inputs"]; target: AutomaticTarget; connectionId: string;
 };
-export type AutomaticGesture = { id: string; side: "input" | "output"; outputs: AutomaticOutput[]; target: AutomaticTarget;
+export type AutomaticGesture = { id: string; side: "input" | "output"; outputs: AutomaticOutput[]; sourceCardIds?: string[]; target: AutomaticTarget;
   start: { x: number; y: number }; dragged: boolean; latest?: boolean; scope?: string; trigger?: HTMLElement | null;
   completion?: { pointerId: number; anchor: { x: number; y: number } } };
 export type VideoReferenceTarget = { output: AutomaticOutput; target: AutomaticTarget; created?: WorkflowNode };
-export type ConnectionMenuState = { gesture: AutomaticGesture; x: number; y: number; video?: VideoReferenceTarget };
+export type AgentImportTarget = { sourceCardIds: string[]; outputs: AutomaticOutput[]; target: AutomaticTarget; created?: WorkflowNode; dataError: string | null };
+export type ConnectionMenuState = { gesture: AutomaticGesture; x: number; y: number; video?: VideoReferenceTarget; agentImport?: AgentImportTarget };
 export type H3RunChoice = "optimize" | "original" | "previous";
 export type WorkflowLayerStore = Pick<ReturnType<typeof useStore.getState>, "visualProfiles" | "activeGenProvider" | "defaultProvider" | "setDefaultProvider" | "codexHealth" | "dreaminaHealth" | "cloudAuth" | "cloudEntitlement" | "openVisualProfile">;

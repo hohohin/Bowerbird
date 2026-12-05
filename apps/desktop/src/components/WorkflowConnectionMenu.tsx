@@ -27,12 +27,13 @@ const CONNECTION_CARDS: ConnectionCardOption[] = [
   { label: "视觉规范", kind: "visual-profile" }, { label: "角色声音", kind: "voice" },
 ];
 
-export function WorkflowConnectionMenu({ x, y, direction, trigger, video, onClose, newCardError, createCard, existingCards, note }: {
+export function WorkflowConnectionMenu({ x, y, direction, trigger, video, agentImport, onClose, newCardError, createCard, existingCards, note }: {
   x: number;
   y: number;
   direction?: "input" | "output";
   trigger?: HTMLElement | null;
   video?: { error: (mode?: VideoReferenceMode) => string | null; choose: (mode?: VideoReferenceMode) => void };
+  agentImport?: { cardCount: number; dataError: string | null; chooseMedia: () => void; chooseCards: () => void };
   onClose: () => void;
   newCardError?: (option: ConnectionCardOption) => string | null;
   createCard: (option: ConnectionCardOption) => void;
@@ -40,9 +41,19 @@ export function WorkflowConnectionMenu({ x, y, direction, trigger, video, onClos
   note?: { cells: CanvasNotePayload["cells"]; selectScope: (cellId?: string) => void; latest?: boolean; toggleLatest: () => void };
 }) {
   return <ContextMenu x={x} y={y}
-    label={video ? "引用视频" : direction === "output" ? "添加下游" : direction === "input" ? "添加上游" : "新建卡片"}
-    trigger={video ? trigger : undefined} onClose={onClose}>
-    {video ? VIDEO_REFERENCE_OPTIONS.map(({ label, mode }) => {
+    label={agentImport ? "导入到 Agent" : video ? "引用视频" : direction === "output" ? "添加下游" : direction === "input" ? "添加上游" : "新建卡片"}
+    trigger={agentImport || video ? trigger : undefined} onClose={onClose}>
+    {agentImport ? <>
+      <button role="menuitem" className="app-context-item px-2 py-1.5"
+        disabled={!!agentImport.dataError}
+        title={agentImport.dataError ? userErrorMessage(agentImport.dataError, "所选卡片暂无可连接的结果素材") : "连接卡片产出的图片、视频或文本结果"}
+        onClick={agentImport.chooseMedia}>导入结果素材</button>
+      <button role="menuitem" className="app-context-item px-2 py-1.5"
+        title={`导入这 ${agentImport.cardCount} 张卡片的配置与提示词作为可复用配方`}
+        onClick={agentImport.chooseCards}>
+        {agentImport.cardCount > 1 ? `导入生成卡片（${agentImport.cardCount} 张）` : "导入生成卡片"}
+      </button>
+    </> : video ? VIDEO_REFERENCE_OPTIONS.map(({ label, mode }) => {
       const error = video.error(mode);
       return <button key={label} role="menuitem" className="app-context-item px-2 py-1.5" disabled={!!error} title={error ?? undefined}
         onClick={() => video.choose(mode)}>{label}</button>;

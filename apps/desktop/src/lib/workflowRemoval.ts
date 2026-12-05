@@ -10,12 +10,17 @@ export function removeWorkflowNodes(nodes: WorkflowNode[], removedIds: Iterable<
   let remaining = nodes;
   for (const id of removed) remaining = invalidateWorkflow(remaining, id);
   for (;;) {
-    remaining = remaining.filter(node => !removed.has(node.id)).map(node => ({ ...node,
-      inputs: remainingInputs(node.inputs),
-      ...(node.savedComfyAudio && { savedComfyAudio: node.savedComfyAudio.filter(binding =>
-        !binding.nodeId || (!removed.has(binding.nodeId) && (!binding.videoAudio || knownIds.has(binding.nodeId)))) }),
-      ...(node.savedComfyR2V && { savedComfyR2V: remainingInputs(node.savedComfyR2V) }),
-    }));
+    remaining = remaining.filter(node => !removed.has(node.id)).map(node => {
+      const nextRecipeIds = node.recipeCardIds?.filter(id => !removed.has(id));
+      return {
+        ...node,
+        inputs: remainingInputs(node.inputs),
+        ...(node.recipeCardIds !== undefined && { recipeCardIds: nextRecipeIds?.length ? nextRecipeIds : undefined }),
+        ...(node.savedComfyAudio && { savedComfyAudio: node.savedComfyAudio.filter(binding =>
+          !binding.nodeId || (!removed.has(binding.nodeId) && (!binding.videoAudio || knownIds.has(binding.nodeId)))) }),
+        ...(node.savedComfyR2V && { savedComfyR2V: remainingInputs(node.savedComfyR2V) }),
+      };
+    });
     const emptyWriters = remaining.filter(node => node.kind === "text" && node.textTarget && !Object.values(node.inputs).flat().length);
     if (!emptyWriters.length) return remaining;
     for (const writer of emptyWriters) removed.add(writer.id);

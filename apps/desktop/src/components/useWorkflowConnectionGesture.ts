@@ -44,7 +44,7 @@ interface WorkflowConnectionGestureBindings {
   hoveredMaterialRef: React.MutableRefObject<string | null>;
   inputText: (nodeId: string, cellId?: string, disconnect?: boolean, inputType?: "text" | "image" | "auto", point?: { x: number; y: number; }, keyboard?: boolean) => void;
   onSelect: (id: string, additive?: boolean) => void;
-  receiverError: (outputs: AutomaticOutput[], target: AutomaticTarget, created?: WorkflowNode) => string | null;
+  receiverError: (outputs: AutomaticOutput[], target: AutomaticTarget, created?: WorkflowNode, gesture?: AutomaticGesture) => string | null;
   setArmed: React.Dispatch<React.SetStateAction<boolean>>;
   setConnection: React.Dispatch<React.SetStateAction<Connection | null>>;
   setConnectionHover: React.Dispatch<React.SetStateAction<{ id: string; error: string | null; } | null>>;
@@ -71,7 +71,7 @@ function gestureHandlers({
     } else if (id) {
       const outputs = gestureOutputs(gesture, id);
       const receiver = gesture.side === "output" ? automaticTarget(id) : gesture.target;
-      const error = id === gesture.id ? "不能连接卡片自身" : receiverError(outputs, receiver);
+      const error = id === gesture.id ? "不能连接卡片自身" : receiverError(outputs, receiver, undefined, gesture);
       if (error && (id === gesture.id || !singleVideoOutput(outputs))) { clearAutomatic(); notifyError(null, error); }
       else chooseAutomaticReceiver(gesture, outputs, receiver, { x: event.clientX, y: event.clientY });
     } else if (element?.closest(".canvas-stage") && !element.closest(".canvas-toolbar,.canvas-creation-dock,[role=menu]")) {
@@ -106,7 +106,7 @@ function gestureHandlers({
       const completion = dragging && gesture.completion ? completionDropTarget(element, gesture.id) : null;
       const next = gesture.completion ? completion && { id: completion.shownId, error: completion.error }
         : dragging && id && id !== gesture.id ? { id, error: receiverError(gestureOutputs(gesture, id),
-          gesture.side === "output" ? automaticTarget(id) : gesture.target) } : null;
+          gesture.side === "output" ? automaticTarget(id) : gesture.target, undefined, gesture) } : null;
       if (next?.id !== connectionHoverRef.current?.id || next?.error !== connectionHoverRef.current?.error) {
         connectionHoverRef.current = next; setConnectionHover(next);
       }

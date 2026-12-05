@@ -1,6 +1,6 @@
 import { copyComfyDiagnostic } from "../lib/comfyVideo";
-import { memo, useMemo } from "react";
-import { Clapperboard, Images, MessageCirclePlus, Play, Square, X, Copy, CopyPlus, ImagePlus, Pin, PinOff } from "lucide-react";
+import { memo, useEffect, useMemo, useState } from "react";
+import { ChevronDown, ChevronRight, Clapperboard, Images, Layers, MessageCirclePlus, Play, Square, X, Copy, CopyPlus, ImagePlus, Pin, PinOff } from "lucide-react";
 import { AgentCardConversation } from "./AgentCardConversation";
 import { AgentCardQuestion } from "./AgentCardQuestion";
 import { AgentChatControls } from "./AgentChatControls";
@@ -25,6 +25,7 @@ import { WorkflowTriggerCard } from "./WorkflowTriggerCard";
 import { CardComfyEnvironment, WindingKey, WORKFLOW_CARD_PRESENTATION, disconnectKey } from "./WorkflowLayerPresentation";
 import { api } from "../lib/api";
 import { isAudioPath } from "../lib/audioMedia";
+import { readCanvasNote } from "../lib/canvasNotes";
 import { cloneCanvasClipboard } from "../lib/canvasClipboard";
 import { exceedsCanvasDragThreshold } from "../lib/canvasLogic";
 import { effectiveDefaultGenerationProvider } from "../lib/entitlement";
@@ -34,7 +35,7 @@ import {
   generationInputNode, generationReferencePreviewOrder, h3CardDraft, h3DraftStale, h3OriginalPrompt, h3PromptPatch,
   h3RunReferences, invalidateWorkflow, isH3ImageCard, isWorkflowGenerationResult, lastGenerationRunInput, selectWorkflowVideoProvider,
   workflowCardWidth, workflowCompletionOutput, workflowDisconnectId, workflowFrameLabel, workflowInputs, workflowInputValues, workflowNodeRun,
-  workflowOutputs, workflowRuns, workflowVideoAudioLabel, WORKFLOW_TRIGGER_GEOMETRY, type CanvasWorkflow, type WorkflowInput, type WorkflowLoopItem,
+  workflowOutputs, workflowRuns, workflowTitle, workflowVideoAudioLabel, WORKFLOW_TRIGGER_GEOMETRY, type CanvasWorkflow, type WorkflowInput, type WorkflowLoopItem,
   type WorkflowNode, type WorkflowPort, type WorkflowRun, type WorkflowValue,
 } from "../lib/canvasWorkflow";
 import type { CanvasWorkflowController } from "../lib/canvasWorkflowRuntime";
@@ -75,7 +76,9 @@ export interface WorkflowCardContext {
   h3ReferencePending: (input: WorkflowInput) => boolean;
   onUndoGenerationConnection: (nodeId: string) => boolean;
   loadAssets: (ids: string[]) => Promise<Asset[]>;
+  materialById: Map<string, import("./WorkflowLayerTypes").MaterialAnchor>;
   nodeById: Map<string, WorkflowNode>;
+  onHoverRecipeCards: (agentId: string, cardIds: string[] | null) => void;
   placedAudioAssets: Set<string>;
   profiles: VisualProfileSummary[];
   projectId: string;
@@ -167,7 +170,7 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
   videoJobActive, providerIssue, loopProviderIssues, loopPreview, failureKey, failureDismissed, failureDiagnostic, getChatCardDefaults,
 }: WorkflowCardItemProps) {
   const {
-    assetById, assets, cardElements, cardNames, controller, document, graphById, graphNodes, h3AutoOptimize, savingH3Preference, setSavingH3Preference, h3ReferencePending, onUndoGenerationConnection, loadAssets, nodeById, placedAudioAssets,
+    assetById, assets, cardElements, cardNames, controller, document, graphById, graphNodes, h3AutoOptimize, savingH3Preference, setSavingH3Preference, h3ReferencePending, onUndoGenerationConnection, loadAssets, materialById, nodeById, onHoverRecipeCards, placedAudioAssets,
     profiles, projectId, state, agentDetailPress, automaticRef, connectionRef,
     automaticButton, beginCompletionDrag, chooseDisconnect, disconnectAutomatic, disconnectReference, edit, gearButton, h3ReferenceAssets,
     inputImages, keyButton, handle, handleAgentCard, locateIssue, moveReference, nameEditor, onDragEnd, onDragMove, onDragStart, onNodeMenu,
@@ -219,6 +222,49 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
   const continueWorkflow = activeWorkflow?.status === "waiting" && !Object.values(activeWorkflow.steps).some(step => step.status === "failed")
     && (activeWorkflow.order.find(id => activeWorkflow.steps[id].status !== "done")
       ?? (activeWorkflow.triggerQueue?.length ? activeWorkflow.startId : null)) === node.id;
+  const [recipeOpen, setRecipeOpen] = useState(false);
+  const liveRecipeCards = useMemo(() => {
+    if (node.kind !== "agent" || !node.recipeCardIds?.length) return [];
+    const items: { id: string; title: string; kindLabel: string }[] = [];
+    for (const id of node.recipeCardIds) {
+      const wf = nodeById.get(id);
+      if (wf && wf.kind !== "text") {
+        const kindLabel = wf.kind === "generation" ? (wf.generation?.media === "video" ? "视频生成" : "图片生成")
+          : wf.kind === "comfy-video" ? "H3 视频"
+            : wf.kind === "instruction" ? "指令"
+              : wf.kind === "trigger" ? "触发器"
+                : wf.kind === "loop" ? "循环"
+                  : wf.kind === "voice" ? "角色声音"
+                    : wf.kind === "visual-profile" ? "视觉规范"
+                      : wf.kind === "agent" ? "Agent"
+                        : "工作流";
+        items.push({ id, title: cardNames[id] ?? workflowTitle(wf), kindLabel });
+        continue;
+      }
+      const native = graphById.get(id);
+      if (native?.kind === "note") {
+        const note = readCanvasNote(native);
+        if (note.note_type === "section") continue;
+        const kindLabel = note.note_type === "document" ? "文档" : note.note_type === "bubble" ? "气泡" : "内容";
+        items.push({ id, title: cardNames[id] ?? note.title ?? "内容卡片", kindLabel });
+        continue;
+      }
+      const material = materialById.get(id);
+      if (native?.kind === "asset" || material) {
+        const kindLabel = material?.groupId ? "素材组" : material?.video ? "视频" : material?.audio ? "音频" : "图片";
+        const asset = (native?.assetId ?? material?.assetId) ? assetById.get((native?.assetId ?? material?.assetId)!) : undefined;
+        items.push({ id, title: cardNames[id] ?? asset?.name ?? "素材", kindLabel });
+      }
+    }
+    return items;
+  }, [node.kind, node.recipeCardIds, nodeById, graphById, materialById, cardNames, assetById]);
+  useEffect(() => () => { onHoverRecipeCards(node.id, null); }, [node.id, onHoverRecipeCards]);
+  useEffect(() => {
+    if (!liveRecipeCards.length) {
+      setRecipeOpen(false);
+      onHoverRecipeCards(node.id, null);
+    }
+  }, [liveRecipeCards.length, node.id, onHoverRecipeCards]);
   const stopAgent = node.kind !== "agent" ? undefined : starting ? () => controller.cancelStarting(node.id)
     : chatBusy && agentChat && !workflowExecuting ? () => useLocalChatStore.getState().stop(agentChat.id)
       : activeWorkflow ? () => controller.stop(activeWorkflow.id) : undefined;
@@ -649,12 +695,44 @@ export const WorkflowCardItem = memo(function WorkflowCardItem({
       {node.kind === "skill" && <TacticalSelect aria-label="选择技能" disabled={busy} value={node.skill} onValueChange={value => patch(node.id, { skill: value })}>
         {WORKFLOW_SKILLS.map(skill => <option key={skill.id} value={skill.id}>{skill.label}</option>)}
       </TacticalSelect>}
-      {node.kind === "agent" && <AgentChatControls node={node} projectId={controller.projectId} allowManualGrant={!hasAgentMessages && node.skill !== "hyperframes"} busy={busy} onChange={changes => patch(node.id, changes)}
+      {node.kind === "agent" && <AgentChatControls node={node} busy={busy} onChange={changes => patch(node.id, changes)}
         newChatAction={<button type="button" className="workflow-new-chat-action" title={NEW_AGENT_CHAT_TOOLTIP} aria-label="新建对话"
           disabled={busy} onPointerDown={event => event.stopPropagation()} onClick={() => handle(handleAgentCard(node, conversationId, "new"))}>
           <MessageCirclePlus size={15} aria-hidden="true" />
         </button>}
         onProviderChange={provider => handle(handleAgentCard(node, conversationId, provider))} />}
+      {node.kind === "agent" && liveRecipeCards.length > 0 && <section className="workflow-agent-recipe" aria-label="已导入的配方卡片" onPointerDown={event => event.stopPropagation()}>
+        <div className="workflow-agent-recipe-bar">
+          <button type="button" className="workflow-agent-recipe-toggle" aria-expanded={recipeOpen}
+            onMouseEnter={() => onHoverRecipeCards(node.id, liveRecipeCards.map(item => item.id))}
+            onMouseLeave={() => onHoverRecipeCards(node.id, null)}
+            onClick={() => setRecipeOpen(open => !open)}>
+            <Layers size={13} aria-hidden="true" />
+            <span>配方 · {liveRecipeCards.length} 张卡片</span>
+            {recipeOpen ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+          </button>
+          <button type="button" className="workflow-agent-recipe-clear" aria-label="清空配方卡片" title="清空配方卡片" disabled={busy}
+            onClick={() => { onHoverRecipeCards(node.id, null); patch(node.id, { recipeCardIds: undefined }, false); }}>
+            <X size={12} aria-hidden="true" />
+          </button>
+        </div>
+        {recipeOpen && <ul className="workflow-agent-recipe-list">
+          {liveRecipeCards.map(item => <li key={item.id}
+            onMouseEnter={() => onHoverRecipeCards(node.id, [item.id])}
+            onMouseLeave={() => onHoverRecipeCards(node.id, null)}>
+            <button type="button" className="workflow-agent-recipe-item" title={`定位：${item.title}`} onClick={() => locateIssue(item.id)}>
+              <span>{item.title}</span>
+              <small>{item.kindLabel}</small>
+            </button>
+            <button type="button" className="workflow-agent-recipe-remove" aria-label={`移除 ${item.title}`} disabled={busy}
+              onClick={() => {
+                onHoverRecipeCards(node.id, null);
+                const next = (node.recipeCardIds ?? []).filter(id => id !== item.id);
+                patch(node.id, { recipeCardIds: next.length ? next : undefined }, false);
+              }}><X size={11} aria-hidden="true" /></button>
+          </li>)}
+        </ul>}
+      </section>}
       {node.kind === "visual-profile" && <TacticalSelect aria-label="视觉规范来源" disabled={busy} value={node.profileId ?? ""} onValueChange={value => patch(node.id, { profileId: value || undefined, profileCache: undefined, inputs: {}, prompt: "" })}>
         <option value="">从图片 / 文字提炼</option>
         {node.profileId && !profiles.some(p => p.id === node.profileId) && <option value={node.profileId}>已选规范不可用</option>}

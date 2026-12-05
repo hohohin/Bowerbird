@@ -13,9 +13,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
-const MAX_LIST_LIMIT: usize = 200;
-const DEFAULT_LIST_LIMIT: usize = 100;
-const MAX_READ_CARDS: usize = 20;
+const MAX_READ_CARDS: usize = 32;
 const MAX_READ_IMAGES: usize = 4;
 const MAX_CLONE_CARDS: usize = 24;
 const MAX_DOCUMENT_TEXT_CHARS: usize = 24_000;
@@ -56,12 +54,9 @@ struct VisibleCanvas {
     revision: i64,
     doc: Value,
     card_names: HashMap<String, String>,
-    workflow_nodes: Vec<Value>,
     workflow_by_id: HashMap<String, Value>,
     text_writers_by_target: HashMap<String, Vec<Value>>,
-    notes: Vec<CanvasNoteRow>,
     note_by_id: HashMap<String, CanvasNoteRow>,
-    assets: Vec<CanvasAssetRow>,
     asset_card_by_id: HashMap<String, CanvasAssetRow>,
     asset_cards_by_asset_id: HashMap<String, Vec<String>>,
     asset_meta: HashMap<String, AssetMeta>,
@@ -70,19 +65,33 @@ struct VisibleCanvas {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ListArgs {
-    query: Option<String>,
-    kinds: Option<Vec<String>>,
-    section_id: Option<String>,
-    limit: Option<usize>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReadArgs {
-    card_ids: Vec<String>,
+    #[serde(default)]
+    card_ids: Option<Vec<String>>,
     #[serde(default)]
     include_images: bool,
+}
+
+struct AgentCanvasScope {
+    recipe_ids: Vec<String>,
+    recipe_set: HashSet<String>,
+    upstream_ref_ids: Vec<String>,
+    upstream_set: HashSet<String>,
+    upstream_raw_asset_ids: HashSet<String>,
+    agent_input_ids: Vec<String>,
+    allowed_read_set: HashSet<String>,
+}
+
+impl AgentCanvasScope {
+    fn role_for(&self, card_id: &str) -> &'static str {
+        if self.recipe_set.contains(card_id) {
+            "recipe"
+        } else if self.upstream_set.contains(card_id) {
+            "upstreamReference"
+        } else {
+            "agentInput"
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -304,9 +313,7 @@ impl VisibleCanvas {
                 .collect::<Result<HashSet<_>, _>>()?;
             rows
         };
-        let mut notes = Vec::new();
         let mut note_by_id = HashMap::new();
-        let mut assets = Vec::new();
         let mut asset_card_by_id = HashMap::new();
         let mut asset_cards_by_asset_id: HashMap<String, Vec<String>> = HashMap::new();
         let mut needed_asset_ids = Vec::new();
@@ -356,8 +363,7 @@ impl VisibleCanvas {
                         height,
                         z_index,
                     };
-                    note_by_id.insert(id, note.clone());
-                    notes.push(note);
+                    note_by_id.insert(id, note);
                 } else if kind == "asset" {
                     if let Some(aid) = &asset_id {
                         needed_asset_ids.push(aid.clone());
@@ -374,8 +380,7 @@ impl VisibleCanvas {
                         x,
                         y,
                     };
-                    asset_card_by_id.insert(id, asset_row.clone());
-                    assets.push(asset_row);
+                    asset_card_by_id.insert(id, asset_row);
                 }
             }
         }
@@ -389,7 +394,6 @@ impl VisibleCanvas {
             .filter(|(_, v)| !v.is_empty())
             .collect();
 
-        let mut workflow_nodes = Vec::new();
         let mut workflow_by_id = HashMap::new();
         let mut text_writers_by_target: HashMap<String, Vec<Value>> = HashMap::new();
 
@@ -408,13 +412,12 @@ impl VisibleCanvas {
                 continue;
             }
             workflow_by_id.insert(id.to_owned(), node.clone());
-            workflow_nodes.push(node.clone());
         }
 
         let asset_meta = load_asset_meta(conn, &needed_asset_ids)?;
 
         let mut section_by_member = HashMap::new();
-        for note in &notes {
+        for note in note_by_id.values() {
             if note.payload["note_type"] != "section" {
                 continue;
             }
@@ -450,12 +453,9 @@ impl VisibleCanvas {
             revision,
             doc,
             card_names,
-            workflow_nodes,
             workflow_by_id,
             text_writers_by_target,
-            notes,
             note_by_id,
-            assets,
             asset_card_by_id,
             asset_cards_by_asset_id,
             asset_meta,
@@ -626,78 +626,6 @@ impl VisibleCanvas {
             .collect()
     }
 
-    fn note_summary(note: &CanvasNoteRow) -> String {
-        if note.payload["note_type"] == "document" {
-            return compact_preview(note.payload["text"].as_str().unwrap_or(""), 120);
-        }
-        if note.payload["note_type"] == "section" {
-            let count = note.payload["member_ids"]
-                .as_array()
-                .map_or(0, Vec::len);
-            return format!("包含 {count} 张卡片");
-        }
-        let rows = Self::note_rows(note);
-        if rows.is_empty() {
-            return compact_preview(note.payload["text"].as_str().unwrap_or(""), 120);
-        }
-        let r = rows.len();
-        let c = rows.first().map_or(0, Vec::len);
-        let joined = rows
-            .iter()
-            .flatten()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .take(4)
-            .collect::<Vec<_>>()
-            .join(" | ");
-        let preview = compact_preview(&joined, 110);
-        if r == 1 && c == 1 {
-            preview
-        } else if preview.is_empty() {
-            format!("{r}行×{c}列")
-        } else {
-            format!("{r}行×{c}列：{preview}")
-        }
-    }
-
-    fn workflow_summary(&self, node: &Value) -> String {
-        let kind = node["kind"].as_str().unwrap_or("");
-        let prompt = compact_preview(node["prompt"].as_str().unwrap_or(""), 100);
-        match kind {
-            "generation" => {
-                let media = node["generation"]["media"].as_str().unwrap_or("image");
-                let provider = node["provider"].as_str().unwrap_or("");
-                if prompt.is_empty() {
-                    format!("{media} · {provider}")
-                } else {
-                    format!("{media} · {provider}：{prompt}")
-                }
-            }
-            "comfy-video" => {
-                let mode = node["comfyVideo"]["mode"].as_str().unwrap_or("frames");
-                if prompt.is_empty() {
-                    format!("H3 {mode}")
-                } else {
-                    format!("H3 {mode}：{prompt}")
-                }
-            }
-            "loop" => {
-                let mode = node["loopMode"].as_str().unwrap_or("images");
-                if mode == "count" {
-                    let count = node["loopCount"].as_u64().unwrap_or(1);
-                    format!("循环 {count} 次")
-                } else {
-                    format!("循环 ({mode})")
-                }
-            }
-            "trigger" => {
-                let mode = node["triggerMode"].as_str().unwrap_or("manual");
-                format!("触发 ({mode})")
-            }
-            _ => prompt,
-        }
-    }
-
     fn workflow_connections(&self, node: &Value) -> Vec<Value> {
         let card_id = node["id"].as_str().unwrap_or("");
         let prefer_section = self.section_by_member.get(card_id).map(|(s, _)| s.as_str());
@@ -730,6 +658,148 @@ impl VisibleCanvas {
             }
         }
         out
+    }
+
+    fn is_visible_readable_card(&self, id: &str) -> bool {
+        if id.is_empty() || id == self.agent_node_id {
+            return false;
+        }
+        self.workflow_by_id.contains_key(id)
+            || self
+                .note_by_id
+                .get(id)
+                .is_some_and(|n| n.payload["note_type"] != "section")
+            || self.asset_card_by_id.contains_key(id)
+    }
+
+    fn is_clonable_card(&self, id: &str) -> bool {
+        if let Some(wf) = self.workflow_by_id.get(id) {
+            return !matches!(wf["kind"].as_str().unwrap_or(""), "planner" | "director3d");
+        }
+        self.note_by_id
+            .get(id)
+            .is_some_and(|n| n.payload["note_type"] != "section")
+    }
+
+    fn push_upstream_binding(
+        &self,
+        binding: &Value,
+        prefer_section: Option<&str>,
+        recipe_set: &HashSet<String>,
+        upstream_set: &mut HashSet<String>,
+        upstream_ref_ids: &mut Vec<String>,
+        upstream_raw_asset_ids: &mut HashSet<String>,
+    ) {
+        let (from_id, _, _, _, _) = self.resolve_binding_source(binding, prefer_section);
+        let Some(fid) = from_id else {
+            return;
+        };
+        if let Some(raw_aid) = fid.strip_prefix("asset:") {
+            upstream_raw_asset_ids.insert(raw_aid.to_owned());
+            return;
+        }
+        if !recipe_set.contains(&fid)
+            && self.is_visible_readable_card(&fid)
+            && upstream_set.insert(fid.clone())
+        {
+            upstream_ref_ids.push(fid);
+        }
+    }
+
+    fn agent_scope(&self) -> AgentCanvasScope {
+        let agent_node = self.workflow_by_id.get(&self.agent_node_id);
+        let mut recipe_ids = Vec::new();
+        let mut recipe_set = HashSet::new();
+        if let Some(agent) = agent_node {
+            for item in agent["recipeCardIds"].as_array().into_iter().flatten() {
+                if let Some(id) = item.as_str().map(str::trim) {
+                    if self.is_visible_readable_card(id) && recipe_set.insert(id.to_owned()) {
+                        recipe_ids.push(id.to_owned());
+                    }
+                }
+            }
+        }
+
+        let mut upstream_ref_ids = Vec::new();
+        let mut upstream_set = HashSet::new();
+        let mut upstream_raw_asset_ids = HashSet::new();
+
+        for id in &recipe_ids {
+            let prefer_section = self.section_by_member.get(id).map(|(s, _)| s.as_str());
+            if let Some(node) = self.workflow_by_id.get(id) {
+                for bindings in node["inputs"].as_object().into_iter().flatten().map(|(_, b)| b) {
+                    for binding in bindings.as_array().into_iter().flatten() {
+                        self.push_upstream_binding(
+                            binding,
+                            prefer_section,
+                            &recipe_set,
+                            &mut upstream_set,
+                            &mut upstream_ref_ids,
+                            &mut upstream_raw_asset_ids,
+                        );
+                    }
+                }
+                for r in node["promptReferences"].as_array().into_iter().flatten() {
+                    self.push_upstream_binding(
+                        &r["input"],
+                        prefer_section,
+                        &recipe_set,
+                        &mut upstream_set,
+                        &mut upstream_ref_ids,
+                        &mut upstream_raw_asset_ids,
+                    );
+                }
+            } else if self.note_by_id.contains_key(id) {
+                for writer in self.text_writers_by_target.get(id).into_iter().flatten() {
+                    for bindings in writer["inputs"].as_object().into_iter().flatten().map(|(_, b)| b) {
+                        for binding in bindings.as_array().into_iter().flatten() {
+                            self.push_upstream_binding(
+                                binding,
+                                prefer_section,
+                                &recipe_set,
+                                &mut upstream_set,
+                                &mut upstream_ref_ids,
+                                &mut upstream_raw_asset_ids,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut agent_input_ids = Vec::new();
+        let mut agent_input_set = HashSet::new();
+        if let Some(agent) = agent_node {
+            for bindings in agent["inputs"].as_object().into_iter().flatten().map(|(_, b)| b) {
+                for binding in bindings.as_array().into_iter().flatten() {
+                    let (from_id, _, _, _, _) = self.resolve_binding_source(binding, None);
+                    if let Some(fid) = from_id {
+                        if !fid.starts_with("asset:")
+                            && !recipe_set.contains(&fid)
+                            && !upstream_set.contains(&fid)
+                            && self.is_visible_readable_card(&fid)
+                            && agent_input_set.insert(fid.clone())
+                        {
+                            agent_input_ids.push(fid);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut allowed_read_set = recipe_set.clone();
+        allowed_read_set.extend(upstream_set.iter().cloned());
+        allowed_read_set.extend(agent_input_set.iter().cloned());
+
+        AgentCanvasScope {
+            recipe_ids,
+            recipe_set,
+            upstream_ref_ids,
+            upstream_set,
+            upstream_raw_asset_ids,
+            agent_input_ids,
+            allowed_read_set,
+        }
     }
 
     fn note_connections(&self, note_id: &str) -> Vec<Value> {
@@ -844,221 +914,6 @@ fn annotate_readable_prompt(prompt: &str, refs: &[Value], canvas: &VisibleCanvas
     out
 }
 
-pub(crate) fn list_cards(
-    conn: &Connection,
-    conversation_id: &str,
-    turn_id: &str,
-    args: &Value,
-) -> AppResult<Value> {
-    let input: ListArgs = serde_json::from_value(args.clone())
-        .map_err(|_| error("list_canvas_cards 参数格式无效"))?;
-    let limit = input.limit.unwrap_or(DEFAULT_LIST_LIMIT);
-    if limit == 0 || limit > MAX_LIST_LIMIT {
-        return Err(error("limit 须在 1 到 200 之间"));
-    }
-    let query = input
-        .query
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_lowercase);
-    let kind_filter: Option<HashSet<String>> = input
-        .kinds
-        .map(|items| items.into_iter().collect());
-
-    let (project_id, _, agent_node_id, _, _) =
-        active_turn_context(conn, conversation_id, turn_id)?;
-    let canvas = VisibleCanvas::load(conn, &project_id, &agent_node_id)?;
-
-    let mut all_cards: Vec<(f64, f64, String, String, Value)> = Vec::new();
-    let mut sections_list = Vec::new();
-
-    for node in &canvas.workflow_nodes {
-        let Some(id) = node["id"].as_str() else {
-            continue;
-        };
-        let kind = node["kind"].as_str().unwrap_or("");
-        let title = canvas.workflow_title(node);
-        let summary = canvas.workflow_summary(node);
-        let x = node["x"].as_f64().unwrap_or(0.0);
-        let y = node["y"].as_f64().unwrap_or(0.0);
-        let connections = canvas.workflow_connections(node);
-        let section = canvas.section_by_member.get(id);
-        let mut item = json!({
-            "cardId": id,
-            "category": "workflow",
-            "kind": kind,
-            "title": title,
-            "position": { "x": x.round() as i64, "y": y.round() as i64 },
-            "summary": summary,
-            "connections": connections,
-        });
-        if id == canvas.agent_node_id {
-            item["isCurrentAgent"] = json!(true);
-        }
-        if let Some((sid, stitle)) = section {
-            item["sectionId"] = json!(sid);
-            item["sectionTitle"] = json!(stitle);
-        }
-        let search_blob = format!(
-            "{} {} {} {}",
-            title,
-            node["prompt"].as_str().unwrap_or(""),
-            summary,
-            section.map_or("", |(_, t)| t.as_str())
-        )
-        .to_lowercase();
-        all_cards.push((y, x, id.to_owned(), search_blob, item));
-    }
-
-    for note in &canvas.notes {
-        let kind = canvas.note_kind(note);
-        let title = canvas.note_title(note);
-        let summary = VisibleCanvas::note_summary(note);
-        let section = canvas.section_by_member.get(&note.id);
-        let connections = canvas.note_connections(&note.id);
-        let mut item = json!({
-            "cardId": note.id,
-            "category": if kind == "section" { "section" } else { "note" },
-            "kind": kind,
-            "title": title,
-            "position": { "x": note.x.round() as i64, "y": note.y.round() as i64 },
-            "summary": summary,
-        });
-        if !connections.is_empty() {
-            item["connections"] = json!(connections);
-        }
-        if let Some((sid, stitle)) = section {
-            item["sectionId"] = json!(sid);
-            item["sectionTitle"] = json!(stitle);
-        }
-        if kind == "section" {
-            let member_count = note.payload["member_ids"]
-                .as_array()
-                .map_or(0, Vec::len);
-            item["memberCount"] = json!(member_count);
-            sections_list.push(json!({
-                "cardId": note.id,
-                "title": title,
-                "memberCount": member_count,
-            }));
-        }
-        let rows_text = VisibleCanvas::note_rows(note)
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let search_blob = format!(
-            "{} {} {} {} {}",
-            title,
-            note.payload["text"].as_str().unwrap_or(""),
-            rows_text,
-            summary,
-            section.map_or("", |(_, t)| t.as_str())
-        )
-        .to_lowercase();
-        all_cards.push((note.y, note.x, note.id.clone(), search_blob, item));
-    }
-
-    for asset in &canvas.assets {
-        let title = canvas.asset_title(asset);
-        let meta = asset.asset_id.as_deref().and_then(|id| canvas.asset_meta.get(id));
-        let kind = meta.map_or("image", |m| asset_kind(&m.ext));
-        let (tags, caption, _, _) = match asset.asset_id.as_deref() {
-            Some(aid) => asset_details(conn, aid)?,
-            None => (Vec::new(), None, None, None),
-        };
-        let mut summary_parts = Vec::new();
-        if let Some(m) = meta {
-            if let (Some(w), Some(h)) = (m.width, m.height) {
-                summary_parts.push(format!("{w}×{h}"));
-            }
-            if let Some(dur) = m.duration {
-                summary_parts.push(format!("{dur:.1}s"));
-            }
-        }
-        if !tags.is_empty() {
-            summary_parts.push(format!("标签:{}", tags.join(",")));
-        }
-        if let Some(cap) = &caption {
-            summary_parts.push(compact_preview(cap, 80));
-        }
-        let summary = summary_parts.join(" · ");
-        let section = canvas.section_by_member.get(&asset.id);
-        let mut item = json!({
-            "cardId": asset.id,
-            "category": "asset",
-            "kind": kind,
-            "title": title,
-            "position": { "x": asset.x.round() as i64, "y": asset.y.round() as i64 },
-            "summary": summary,
-        });
-        if let Some(role) = &asset.role {
-            item["role"] = json!(role);
-        }
-        if let Some((sid, stitle)) = section {
-            item["sectionId"] = json!(sid);
-            item["sectionTitle"] = json!(stitle);
-        }
-        let search_blob = format!(
-            "{} {} {} {} {}",
-            title,
-            tags.join(" "),
-            caption.as_deref().unwrap_or(""),
-            summary,
-            section.map_or("", |(_, t)| t.as_str())
-        )
-        .to_lowercase();
-        all_cards.push((asset.y, asset.x, asset.id.clone(), search_blob, item));
-    }
-
-    all_cards.sort_by(|a, b| {
-        a.0.total_cmp(&b.0)
-            .then_with(|| a.1.total_cmp(&b.1))
-            .then_with(|| a.2.cmp(&b.2))
-    });
-
-    let project_card_count = all_cards.len();
-    let mut matched = Vec::new();
-    for (_, _, _, blob, item) in all_cards {
-        if let Some(target_section) = input.section_id.as_deref() {
-            if item["sectionId"].as_str() != Some(target_section) {
-                continue;
-            }
-        }
-        if let Some(kinds) = &kind_filter {
-            let cat = item["category"].as_str().unwrap_or("");
-            let kind = item["kind"].as_str().unwrap_or("");
-            let matches_kind = kinds.contains(kind)
-                || (cat == "asset" && kinds.contains("asset"))
-                || (cat == "note" && kind == "content" && kinds.contains("content"));
-            if !matches_kind {
-                continue;
-            }
-        }
-        if let Some(q) = &query {
-            if !blob.contains(q) {
-                continue;
-            }
-        }
-        matched.push(item);
-    }
-
-    let total_matched = matched.len();
-    let truncated = total_matched > limit;
-    matched.truncate(limit);
-
-    Ok(json!({
-        "success": true,
-        "tool": "list_canvas_cards",
-        "projectCardCount": project_card_count,
-        "totalMatched": total_matched,
-        "truncated": truncated,
-        "sections": sections_list,
-        "cards": matched,
-    }))
-}
-
 pub(crate) fn read_cards(
     conn: &Connection,
     conversation_id: &str,
@@ -1068,25 +923,67 @@ pub(crate) fn read_cards(
 ) -> AppResult<(Value, Vec<(String, String)>)> {
     let input: ReadArgs = serde_json::from_value(args.clone())
         .map_err(|_| error("read_canvas_cards 参数格式无效"))?;
-    if input.card_ids.is_empty() || input.card_ids.len() > MAX_READ_CARDS {
-        return Err(error("cardIds 须包含 1 到 20 个卡片 ID"));
-    }
-    let mut seen = HashSet::new();
-    for id in &input.card_ids {
-        if id.trim().is_empty() || !seen.insert(id) {
-            return Err(error("cardIds 不能包含空值或重复 ID"));
-        }
-    }
 
     let (project_id, _, agent_node_id, _, _) =
         active_turn_context(conn, conversation_id, turn_id)?;
     let canvas = VisibleCanvas::load(conn, &project_id, &agent_node_id)?;
+    let scope = canvas.agent_scope();
+
+    let mut truncated = false;
+    let target_ids: Vec<String> = match input.card_ids {
+        Some(ids) => {
+            if ids.is_empty() || ids.len() > MAX_READ_CARDS {
+                return Err(error("cardIds 须包含 1 到 32 个卡片 ID"));
+            }
+            let mut seen = HashSet::new();
+            for id in &ids {
+                if id.trim().is_empty() || !seen.insert(id) {
+                    return Err(error("cardIds 不能包含空值或重复 ID"));
+                }
+                if !scope.allowed_read_set.contains(id) {
+                    return Err(error(&format!(
+                        "卡片 {id} 未导入到当前 Agent 卡片，无法读取"
+                    )));
+                }
+            }
+            ids
+        }
+        None => {
+            if scope.recipe_ids.is_empty() && scope.agent_input_ids.is_empty() {
+                return Ok((
+                    json!({
+                        "success": true,
+                        "tool": "read_canvas_cards",
+                        "importedCount": 0,
+                        "cards": [],
+                        "missingCardIds": [],
+                        "note": "当前 Agent 卡片尚未导入任何配方卡片。请提示用户框选卡片后从「+」拖到 Agent 卡片并选择「导入生成卡片」。"
+                    }),
+                    Vec::new(),
+                ));
+            }
+            let mut combined: Vec<String> = scope
+                .recipe_ids
+                .iter()
+                .chain(scope.upstream_ref_ids.iter())
+                .chain(scope.agent_input_ids.iter())
+                .cloned()
+                .collect();
+            if combined.len() > MAX_READ_CARDS {
+                combined.truncate(MAX_READ_CARDS);
+                truncated = true;
+            }
+            combined
+        }
+    };
 
     let mut cards = Vec::new();
     let mut missing = Vec::new();
     let mut requested_images: Vec<(String, String)> = Vec::new();
 
-    for card_id in &input.card_ids {
+    for card_id in &target_ids {
+        let scope_role = scope.role_for(card_id);
+        let clonable = scope_role == "recipe" && canvas.is_clonable_card(card_id);
         if let Some(node) = canvas.workflow_by_id.get(card_id) {
             let kind = node["kind"].as_str().unwrap_or("");
             let title = canvas.workflow_title(node);
@@ -1213,6 +1110,8 @@ pub(crate) fn read_cards(
                 "category": "workflow",
                 "kind": kind,
                 "title": title,
+                "scopeRole": scope_role,
+                "clonable": clonable,
                 "position": {
                     "x": node["x"].as_f64().unwrap_or(0.0).round() as i64,
                     "y": node["y"].as_f64().unwrap_or(0.0).round() as i64,
@@ -1251,6 +1150,8 @@ pub(crate) fn read_cards(
                 "kind": kind,
                 "noteType": note_type,
                 "title": title,
+                "scopeRole": scope_role,
+                "clonable": clonable,
                 "position": { "x": note.x.round() as i64, "y": note.y.round() as i64 },
             });
             if let Some((sid, stitle)) = canvas.section_by_member.get(card_id) {
@@ -1318,6 +1219,8 @@ pub(crate) fn read_cards(
                 "category": "asset",
                 "kind": kind,
                 "title": title,
+                "scopeRole": scope_role,
+                "clonable": clonable,
                 "position": { "x": asset.x.round() as i64, "y": asset.y.round() as i64 },
                 "tags": tags,
             });
@@ -1365,15 +1268,17 @@ pub(crate) fn read_cards(
         missing.push(card_id.clone());
     }
 
-    Ok((
-        json!({
-            "success": true,
-            "tool": "read_canvas_cards",
-            "cards": cards,
-            "missingCardIds": missing,
-        }),
-        requested_images,
-    ))
+    let mut payload = json!({
+        "success": true,
+        "tool": "read_canvas_cards",
+        "importedCount": scope.recipe_ids.len(),
+        "cards": cards,
+        "missingCardIds": missing,
+    });
+    if truncated {
+        payload["truncated"] = json!(true);
+    }
+    Ok((payload, requested_images))
 }
 
 fn binding_matches_from_card(
@@ -1814,9 +1719,20 @@ pub(crate) fn clone_cards_for_account(
     }
 
     let canvas = VisibleCanvas::load(&tx, &project, &agent_node_id)?;
+    let scope = canvas.agent_scope();
+    if scope.recipe_ids.is_empty() {
+        return Err(error(
+            "当前 Agent 卡片尚未导入任何配方卡片，请先将工作流卡片通过「+」导入到此 Agent 卡片",
+        ));
+    }
 
-    // Validate all requested sourceCardIds are clonable workflow or content/document cards.
+    // Validate all requested sourceCardIds are explicitly imported into this Agent card and clonable.
     for id in &input.source_card_ids {
+        if !scope.recipe_set.contains(id) {
+            return Err(error(&format!(
+                "卡片 {id} 未作为配方卡片导入到当前 Agent 卡片，无法克隆"
+            )));
+        }
         if let Some(wf) = canvas.workflow_by_id.get(id) {
             let kind = wf["kind"].as_str().unwrap_or("");
             if matches!(kind, "planner" | "director3d") {
@@ -1854,8 +1770,31 @@ pub(crate) fn clone_cards_for_account(
     // Validate and resolve replaceInputs.
     let mut resolved_targets = Vec::with_capacity(input.replace_inputs.len());
     for spec in &input.replace_inputs {
+        let from_allowed = if let Some(raw_aid) = spec.from_card_id.strip_prefix("asset:") {
+            scope.upstream_raw_asset_ids.contains(raw_aid)
+                || scope.allowed_read_set.iter().any(|cid| {
+                    canvas
+                        .asset_card_by_id
+                        .get(cid)
+                        .and_then(|a| a.asset_id.as_deref())
+                        == Some(raw_aid)
+                })
+        } else {
+            scope.allowed_read_set.contains(&spec.from_card_id)
+        };
+        if !from_allowed {
+            return Err(error(&format!(
+                "replaceInputs 的来源卡片 {} 不在当前 Agent 卡片的配方作用域内",
+                spec.from_card_id
+            )));
+        }
         let target = match (&spec.to_card_id, &spec.to_attachment_alias) {
             (Some(cid), None) => {
+                if !scope.allowed_read_set.contains(cid) {
+                    return Err(error(&format!(
+                        "replaceInputs 的目标卡片 {cid} 未导入或未连接到当前 Agent 卡片"
+                    )));
+                }
                 if let Some(asset) = canvas.asset_card_by_id.get(cid) {
                     let aid = asset
                         .asset_id
@@ -2024,6 +1963,7 @@ pub(crate) fn clone_cards_for_account(
                 "directorVideoRenderKey",
                 "sequenceReference",
                 "sequenceInputs",
+                "recipeCardIds",
             ] {
                 obj.remove(transient);
             }
@@ -2144,6 +2084,11 @@ pub(crate) fn clone_cards_for_account(
             for add in &spec.add_inputs {
                 let target = match (&add.card_id, &add.attachment_alias) {
                     (Some(cid), None) => {
+                        if !scope.allowed_read_set.contains(cid) {
+                            return Err(error(&format!(
+                                "addInputs 的目标卡片 {cid} 未导入或未连接到当前 Agent 卡片"
+                            )));
+                        }
                         if let Some(asset) = canvas.asset_card_by_id.get(cid) {
                             let aid = asset
                                 .asset_id

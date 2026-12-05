@@ -5700,19 +5700,43 @@ export function CanvasWorkspace({
     : node.kind === "asset" && node.asset.assetId ? [{ id: node.id, assetId: node.asset.assetId, video: isVideoPath(node.asset.storePath), audio: isAudioPath(node.asset.storePath), ...nodeRect(node) }] : []),
   [visibleMaterials, expandedFolderIds, showAssetNames]);
   const materialSelection = useMemo(() => {
-    if (selectedCanvasNodeIds.size < 2) return null;
-    const members = [
-      ...workflowMaterials.filter(item => selectedCanvasNodeIds.has(item.id)),
-      ...promptGraphNodes.filter(node => selectedCanvasNodeIds.has(node.id) && imageOnlyConversationIds.has(node.id))
-        .map(node => ({ id: node.id, x: node.x, y: node.y, width: node.width, height: sessionHeights.get(node.id) ?? node.height })),
-    ];
+    if (selectedCanvasNodeIds.size < 2 || activeDragId != null) return null;
+    const seen = new Set<string>();
+    const members: { id: string; x: number; y: number; width: number; height: number }[] = [];
+    let hasCards = false;
+    const push = (item: { id: string; x: number; y: number; width: number; height: number }, isCard = false) => {
+      if (seen.has(item.id)) return;
+      seen.add(item.id);
+      members.push(item);
+      if (isCard) hasCards = true;
+    };
+    for (const item of workflowMaterials) {
+      if (selectedCanvasNodeIds.has(item.id)) push(item);
+    }
+    for (const node of promptGraphNodes) {
+      if (!selectedCanvasNodeIds.has(node.id)) continue;
+      if (imageOnlyConversationIds.has(node.id) || generationCardProjection.origins.has(node.id)) {
+        push(
+          { id: node.id, x: node.x, y: node.y, width: node.width, height: sessionHeights.get(node.id) ?? node.height },
+          generationCardProjection.origins.has(node.id),
+        );
+      }
+    }
+    for (const node of liveGraphNodes) {
+      if (node.hiddenAt != null || node.kind !== "note" || !selectedCanvasNodeIds.has(node.id) || canvasChatId(node)) continue;
+      if (!["text", "images", "document", "bubble"].includes(readCanvasNote(node).note_type)) continue;
+      push({ id: node.id, ...nodeRect(node) }, true);
+    }
+    for (const bounds of workflowRef.current?.bounds() ?? []) {
+      if (selectedCanvasNodeIds.has(bounds.id)) push(bounds, true);
+    }
     if (members.length < 2) return null;
     members.sort((a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id));
     const left = Math.min(...members.map(item => item.x)), top = Math.min(...members.map(item => item.y));
     const width = Math.max(...members.map(item => item.x + item.width)) - left;
     const height = Math.max(...members.map(item => item.y + item.height)) - top;
-    return { ids: members.map(item => item.id), left, top, width, height };
-  }, [selectedCanvasNodeIds, workflowMaterials, promptGraphNodes, imageOnlyConversationIds, sessionHeights]);
+    return { ids: members.map(item => item.id), left, top, width, height, hasCards };
+  }, [selectedCanvasNodeIds, activeDragId, workflowMaterials, promptGraphNodes, imageOnlyConversationIds, generationCardProjection.origins, sessionHeights, liveGraphNodes, workflowRevision]);
   type WorkflowProps = ComponentProps<typeof CanvasWorkflowLayer>;
   const workflowOnSelect = useLatestCallback<Parameters<WorkflowProps["onSelect"]>, void>((id, additive) => {
     if (additive) toggleCanvasNodeSelection(id); else setSelectedCanvasNodeIds(new Set([id]));
@@ -6219,7 +6243,9 @@ export function CanvasWorkspace({
               ensureMaterialized={workflowEnsureMaterialized} materials={workflowMaterials} />}
             {workflowInteractive && materialSelection && <div className="canvas-material-selection" data-canvas-selection-frame={materialSelection.ids[0]}
               style={{ left: materialSelection.left, top: materialSelection.top, width: materialSelection.width, height: materialSelection.height }}>
-              <CanvasConnectionHandle side="output" active aria-label="连接所选素材" title="连接所选素材"
+              <CanvasConnectionHandle side="output" active
+                aria-label={materialSelection.hasCards ? "连接所选卡片" : "连接所选素材"}
+                title={materialSelection.hasCards ? "连接所选卡片" : "连接所选素材"}
                 onPointerDown={event => {
                   if (event.button !== 0) return;
                   event.preventDefault(); event.stopPropagation();

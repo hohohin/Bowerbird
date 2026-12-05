@@ -1,4 +1,3 @@
-import { ChatSequenceGrantControl, useChatSequenceGrant } from "./ChatSequenceGrantControl";
 import { openChatSequence } from "../lib/localChatSequence";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -212,7 +211,6 @@ export function LocalChatPanel({ conversationId, projectId, onClose, onOpenLibra
   const followRef = useRef(true);
   const ownedChat = chat?.projectId === projectId ? chat : null;
   const provider = ownedChat?.provider ?? "codex-local";
-  const sequence = useChatSequenceGrant(projectId,provider,conversationId);
   const codexSkin = ownedChat?.provider === "codex-local";
   const latestTurnId = ownedChat?.messages[ownedChat.messages.length - 1]?.turnId;
   const terminalFailure = ownedChat && latestTurnId && terminalDshTurnFailure(ownedChat, latestTurnId);
@@ -336,8 +334,7 @@ export function LocalChatPanel({ conversationId, projectId, onClose, onOpenLibra
     const targetId = conversationId;
     setLocalError(null); followRef.current = true; setFollow(true);
     try {
-      await useLocalChatStore.getState().send({ projectId, conversationId: targetId, provider, sequenceGrant: sequence.grant, ...(codexOptions !== undefined ? { codexOptions: { ...codexOptions } } : {}), text: snapshot.text.trim(), referenceAssetIds: snapshot.referenceAssetIds, cardDefaults: getCardDefaults?.() }, true);
-      sequence.accepted(sequence.grant);
+      await useLocalChatStore.getState().send({ projectId, conversationId: targetId, provider, ...(codexOptions !== undefined ? { codexOptions: { ...codexOptions } } : {}), text: snapshot.text.trim(), referenceAssetIds: snapshot.referenceAssetIds, cardDefaults: getCardDefaults?.() }, true);
       const current = localChatDraft(targetId);
       // Preserve typing or newly selected references added while the request was being accepted.
       if (current.text === snapshot.text && JSON.stringify(current.referenceAssetIds) === JSON.stringify(snapshot.referenceAssetIds)) useLocalChatStore.getState().setDraft(targetId, emptyDraft);
@@ -492,7 +489,6 @@ export function LocalChatPanel({ conversationId, projectId, onClose, onOpenLibra
             onCompositionStart={() => { composingRef.current = true; }} onCompositionEnd={() => { composingRef.current = false; }}
             onKeyDown={event => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !composingRef.current && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); void send(); } }} />
           <div className="local-chat-reply-toolbar">
-            {ownedChat && !onApplyPrompt && <ChatSequenceGrantControl state={sequence} disabled={running || sending || recoverPending} />}
             {codexSkin && addReference}
             {ownedChat && !codexSkin && <span className="local-chat-provider" data-quota={cloud ? "bowerbird" : "chatgpt"} title={`${providerLabel} · ${providerQuota}`}>
               <ProviderIcon size={12} strokeWidth={2.8} aria-hidden="true" />

@@ -84,6 +84,8 @@ export interface WorkflowNode {
   chatProvider?: import("./chatProvider").ChatProvider;
   chatCodexOptions?: import("./localChat").ChatCodexOptions;
   chatDshSkill?: import("./dshSkill").DshSkill;
+  /** Non-executing blueprint card IDs explicitly imported into an Agent card. */
+  recipeCardIds?: string[];
   loopMode?: "images" | "rows" | "count";
   loopCount?: number;
   loopStartItem?: number;
@@ -1103,6 +1105,27 @@ export function h3DraftStale(node: WorkflowNode, draft: H3CardPrompt) {
 }
 
 export const WORKFLOW_CARD_WIDTH = 320;
+export const MAX_AGENT_RECIPE_CARDS = 24;
+
+/** Merge unique blueprint card IDs into an Agent card's recipe list, preserving existing order. */
+export function mergeRecipeCardIds(
+  existing: readonly string[] | undefined,
+  incoming: readonly string[],
+  selfId: string,
+  max = MAX_AGENT_RECIPE_CARDS,
+): { ids: string[]; overflow: boolean } {
+  const seen = new Set<string>();
+  const combined: string[] = [];
+  for (const raw of [...(existing ?? []), ...incoming]) {
+    const id = raw.trim();
+    if (!id || id === selfId || seen.has(id)) continue;
+    seen.add(id);
+    combined.push(id);
+  }
+  return combined.length > max
+    ? { ids: combined.slice(0, max), overflow: true }
+    : { ids: combined, overflow: false };
+}
 export const WORKFLOW_TRIGGER_GEOMETRY = {
   manual: { width: 132, portOffset: 58 },
   daily: { width: 216, portOffset: 48 },

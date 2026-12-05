@@ -40,6 +40,7 @@ interface WorkflowOverlaysProps {
   graphById: Map<string, CanvasNode>;
   materialById: Map<string, MaterialAnchor>;
   automatic: AutomaticGesture | null;
+  highlightedRecipe: { agentId: string; cardIds: string[]; } | null;
   peekCard: { nodeId: string; anchorId: string; point: { x: number; y: number; }; } | undefined;
   displayPoint: (node: WorkflowNode) => WorkflowNode | { x: number; y: number; };
   cardHeights: MutableRefObject<Map<string, number>>;
@@ -66,7 +67,7 @@ interface WorkflowOverlaysProps {
 export function WorkflowOverlays({
   armed, ghostElement, cursor, keyHover, document, issue, diagnosticTarget, deliveryRunIds, controller,
   issueSourceLabel, locateIssue, handle, issueSourceId, graphNodes, connectionHover, nodeById, graphById,
-  materialById, automatic, peekCard, displayPoint, cardHeights, sessionHeights, connectionMenuContent, agentOpen, setAgentOpen,
+  materialById, automatic, highlightedRecipe, peekCard, displayPoint, cardHeights, sessionHeights, connectionMenuContent, agentOpen, setAgentOpen,
   localRunReview, projectId, setLocalRunReview, runCard, retryReview, setRetryReview, templateLibrary,
   selectedIds, state, ensureMaterialized, setTemplateLibrary, templateSelection, onPlaced,
   setTemplateSelection,
@@ -105,6 +106,15 @@ export function WorkflowOverlays({
       <details><summary>诊断详情</summary><pre>{workflowDiagnosticReport(issue)}</pre></details>
     </section>, diagnosticTarget)}
     {controller.error && diagnosticTarget && createPortal(<div className="workflow-save-error" role="alert" onPointerDown={event => event.stopPropagation()}>{userErrorMessage(controller.error, "工作流未能保存，请重试保存。")}<button onClick={() => handle(retryWorkflowSave(controller))}>重试保存</button></div>, diagnosticTarget)}
+    {highlightedRecipe && highlightedRecipe.cardIds.map(id => {
+      const node = nodeById.get(id);
+      const card = graphById.get(id) ?? materialById.get(id);
+      const point = node ? (peekCard?.nodeId === node.id
+        ? { x: peekCard.point.x - workflowCardWidth(node) - 12, y: peekCard.point.y } : displayPoint(node)) : undefined;
+      const rect = node && point ? { x: point.x, y: point.y, width: workflowCardWidth(node), height: cardHeights.current.get(node.id) ?? 300 }
+        : card ? { ...card, height: sessionHeights?.get(card.id) ?? card.height } : null;
+      return rect && <div key={id} className="canvas-recipe-highlight" style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }} />;
+    })}
     {connectionHover && (() => {
       const node = nodeById.get(connectionHover.id), card = graphById.get(connectionHover.id) ?? materialById.get(connectionHover.id);
       const point = node && (!automatic?.completion ? node : peekCard?.nodeId === node.id

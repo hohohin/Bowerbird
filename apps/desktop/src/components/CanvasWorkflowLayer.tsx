@@ -45,7 +45,7 @@ import { h3CardDraft, h3DraftForResult, h3DraftStale, h3OriginalPrompt, h3Prompt
 import { cleanVoiceOptimizedPrompt, voiceCardDraft, voiceDraftForResult, voiceDraftStale, voiceOriginalPrompt, voicePromptPatch } from "../lib/voicePromptOptimization";
 import { H3_R2V_INPUT_LIMITS, H3_R2V_INPUT_PORTS, H3_VIDEO_AUDIO_PORT, workflowBindingKey, generationReferencePreviewOrder, lastGenerationRunInput, disconnectGenerationReference, reorderGenerationReferences, isWorkflowGenerationResult, workflowOrder } from "../lib/canvasWorkflow";
 import {
-  assertWorkflowAcyclic, invalidateWorkflow, newWorkflowNode, normalizeWorkflowInputSlots, workflowNodeRun, workflowRuns, workflowInputProducers, workflowConnectionError, workflowCompletionTarget, workflowInputs, workflowOutputs,
+  assertWorkflowAcyclic, invalidateWorkflow, mergeRecipeCardIds, newWorkflowNode, normalizeWorkflowInputSlots, workflowNodeRun, workflowRuns, workflowInputProducers, workflowConnectionError, workflowCompletionTarget, workflowInputs, workflowOutputs,
   workflowPortY, workflowTitle, workflowCardWidth, WORKFLOW_TRIGGER_GEOMETRY, type WorkflowInput, type WorkflowLoopItem, type WorkflowNode, type WorkflowPort
 } from "../lib/canvasWorkflow";
 import type { Asset, CanvasNode, VisualProfileSummary } from "../lib/types";
@@ -114,7 +114,17 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
   const [connectionMenu, setConnectionMenu] = useState<ConnectionMenuState | null>(null);
   const [blankCardMenu, setBlankCardMenu] = useState<{ x: number; y: number; point: { x: number; y: number } } | null>(null);
   const cardMenu = connectionMenu ?? blankCardMenu;
+  const agentImportConnection = connectionMenu?.agentImport;
   const videoConnection = connectionMenu?.video;
+  const [hoveredRecipe, setHoveredRecipe] = useState<{ agentId: string; cardIds: string[] } | null>(null);
+  const onHoverRecipeCards = useCallback((agentId: string, cardIds: string[] | null) => {
+    setHoveredRecipe(current => {
+      if (!cardIds?.length) return current?.agentId === agentId ? null : current;
+      if (current?.agentId === agentId && current.cardIds.length === cardIds.length
+        && current.cardIds.every((id, index) => id === cardIds[index])) return current;
+      return { agentId, cardIds };
+    });
+  }, []);
   const [connectionHover, setConnectionHover] = useState<{ id: string; error: string | null } | null>(null);
   const connectionHoverRef = useRef(connectionHover);
   const [loadedAssets, setLoadedAssets] = useState<{ projectId: string; loader: typeof loadAssets; assets: Asset[] }>();
@@ -879,14 +889,50 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
       if (sameRoute() && result.createdNodeIds[0]) onSelect(result.createdNodeIds[0]);
     })());
   }
-  function beginAutomatic(id: string, side: AutomaticGesture["side"], point: { x: number; y: number }, keyboard = false, latest = false, scope?: string, selectionOutputs?: AutomaticOutput[]) {
+  function canonicalBlueprintId(id: string) {
+    return collapsedAnchorOwners.get(id) ?? generationAnchorOwners.get(id) ?? id;
+  }
+  function isBlueprintSourceCard(id: string) {
+    const cid = canonicalBlueprintId(id);
+    const wf = nodeById.get(cid);
+    if (wf) return !["text", "planner", "director3d"].includes(wf.kind);
+    const native = graphById.get(cid);
+    if (native?.kind === "note") {
+      const note = readCanvasNote(native);
+      return ["text", "images", "document", "bubble"].includes(note.note_type);
+    }
+    return false;
+  }
+  function isRecipeMemberCard(id: string) {
+    if (isBlueprintSourceCard(id)) return true;
+    const cid = canonicalBlueprintId(id);
+    const native = graphById.get(cid);
+    if (native && (native.kind === "asset" || native.kind === "prompt")) return true;
+    return materialById.has(cid) || groupById.has(cid);
+  }
+  function resolveAgentImportSources(gesture: AutomaticGesture, targetId: string): string[] | null {
+    if (gesture.side !== "output" || !gesture.sourceCardIds?.length) return null;
+    const seen = new Set<string>();
+    const collected: string[] = [];
+    let hasBlueprint = false;
+    for (const rawId of gesture.sourceCardIds) {
+      const cid = canonicalBlueprintId(rawId);
+      if (!cid || cid === targetId || seen.has(cid) || !isRecipeMemberCard(cid)) continue;
+      seen.add(cid);
+      collected.push(cid);
+      if (isBlueprintSourceCard(cid)) hasBlueprint = true;
+    }
+    return hasBlueprint && collected.length ? collected : null;
+  }
+  function beginAutomatic(id: string, side: AutomaticGesture["side"], point: { x: number; y: number }, keyboard = false, latest = false, scope?: string, selectionOutputs?: AutomaticOutput[], sourceCardIds?: string[]) {
     if (panReady || !controller.ready) return;
     clearAutomatic();
     setConnection(null); connectionRef.current = null; setArmed(false); setDisconnectMenu(null);
     const gesture: AutomaticGesture = { id, side, outputs: selectionOutputs ?? (side === "output" ? automaticOutputs(id, latest) : []),
+      ...(side === "output" ? { sourceCardIds: sourceCardIds ?? [id] } : {}),
       target: automaticTarget(id), start: point, dragged: false, latest,
       trigger: window.document.elementFromPoint(point.x, point.y)?.closest<HTMLElement>(".canvas-connection-handle,[data-workflow-input]") };
-    if (side === "output" && !gesture.outputs.length) return;
+    if (side === "output" && !gesture.outputs.length && !gesture.sourceCardIds?.some(isBlueprintSourceCard)) return;
     if (scope) Object.assign(gesture, scopedAutomatic(gesture, scope));
     automaticRef.current = gesture; setAutomatic(gesture); setCursor(point);
     setConnectionMenu(keyboard ? { gesture, ...point } : null);
@@ -957,7 +1003,8 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
     if (!video.created) return automaticError([output], video.target);
     return planAutomaticConnection([...controller.document.nodes, video.created], [output], video.created.id).error;
   }
-  function receiverError(outputs: AutomaticOutput[], target: AutomaticTarget, created?: WorkflowNode) {
+  function computeDataReceiverError(outputs: AutomaticOutput[], target: AutomaticTarget, created?: WorkflowNode, gesture?: AutomaticGesture) {
+    if (gesture?.sourceCardIds && gesture.sourceCardIds.length >= 2 && !outputs.length) return "选中的卡片中有不可用的输出";
     const video = singleVideoOutput(outputs);
     if (!video) return created ? planAutomaticConnection([...controller.document.nodes, created], outputs, created.id).error : automaticError(outputs, target);
     const reference = { output: video, target, created };
@@ -966,15 +1013,60 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
     }
     return videoReferenceError(reference);
   }
+  function receiverError(outputs: AutomaticOutput[], target: AutomaticTarget, created?: WorkflowNode, gesture?: AutomaticGesture) {
+    const targetNode = created ?? (target.nodeId ? nodeById.get(target.nodeId) : undefined);
+    if (targetNode?.kind === "agent" && gesture?.side === "output" && resolveAgentImportSources(gesture, targetNode.id)?.length) {
+      if (!created && nodeEditLocked(targetNode.id)) return "这张卡片正在运行";
+      return null;
+    }
+    return computeDataReceiverError(outputs, target, created, gesture);
+  }
   function chooseAutomaticReceiver(gesture: AutomaticGesture, outputs: AutomaticOutput[], target: AutomaticTarget,
     point: { x: number; y: number }, created?: WorkflowNode) {
-    const error = receiverError(outputs, target, created);
+    const targetNode = created ?? (target.nodeId ? nodeById.get(target.nodeId) : undefined);
+    const importSources = targetNode?.kind === "agent" ? resolveAgentImportSources(gesture, targetNode.id) : null;
+    if (targetNode?.kind === "agent" && importSources?.length) {
+      if (!created && nodeEditLocked(targetNode.id)) { clearAutomatic(); notifyError(null, "这张卡片正在运行"); return; }
+      const dataError = computeDataReceiverError(outputs, target, created, gesture);
+      setConnectionMenu({ gesture, ...point, agentImport: { sourceCardIds: importSources, outputs, target, created, dataError } });
+      connectionHoverRef.current = null; setConnectionHover(null);
+      return;
+    }
+    const error = receiverError(outputs, target, created, gesture);
     if (error) { clearAutomatic(); notifyError(null, error); return; }
     const video = singleVideoOutput(outputs);
     if (video) {
       setConnectionMenu({ gesture, ...point, video: { output: video, target, created } });
       connectionHoverRef.current = null; setConnectionHover(null);
     } else commitAutomatic(outputs, target, created ? [created] : []);
+  }
+  function commitAgentRecipeImport(sourceCardIds: string[], targetNodeId: string, created?: WorkflowNode) {
+    clearAutomatic();
+    if (created) {
+      const { ids, overflow } = mergeRecipeCardIds(undefined, sourceCardIds, created.id);
+      if (!ids.length) return;
+      const owner = controller;
+      const revision = useStore.getState().projectRouteRevision;
+      const sameRoute = () => {
+        const state = useStore.getState();
+        return activeController.current === owner && isWorkspaceOperationCurrent(projectId, state.activeProjectId,
+          state.projectRoutePending, revision, state.projectRouteRevision);
+      };
+      handle((async () => {
+        if (provisional) await ensureMaterialized();
+        if (!sameRoute()) return;
+        await edit([...owner.document.nodes, { ...created, recipeCardIds: ids }]);
+        if (sameRoute()) onSelect(created.id);
+      })());
+      if (overflow) notifyError(null, "每个 Agent 卡片最多导入 24 张配方卡片，已保留前 24 张");
+      return;
+    }
+    const current = controller.document.nodes.find(node => node.id === targetNodeId);
+    if (!current || nodeEditLocked(targetNodeId)) return;
+    const { ids, overflow } = mergeRecipeCardIds(current.recipeCardIds, sourceCardIds, current.id);
+    if (!ids.length) return;
+    patch(current.id, { recipeCardIds: ids }, false);
+    if (overflow) notifyError(null, "每个 Agent 卡片最多导入 24 张配方卡片，已保留前 24 张");
   }
   function commitAutomatic(outputs: AutomaticOutput[], target: AutomaticTarget, createNodes: WorkflowNode[] = [], mode?: VideoReferenceMode) {
     clearAutomatic();
@@ -1076,7 +1168,7 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
       if (id === gesture.id || gesture.side === "input" && nodeById.get(gesture.id)?.kind === "trigger" && conversationCards?.hiddenIds.has(id)) return [];
       const outputs = gestureOutputs(gesture, id);
       const receiver = gesture.side === "output" ? automaticTarget(id) : gesture.target;
-      return receiverError(outputs, receiver) ? [] : [{
+      return receiverError(outputs, receiver, undefined, gesture) ? [] : [{
         id, label: cardNames[id] ?? "卡片",
         choose: (rect: DOMRect) => chooseAutomaticReceiver(gesture, gestureOutputs(gesture, id), receiver,
           { x: rect.right < innerWidth - 150 ? rect.right + 4 : x, y: rect.top || y }),
@@ -1188,7 +1280,7 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
     })());
   }
   function newConnectionError(gesture: AutomaticGesture, node: WorkflowNode) {
-    if (gesture.side === "output") return receiverError(gesture.outputs, { nodeId: node.id }, node);
+    if (gesture.side === "output") return receiverError(gesture.outputs, { nodeId: node.id }, node, gesture);
     const outputs = canvasAutomaticOutputs(node.id, [node], [], [], []);
     if (gesture.target.nodeId && nodeEditLocked(gesture.target.nodeId) && node.kind !== "trigger") return "这张卡片正在运行";
     if (gesture.target.nodeId) return planAutomaticConnection([...controller.document.nodes, node], outputs, gesture.target.nodeId).error;
@@ -1441,14 +1533,16 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
       bounds: [...materials, ...graphNodes.filter(node => node.hiddenAt == null), ...controller.document.nodes.map(node => ({ id: node.id, x: node.x, y: node.y, width: workflowCardWidth(node), height: cardElements.current.get(node.id)?.offsetHeight ?? 330 }))] }); },
     inputText,
     connectSelection(nodeIds, clientX, clientY, keyboard) {
-      const sources = [...new Set(nodeIds)].map(id => automaticOutputs(id));
-      if (sources.length < 2 || sources.some(outputs => !outputs.length)) {
-        notifyError(null, "选中的素材中有不可用的输出");
+      const uniqueIds = [...new Set(nodeIds)];
+      const sources = uniqueIds.map(id => automaticOutputs(id));
+      const allOutputsReady = sources.every(outputs => outputs.length > 0);
+      if (uniqueIds.length < 2 || (!allOutputsReady && !uniqueIds.some(isBlueprintSourceCard))) {
+        notifyError(null, "选中的卡片中没有可用于连接的成员");
         return;
       }
       // The selection is temporary. Each source gets its own durable, detachable wire.
-      const outputs = sources.flat().map(output => ({ ...output, selectionWireId: crypto.randomUUID() }));
-      beginAutomatic("selection-output", "output", { x: clientX, y: clientY }, keyboard, false, undefined, outputs);
+      const outputs = allOutputsReady ? sources.flat().map(output => ({ ...output, selectionWireId: crypto.randomUUID() })) : [];
+      beginAutomatic("selection-output", "output", { x: clientX, y: clientY }, keyboard, false, undefined, outputs, uniqueIds);
     },
     connectCell(nodeId, cellId, clientX, clientY, keyboard) {
       if (cellId === "*auto") { beginAutomatic(nodeId, "output", { x: clientX, y: clientY }, keyboard); return; }
@@ -1737,11 +1831,22 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
     for (const chat of Object.values(chatSummaries)) if (chat.projectId === projectId && chat.nodeId && !result.has(chat.nodeId)) result.set(chat.nodeId, chat);
     return result;
   }, [chatSummaries, projectId]);
+  const highlightedRecipe = useMemo(() => {
+    if (hoveredRecipe) return hoveredRecipe;
+    if (selectedIds.size === 1) {
+      const [onlyId] = selectedIds;
+      const selectedNode = nodeById.get(onlyId);
+      if (selectedNode?.kind === "agent" && selectedNode.recipeCardIds?.length) {
+        return { agentId: selectedNode.id, cardIds: selectedNode.recipeCardIds };
+      }
+    }
+    return null;
+  }, [hoveredRecipe, selectedIds, nodeById]);
   const cardContext = useMemo<WorkflowCardContext>(() => ({
 
     assetById, assets, cardElements, cardNames, controller,
     document, graphById, graphNodes, h3AutoOptimize,
-    loadAssets, nodeById, placedAudioAssets, profiles,
+    loadAssets, materialById, nodeById, onHoverRecipeCards, placedAudioAssets, profiles,
     projectId, state, agentDetailPress, automaticRef,
     connectionRef, automaticButton: cardAutomaticButton, beginCompletionDrag: cardBeginCompletionDrag, chooseDisconnect: cardChooseDisconnect,
     disconnectAutomatic: cardDisconnectAutomatic, disconnectReference: cardDisconnectReference, edit: cardEdit, gearButton: cardGearButton,
@@ -1758,7 +1863,7 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
   }), [
 
     assetById, assets, cardElements, cardNames, controller, document, graphById,
-    graphNodes, h3AutoOptimize, loadAssets, nodeById, placedAudioAssets, profiles,
+    graphNodes, h3AutoOptimize, loadAssets, materialById, nodeById, onHoverRecipeCards, placedAudioAssets, profiles,
     projectId, state, agentDetailPress, automaticRef, connectionRef, cardAutomaticButton,
     cardBeginCompletionDrag, cardChooseDisconnect, cardDisconnectAutomatic, cardDisconnectReference, cardEdit, cardGearButton,
     savingH3Preference, cardH3ReferencePending, cardOnUndoGenerationConnection,
@@ -1795,7 +1900,7 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
       automatic={automatic} cardMounted={cardMounted} cardPoint={cardPoint} chooseDisconnect={cardChooseDisconnect} collapsedAnchor={collapsedAnchor}
       connection={connection} connectionMenu={connectionMenu} conversationCards={conversationCards} cursor={cursor}
       displayPoint={displayPoint} document={document} draftElement={draftElement} embeddedPoint={embeddedPoint} frames={frames}
-      generationResultAnchors={generationResultAnchors} graphById={graphById} hiddenWorkflowSessions={sessionIds} sessionOwners={sessionOwners}
+      generationResultAnchors={generationResultAnchors} graphById={graphById} hiddenWorkflowSessions={sessionIds} highlightedRecipe={highlightedRecipe} sessionOwners={sessionOwners}
       sessionOutputsBySessionId={sessionOutputsBySessionId} groupById={groupById} materialById={materialById}
       nodeDiagnostic={nodeDiagnostic} outputPath={outputPath} pending={pending} portRect={portRect} renderedNodes={renderedNodes}
       scopedPoint={scopedPoint} sourcePoint={sourcePoint} toBoardPoint={toBoardPoint} visibleGraphNodeIds={visibleGraphNodeIds} wireElement={wireElement}
@@ -1833,13 +1938,31 @@ export const CanvasWorkflowLayer = memo(forwardRef<WorkflowLayerHandle, Workflow
     })}
     <WorkflowOverlays {...{
       armed, ghostElement, cursor, keyHover, document, issue, diagnosticTarget, deliveryRunIds, controller,
-      issueSourceLabel, locateIssue, handle, issueSourceId, graphNodes, connectionHover, nodeById,
+      issueSourceLabel, locateIssue, handle, issueSourceId, graphNodes, connectionHover, highlightedRecipe, nodeById,
       graphById, materialById, automatic, peekCard, displayPoint, cardHeights, sessionHeights,
       agentOpen, setAgentOpen, localRunReview, projectId, setLocalRunReview, runCard, retryReview,
       setRetryReview, templateLibrary, selectedIds, state, ensureMaterialized, setTemplateLibrary,
       templateSelection, onPlaced, setTemplateSelection,
-    }} connectionMenuContent={cardMenu && <WorkflowConnectionMenu key={videoConnection ? "video-reference" : connectionMenu ? connectionMenu.gesture.scope ?? "all" : "blank"}
+    }} connectionMenuContent={cardMenu && <WorkflowConnectionMenu
+      key={agentImportConnection ? "agent-import" : videoConnection ? "video-reference" : connectionMenu ? connectionMenu.gesture.scope ?? "all" : "blank"}
       x={cardMenu.x} y={cardMenu.y} direction={connectionMenu?.gesture.side} trigger={connectionMenu?.gesture.trigger}
+      agentImport={agentImportConnection && {
+        cardCount: agentImportConnection.sourceCardIds.length,
+        dataError: agentImportConnection.dataError,
+        chooseMedia: () => {
+          const { outputs, target, created } = agentImportConnection;
+          const video = singleVideoOutput(outputs);
+          if (video) {
+            setConnectionMenu({ gesture: connectionMenu!.gesture, x: connectionMenu!.x, y: connectionMenu!.y, video: { output: video, target, created } });
+          } else {
+            commitAutomatic(outputs, target, created ? [created] : []);
+          }
+        },
+        chooseCards: () => {
+          const { sourceCardIds, target, created } = agentImportConnection;
+          commitAgentRecipeImport(sourceCardIds, created?.id ?? target.nodeId!, created);
+        },
+      }}
       video={videoConnection && { error: mode => videoReferenceError(videoConnection, mode), choose: mode => {
         const { output, target, created } = videoConnection;
         commitAutomatic([output], target, created ? [created] : [], mode);

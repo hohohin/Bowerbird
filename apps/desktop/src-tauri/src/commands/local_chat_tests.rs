@@ -418,7 +418,7 @@ fn local_chat_accepts_canvas_read_and_clone_tools_for_confirmed_turn() {
         start_confirmed: true,
         ..Default::default()
     };
-    for tool in ["list_canvas_cards", "read_canvas_cards", "clone_canvas_cards"] {
+    for tool in ["read_canvas_cards", "clone_canvas_cards"] {
         let req = json!({
             "id": 9,
             "method": "item/tool/call",
@@ -433,8 +433,21 @@ fn local_chat_accepts_canvas_read_and_clone_tools_for_confirmed_turn() {
         });
         assert!(card_call(&req, &state).is_ok(), "{tool} should be allowed");
     }
+    let blocked_list = json!({
+        "id": 10,
+        "method": "item/tool/call",
+        "params": {
+            "threadId": "thread",
+            "turnId": "turn",
+            "callId": "call-list",
+            "namespace": null,
+            "tool": "list_canvas_cards",
+            "arguments": {}
+        }
+    });
+    assert!(card_call(&blocked_list, &state).is_err(), "list_canvas_cards must not be exposed on Agent cards");
     let specs = canvas_tools::specs();
     let names: Vec<_> = specs.iter().filter_map(|s| s["name"].as_str()).collect();
-    assert_eq!(names, vec!["list_canvas_cards", "read_canvas_cards", "clone_canvas_cards"]);
-    assert!(CANVAS_TOOL_VERSION >= SEQUENCE_TOOL_VERSION);
+    assert_eq!(names, vec!["read_canvas_cards", "clone_canvas_cards"]);
+    assert!(CANVAS_TOOL_VERSION > 10);
 }

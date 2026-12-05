@@ -1,4 +1,3 @@
-import { ChatSequenceGrantControl, useChatSequenceGrant } from "./ChatSequenceGrantControl";
 import { openChatSequence } from "../lib/localChatSequence";
 import { ArrowUp, Check, ChevronRight, Copy, History, LoaderCircle, RotateCw, Square, Wrench } from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -21,7 +20,6 @@ export function AgentCardConversation({ summary, busy, blocked, history, runProm
   onRerun: () => void;
 }) {
   const id = summary.id;
-  const sequence = useChatSequenceGrant(summary.projectId,summary.provider,id);
   const chat = useLocalChatStore(state => state.conversations[id]);
   const draft = useLocalChatStore(state => state.drafts[id]);
   const sending = useLocalChatStore(state => !!state.sending[id]);
@@ -69,8 +67,7 @@ export function AgentCardConversation({ summary, busy, blocked, history, runProm
     try {
       await store.send({ projectId: summary.projectId, conversationId: id, provider: summary.provider,
         codexOptions: agentChatOptions(summary.provider, snapshot.codexOptions ?? summary.codexOptions),
-        sequenceGrant: sequence.grant, text: snapshot.text.trim(), referenceAssetIds: snapshot.referenceAssetIds, cardDefaults: getCardDefaults() }, true);
-      sequence.accepted(sequence.grant);
+        text: snapshot.text.trim(), referenceAssetIds: snapshot.referenceAssetIds, cardDefaults: getCardDefaults() }, true);
       if (localChatDraft(id) === snapshot) store.setDraft(id, { ...snapshot, text: "", referenceAssetIds: [] });
     } catch (error) {
       if (!(error instanceof ChatPaymentCancelled)) notifyError(error, "消息暂未发送，请查看对话状态后重试");
@@ -162,7 +159,6 @@ export function AgentCardConversation({ summary, busy, blocked, history, runProm
       查看待发送的 {draft.referenceAssetIds.length} 个引用素材
     </button>}
     <span className="sr-only" role="status">{copied ? "已复制" : ""}</span>
-    <ChatSequenceGrantControl state={sequence} disabled={busy || blocked || sending} />
     <div className="workflow-agent-composer workflow-agent-input">
       <textarea ref={input} rows={1} aria-label="续聊消息" placeholder="继续对话…" value={draft?.text ?? ""}
         onChange={event => useLocalChatStore.getState().setDraft(id, { ...localChatDraft(id), text: event.target.value })}

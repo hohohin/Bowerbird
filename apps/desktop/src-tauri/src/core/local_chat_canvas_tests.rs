@@ -69,6 +69,7 @@ fn setup_canvas_fixture() -> (Database, String, String, String) {
             ("card-new-subj", "a-new-subj", 100.0, 700.0),
             ("card-style", "a-style", 100.0, 350.0),
             ("card-video", "a-video", 100.0, 520.0),
+            ("card-unrelated", "a-video", 100.0, 920.0),
         ] {
             conn.execute(
                 "INSERT INTO canvas_nodes(id,project_id,thread_id,kind,asset_id,role,payload_json,x,y,width,height,created_at,updated_at)
@@ -303,13 +304,38 @@ fn setup_canvas_fixture() -> (Database, String, String, String) {
             "outputPorts": [],
             "trigger": false
         }),
+        json!({
+            "id": "wf-unrelated",
+            "kind": "generation",
+            "x": 200.0,
+            "y": 920.0,
+            "action": "describe",
+            "prompt": "画布上的另一个无关工作流",
+            "provider": "jimeng",
+            "inputs": {},
+            "outputs": {},
+            "outputPorts": [],
+            "trigger": false
+        }),
     ];
     doc["nodes"].as_array_mut().unwrap().extend(extra_nodes);
+    if let Some(agent_node) = doc["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|n| n["id"] == agent_id)
+    {
+        agent_node["recipeCardIds"] = json!(["note-script", "note-output", "wf-gen1", "wf-gen2", "wf-h3"]);
+        agent_node["inputs"] = json!({
+            "image": [{ "assetId": "a-new-subj", "assetNodeId": "card-new-subj" }]
+        });
+    }
     doc["cardNames"] = json!({
         "wf-trigger": "手动启动",
         "wf-gen1": "角色首帧生图",
         "wf-gen2": "特写二段生图",
         "wf-h3": "角色动效视频",
+        "wf-unrelated": "无关工作流",
         "note-script": "分镜脚本",
         "sec-main": "主工作流"
     });
@@ -324,92 +350,60 @@ fn setup_canvas_fixture() -> (Database, String, String, String) {
 }
 
 #[test]
-fn list_and_read_canvas_cards_expose_visible_cards_without_leaking_paths() {
-    let (db, chat, turn, agent_id) = setup_canvas_fixture();
+fn read_canvas_cards_is_scoped_to_imported_recipe_upstream_and_agent_inputs_without_paths() {
+    let (db, chat, turn, _) = setup_canvas_fixture();
     let conn = db.conn.lock().unwrap();
 
-    let listed = list_cards(&conn, &chat, &turn, &json!({})).unwrap();
-    assert_eq!(listed["success"], true);
-    let raw_listed = listed.to_string();
-    assert!(!raw_listed.contains("/secret/path/"), "must never leak local paths");
+    // Omitting cardIds reads recipe cards + direct upstream references + Agent inputs.
+    let (scoped, imgs) = read_cards(&conn, &chat, &turn, &json!({ "includeImages": true }), true).unwrap();
+    assert_eq!(scoped["success"], true);
+    assert_eq!(scoped["importedCount"], 5);
+    assert!(!scoped.to_string().contains("/secret/path/"), "must never leak local paths");
 
-    let cards = listed["cards"].as_array().unwrap();
-    let ids: HashSet<&str> = cards.iter().filter_map(|c| c["cardId"].as_str()).collect();
-    assert!(ids.contains(agent_id.as_str()));
-    assert!(ids.contains("wf-gen1"));
-    assert!(ids.contains("wf-gen2"));
-    assert!(ids.contains("wf-h3"));
-    assert!(ids.contains("note-script"));
-    assert!(ids.contains("note-doc"));
-    assert!(ids.contains("sec-main"));
-    assert!(ids.contains("card-old-subj"));
-    assert!(ids.contains("card-new-subj"));
-    // Hidden, archived, and companion text bridge nodes must not appear as top-level cards.
-    assert!(!ids.contains("card-hidden"));
-    assert!(!ids.contains("card-archived"));
-    assert!(!ids.contains("wf-text-bridge"));
-
-    let agent_card = cards.iter().find(|c| c["cardId"] == agent_id).unwrap();
-    assert_eq!(agent_card["isCurrentAgent"], true);
-
-    // Content card surfaces companion text-writer connections.
-    let output_card = cards.iter().find(|c| c["cardId"] == "note-output").unwrap();
-    assert_eq!(output_card["connections"][0]["fromCardId"], "wf-gen2");
-
-    // Filter by query, sectionId, kinds, and limit.
-    let filtered = list_cards(
-        &conn,
-        &chat,
-        &turn,
-        &json!({"query": "狐狸", "kinds": ["asset", "document"]}),
-    )
-    .unwrap();
-    let filtered_ids: HashSet<&str> = filtered["cards"]
-        .as_array()
-        .unwrap()
+    let cards = scoped["cards"].as_array().unwrap();
+    let by_id: HashMap<&str, &Value> = cards
         .iter()
-        .filter_map(|c| c["cardId"].as_str())
+        .filter_map(|c| c["cardId"].as_str().map(|id| (id, c)))
         .collect();
-    assert!(filtered_ids.contains("card-old-subj"));
-    assert!(filtered_ids.contains("note-doc"));
-    assert!(!filtered_ids.contains("wf-gen1"));
 
-    let sec_filtered = list_cards(&conn, &chat, &turn, &json!({"sectionId": "sec-main", "limit": 2})).unwrap();
-    assert_eq!(sec_filtered["truncated"], true);
-    assert_eq!(sec_filtered["cards"].as_array().unwrap().len(), 2);
+    for recipe_id in ["note-script", "note-output", "wf-gen1", "wf-gen2", "wf-h3"] {
+        assert_eq!(by_id[recipe_id]["scopeRole"], "recipe", "{recipe_id}");
+        assert_eq!(by_id[recipe_id]["clonable"], true, "{recipe_id}");
+    }
+    // Directly connected upstream references are auto-included as read-only context.
+    for upstream_id in ["card-old-subj", "card-style", "wf-trigger"] {
+        assert_eq!(by_id[upstream_id]["scopeRole"], "upstreamReference", "{upstream_id}");
+        assert_eq!(by_id[upstream_id]["clonable"], false, "{upstream_id}");
+    }
+    // Direct Agent input card is included as non-clonable replacement target.
+    assert_eq!(by_id["card-new-subj"]["scopeRole"], "agentInput");
+    assert_eq!(by_id["card-new-subj"]["clonable"], false);
 
-    // Read full details with and without image attachment support.
-    let (read_codex, imgs) = read_cards(
-        &conn,
-        &chat,
-        &turn,
-        &json!({
-            "cardIds": ["wf-gen1", "wf-h3", "note-script", "note-doc", "card-old-subj", "card-hidden", "missing-id"],
-            "includeImages": true
-        }),
-        true,
-    )
-    .unwrap();
-    assert_eq!(imgs, vec![("card-old-subj".into(), "a-old-subj".into())]);
-    assert_eq!(read_codex["missingCardIds"], json!(["card-hidden", "missing-id"]));
-    let read_cards_arr = read_codex["cards"].as_array().unwrap();
-    let gen1 = read_cards_arr.iter().find(|c| c["cardId"] == "wf-gen1").unwrap();
-    assert!(gen1["readablePrompt"]
+    // Unrelated, hidden, archived, and companion text bridge nodes are strictly excluded.
+    for excluded in ["wf-unrelated", "note-doc", "card-unrelated", "card-hidden", "card-archived", "wf-text-bridge", "sec-main"] {
+        assert!(!by_id.contains_key(excluded), "{excluded} must not be visible");
+    }
+
+    // Image previews include upstream & Agent-wired image cards (capped at MAX_READ_IMAGES).
+    let img_ids: HashSet<&str> = imgs.iter().map(|(cid, _)| cid.as_str()).collect();
+    assert!(img_ids.contains("card-old-subj"));
+    assert!(img_ids.contains("card-style"));
+    assert!(img_ids.contains("card-new-subj"));
+
+    // Detailed fields on read cards remain intact.
+    assert!(by_id["wf-gen1"]["readablePrompt"]
         .as_str()
         .unwrap()
         .contains("@[ref-subj | 旧主角 -> card-old-subj (旧主角.png)]"));
-    assert_eq!(gen1["promptReferences"].as_array().unwrap().len(), 3);
-    let h3 = read_cards_arr.iter().find(|c| c["cardId"] == "wf-h3").unwrap();
-    assert!(h3["settings"]["comfyVideo"].get("endpoint").is_none());
-    let doc_card = read_cards_arr.iter().find(|c| c["cardId"] == "note-doc").unwrap();
-    assert_eq!(doc_card["text"], "# 设定文档\n主角是一只狐狸。");
-    let subj_card = read_cards_arr.iter().find(|c| c["cardId"] == "card-old-subj").unwrap();
-    assert_eq!(subj_card["tags"], json!(["IP形象", "主角"]));
-    assert_eq!(subj_card["caption"], "穿红色夹克的卡通狐狸");
-    assert_eq!(subj_card["generationPrompt"], "cartoon red fox in jacket");
-    assert_eq!(subj_card["annotation"], "注意耳朵轮廓");
-    assert_eq!(subj_card["visualPreviewAttached"], true);
+    assert!(by_id["wf-h3"]["settings"]["comfyVideo"].get("endpoint").is_none());
+    assert_eq!(by_id["note-output"]["connections"][0]["fromCardId"], "wf-gen2");
+    assert_eq!(by_id["card-old-subj"]["tags"], json!(["IP形象", "主角"]));
+    assert_eq!(by_id["card-old-subj"]["caption"], "穿红色夹克的卡通狐狸");
+    assert_eq!(by_id["card-old-subj"]["generationPrompt"], "cartoon red fox in jacket");
+    assert_eq!(by_id["card-old-subj"]["annotation"], "注意耳朵轮廓");
+    assert_eq!(by_id["card-old-subj"]["visualPreviewAttached"], true);
 
+    // Explicit cardIds within scope works, including DSH text-only mode.
     let (read_dsh, dsh_imgs) = read_cards(
         &conn,
         &chat,
@@ -420,7 +414,30 @@ fn list_and_read_canvas_cards_expose_visible_cards_without_leaking_paths() {
     .unwrap();
     assert!(dsh_imgs.is_empty());
     assert_eq!(read_dsh["cards"][0]["visualPreviewAttached"], false);
-    assert!(read_dsh["cards"][0]["visualNote"].as_str().unwrap().contains("不") || read_dsh["cards"][0]["visualNote"].as_str().unwrap().contains("未"));
+
+    // Requesting unrelated, hidden, or nonexistent cards is rejected by scope enforcement.
+    for blocked in ["wf-unrelated", "note-doc", "card-unrelated", "card-hidden", "missing-id"] {
+        assert!(
+            read_cards(&conn, &chat, &turn, &json!({"cardIds": [blocked]}), true).is_err(),
+            "{blocked} should be rejected"
+        );
+    }
+
+    // Agent card without imported recipe cards reports importedCount = 0.
+    let (rev2, mut doc2) = workflow(&conn, "p").unwrap();
+    for n in doc2["nodes"].as_array_mut().unwrap() {
+        if n["kind"] == "agent" {
+            if let Some(obj) = n.as_object_mut() {
+                obj.remove("recipeCardIds");
+                obj["inputs"] = json!({});
+            }
+        }
+    }
+    save_workflow(&conn, "p", rev2, &doc2).unwrap();
+    let (empty_read, empty_imgs) = read_cards(&conn, &chat, &turn, &json!({}), true).unwrap();
+    assert_eq!(empty_read["importedCount"], 0);
+    assert_eq!(empty_read["cards"], json!([]));
+    assert!(empty_imgs.is_empty());
 }
 
 #[test]
@@ -428,15 +445,22 @@ fn clone_canvas_cards_adapts_workflow_preserves_originals_validates_replays_and_
     let (db, chat, turn, _) = setup_canvas_fixture();
     let before_doc = workflow(&db.conn.lock().unwrap(), "p").unwrap().1;
 
-    // Invalid @[unknown] token must be rejected without touching the database.
-    let bad_args = json!({
-        "sourceCardIds": ["wf-gen1"],
-        "overrides": [{
-            "sourceCardId": "wf-gen1",
-            "prompt": "使用 @[missing-ref] 生成"
-        }]
-    });
-    assert!(clone_cards_for_account(&db, &chat, &turn, "call-bad", &bad_args, "u1").is_err());
+    // Cloning upstream-only or unrelated cards, or replacing with out-of-scope targets, must be rejected.
+    for bad in [
+        json!({ "sourceCardIds": ["card-old-subj"] }),
+        json!({ "sourceCardIds": ["wf-trigger"] }),
+        json!({ "sourceCardIds": ["wf-unrelated"] }),
+        json!({
+            "sourceCardIds": ["wf-gen1"],
+            "replaceInputs": [{ "fromCardId": "card-old-subj", "toCardId": "card-unrelated" }]
+        }),
+        json!({
+            "sourceCardIds": ["wf-gen1"],
+            "overrides": [{ "sourceCardId": "wf-gen1", "prompt": "使用 @[missing-ref] 生成" }]
+        }),
+    ] {
+        assert!(clone_cards_for_account(&db, &chat, &turn, "call-bad", &bad, "u1").is_err(), "bad args {bad} must fail");
+    }
     assert_eq!(workflow(&db.conn.lock().unwrap(), "p").unwrap().1, before_doc);
 
     // Clone the entire workflow, replacing old subject with new subject, rewriting prompts & script.

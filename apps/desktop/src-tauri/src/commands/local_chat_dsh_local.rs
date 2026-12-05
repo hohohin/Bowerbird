@@ -361,7 +361,7 @@ fn skill_instructions() -> String {
             "不得执行命令、读写用户文件、调用其他工具或请求权限。",
             "可使用 skill 加载本机技能目录中适用的技能，并按其正文完成本轮任务。只在用户要求建卡时使用 create_canvas_cards。只有缺少完成任务所必需的信息时才调用 ask_user_question，请省略 timeout，收到答复后继续原任务。不得执行命令、读写其他用户文件或请求权限。"
         ),
-        "当需要了解或复用当前项目画布上已有的卡片、工作流、连线、提示词或素材信息时，可先调用 list_canvas_cards 获取画布概览，再调用 read_canvas_cards 读取目标卡片的完整内容、引用映射与素材元数据（本机 DSH 只接收文本与素材元数据，不接收图片像素）。禁止修改或覆盖已有卡片；当用户要求基于已有工作流调整主体、产品、服装、文案或提示词时，调用 clone_canvas_cards 生成修改后的副本，并通过 replaceInputs 替换输入连线、通过 overrides 更新提示词或内容（若沿用原卡片的行内引用，请保留对应的 @[refId] 占位符）。仅在用户明确要求创建或修改副本时才调用 create_canvas_cards 或 clone_canvas_cards。"
+        "当前 Agent 卡片仅开放了显式导入卡片的作用域，不支持扫描全画布。需要了解或复用导入的配方卡片、其直连上游参考卡或接入当前 Agent 的输入卡片时，调用 read_canvas_cards（可省略 cardIds 一次读取全部已导入配方及直连上游参考；本机 DSH 只接收文本与素材元数据，不接收图片像素）。若尚未导入任何配方卡片，可提醒用户框选工作流卡片后从「+」拖到当前 Agent 卡片并选择「导入生成卡片」。禁止修改或覆盖已有卡片；当用户要求基于已导入配方调整主体、产品、服装、文案或提示词时，调用 clone_canvas_cards 为 clonable=true 的配方卡片生成修改后的副本，并通过 replaceInputs 替换输入连线、通过 overrides 更新提示词或内容（若沿用原卡片的行内引用，请保留对应的 @[refId] 占位符）。仅在用户明确要求创建或修改副本时才调用 create_canvas_cards 或 clone_canvas_cards。"
     )
 }
 
